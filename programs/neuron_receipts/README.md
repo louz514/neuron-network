@@ -8,6 +8,7 @@ Covers the Phase 1 receipt hook from [docs/04-openhermit-integration.md](../../d
 
 A rent-paying account per batch costs about $0.25 each. At one batch a minute that's $360 a day per assistant. Instead each assistant has one constant-size `ReceiptLog`:
 
+- **Genesis per log.** Each log's chain starts from `sha256(domain ‖ log ‖ owner ‖ agent_id ‖ creation slot)`, emitted in `LogCreated`, so a closed and re-created log starts a visibly different history (`sdk: receiptsGenesisChain`).
 - **Hash chain.** Every `post_batch` folds the batch into `chain = sha256(domain ‖ prev ‖ index ‖ root ‖ count ‖ first_at ‖ last_at ‖ data_hash)`. Replaying the `BatchPosted` events from genesis must reproduce the on-chain value, so a complete, untampered batch history is provable from one 32-byte field.
 - **Recent roots.** The last 8 roots stay in the account, so `verify_receipt` can check a recent receipt directly on chain, for example an escrow releasing payment for a verified task.
 - **Cost.** Posting is a normal transaction fee (fractions of a cent). No accounts are created per batch.
@@ -20,7 +21,8 @@ Receipts are JSON (see `sdk/src/receipts.ts`), hashed with deterministic JSON (s
 |---|---|
 | Leaf | `sha256(0x00 ‖ canonical_json(receipt))` |
 | Node | `sha256(0x01 ‖ left ‖ right)`; an odd last node is promoted unchanged |
-| Batch file | `data_hash = sha256(canonical_json(receipts[]))`, the exact bytes to publish |
+| Batch file | `data_hash = sha256(canonical_json(receipts[]))`, the exact bytes to publish (`sdk: publishableBatch`) |
+| Private contents | Runtimes commit prompts, outputs, args and results with `HMAC-SHA256(salt, canonical_json(value))` and a random per-receipt salt (`sdk: saltedHashJson`), so short or guessable values can't be brute-forced from a published receipt. Revealing one salt opens one receipt. |
 
 A **model receipt** records provider, model, `requestHash` (exactly what was sent), `outputHash`, usage and timing. A **tool receipt** records tool, `argsHash`, `resultHash`, ok, timing and an optional `payment`. Prompts and outputs never go on chain, only their hashes.
 
@@ -33,8 +35,8 @@ A **model receipt** records provider, model, `requestHash` (exactly what was sen
 | Instruction | Signer | Notes |
 |---|---|---|
 | `create_log(agent_id, authority)` | owner | `authority` posts batches (the assistant's session key or its runtime) |
-| `post_batch(root, leaf_count, first_at, last_at, data_hash)` | authority | `leaf_count > 0`, `first_at <= last_at` (unix seconds). A relayer can pay the fee. |
-| `verify_receipt(batch_index, leaf, leaf_index, proof)` | none | Errors unless the leaf is in that recent batch. Free to call via simulation; other programs can CPI into it. |
+| `post_batch(expected_batch_index, root, leaf_count, first_at, last_at, data_hash)` | authority | Must name the log's next index (`UnexpectedBatchIndex` otherwise), so a retried post can never create a duplicate batch or be saved under the wrong index. `leaf_count > 0`, `first_at <= last_at` (unix seconds). A relayer can pay the fee. |
+| `verify_receipt(batch_index, leaf, leaf_index, proof)` | none | Errors unless the leaf is in that recent batch. Free to call via simulation; other programs can CPI into it, but must pin the log address they trust (anyone can create a log). |
 | `set_authority(key)` | owner | Rotation revokes the old key immediately |
 | `close_log` | owner | Old batches stay provable from their events |
 

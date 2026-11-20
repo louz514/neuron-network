@@ -12,4 +12,7 @@ pub enum ReceiptsError {
     InvalidProof,
     #[msg("Arithmetic overflow")]
     Overflow,
+    // Appended (keep existing codes stable).
+    #[msg("expected_batch_index does not match the log's next batch index (already posted, or another poster got there first)")]
+    UnexpectedBatchIndex,
 }

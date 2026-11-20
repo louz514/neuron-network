@@ -6,10 +6,12 @@ use anchor_spl::{
 
 use crate::{
     constants::ALLOWANCE_SEED,
+    error::NeuronError,
     events::AllowanceCreated,
     state::{Allowance, AllowanceRules},
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 #[instruction(agent_id: [u8; 32])]
 pub struct CreateAllowance<'info> {
@@ -25,11 +27,20 @@ pub struct CreateAllowance<'info> {
     )]
     pub allowance: Account<'info, Allowance>,
 
-    #[account(mint::token_program = token_program)]
+    /// Classic SPL Token mints only (USDC is one). Token-2022 extensions such as
+    /// transfer hooks, transfer fees or a permanent delegate would lock the vault,
+    /// misreport amounts, or let the issuer move funds outside the rules.
+    #[account(
+        mint::token_program = token_program,
+        constraint = *mint.to_account_info().owner == anchor_spl::token::ID @ NeuronError::UnsupportedMint
+    )]
     pub mint: InterfaceAccount<'info, Mint>,
 
+    /// `init_if_needed`: anyone can create an ATA for any owner, so with a plain
+    /// `init` an attacker could block this allowance by pre-creating its vault.
+    /// Anchor still checks the mint, authority and token program of an existing one.
     #[account(
-        init,
+        init_if_needed,
         payer = owner,
         associated_token::mint = mint,
         associated_token::authority = allowance,
@@ -57,7 +68,7 @@ pub fn handler(
     allowance.agent_id = agent_id;
     allowance.mint = ctx.accounts.mint.key();
     allowance.vault = ctx.accounts.vault.key();
-    allowance.apply_rules(&rules);
+    allowance.apply_rules(&rules, now);
     allowance.period_start = now;
     allowance.spent_in_period = 0;
     allowance.paused = false;
@@ -66,7 +77,7 @@ pub fn handler(
     allowance.payee_count = 0;
     allowance.bump = ctx.bumps.allowance;
 
-    emit!(AllowanceCreated {
+    emit_cpi!(AllowanceCreated {
         allowance: allowance.key(),
         owner: allowance.owner,
         agent,

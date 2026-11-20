@@ -14,7 +14,7 @@ Covers base-layer items 3 (wallets and permissions) and 6 (payments) from [docs/
 | Pause button | `set_paused`, which blocks `spend` and `request_spend` |
 | "Found a $274 flight. Book it?" | `request_spend` → `approve_request` / `cancel_request` |
 | Fire the assistant / cash out | `close_allowance` / `withdraw` |
-| Activity feed with verified lines | `Spent` events carrying a 32-byte `memo` (hash of the off-chain receipt) |
+| Activity feed with verified lines | `Spent` events carrying a 32-byte `memo` (hash of the off-chain receipt), emitted as authenticated CPI events (`sdk: cpiEventsOf`) |
 
 ## Accounts
 
@@ -31,12 +31,12 @@ Covers base-layer items 3 (wallets and permissions) and 6 (payments) from [docs/
 
 | Instruction | Signer | Notes |
 |---|---|---|
-| `create_allowance(agent_id, agent, rules)` | owner | Creates the allowance and vault. Fund it with a normal token transfer to the vault. |
+| `create_allowance(agent_id, agent, rules)` | owner | Creates the allowance and vault (classic SPL Token mints only). Fund it with a normal token transfer to the vault. A pre-created vault ATA is accepted. |
 | `update_rules(rules)` / `set_agent(key)` / `set_paused(bool)` | owner | Spend already made this period still counts after a rule change. |
 | `add_payee(wallet)` / `remove_payee` | owner | Payees are wallets (token account owners), so any of their token accounts for the mint works. |
 | `spend(amount, memo)` | agent | Checks pause, amount > 0, `amount <= approval_threshold`, the period limit, and the allowlist. |
-| `request_spend(amount, memo)` | agent (+ payer for rent) | Blocked when paused, otherwise no rule checks: the owner reviews it. |
-| `approve_request` | owner | Pays the exact destination that was requested. Rent goes back to whoever paid it. |
+| `request_spend(amount, memo)` | agent (+ payer for rent) | Blocked when paused or with 16 requests already open; otherwise no rule checks: the owner reviews it. Records the destination's owner and the requesting key. |
+| `approve_request` | owner | Pays the exact destination that was requested, only if it still belongs to the same wallet (`DestinationOwnerChanged`) and the requesting key is still the agent (`StaleRequest`). Rent goes back to whoever paid it. |
 | `cancel_request` | owner or agent | Closes the request and refunds its rent. |
 | `withdraw(amount)` | owner | Cash out. |
 | `close_allowance` | owner | Returns the balance and closes the vault and allowance. Requires zero pending requests and zero payees. |
@@ -49,6 +49,9 @@ Covers base-layer items 3 (wallets and permissions) and 6 (payments) from [docs/
 4. **Assistants never need SOL.** The session key only signs. Fees and request rent can be paid by a relayer (`payer`). The tests check that the agent key holds 0 SOL.
 5. **Periods stay aligned.** A weekly allowance always resets on the same weekday, even after idle weeks.
 6. **Closing requires cleanup.** All payees and pending requests must be gone first. Otherwise re-creating an allowance with the same `agent_id` would bring back the old allowlist or collide with old request ids.
+7. **Classic SPL Token only.** Token-2022 extensions (transfer hooks, transfer fees, permanent delegates) would lock the vault, misreport amounts, or let an issuer move funds outside the rules. `UnsupportedMint` until there's an extension allowlist.
+8. **Events are CPI events, not logs.** Solana caps logs per transaction, so a compromised agent key could pad a transaction to push its `Spent` event out of the logs. `emit_cpi!` records events as self-CPI instruction data signed by the program's event-authority PDA: not truncatable, and not forgeable by another program. Each instruction takes two extra accounts (`event_authority`, `program`), which Anchor clients fill in automatically.
+9. **Changing the period length keeps what was spent.** Switching "per month" to "per week" closes out the current period and starts a new one now that carries over this period's spend, so a rule change can't erase spending.
 
 ## Not in this version
 

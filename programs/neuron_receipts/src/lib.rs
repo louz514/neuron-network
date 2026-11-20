@@ -34,13 +34,14 @@ pub mod neuron_receipts {
 
     pub fn post_batch(
         ctx: Context<PostBatch>,
+        expected_batch_index: u64,
         root: [u8; 32],
         leaf_count: u32,
         first_at: i64,
         last_at: i64,
         data_hash: [u8; 32],
     ) -> Result<()> {
-        post_batch::handler(ctx, root, leaf_count, first_at, last_at, data_hash)
+        post_batch::handler(ctx, expected_batch_index, root, leaf_count, first_at, last_at, data_hash)
     }
 
     pub fn verify_receipt(

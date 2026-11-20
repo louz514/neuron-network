@@ -3,10 +3,21 @@
   "scripts": {
     "lint:fix": "prettier */*.js \"*/**/*{.js,.ts}\" -w",
     "lint": "prettier */*.js \"*/**/*{.js,.ts}\" --check",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "sync-idl": "mkdir -p sdk/idl && cp target/idl/*.json target/types/*.ts sdk/idl/",
+    "build:plugin": "esbuild plugins/openhermit/src/plugin.ts --bundle --platform=node --format=cjs --target=node20 --packages=external --outfile=plugins/openhermit/dist/plugin.cjs --log-level=warning",
+    "rollup:build-programs": "cargo build-sbf --manifest-path rollup/programs/infer_demo/Cargo.toml --sbf-out-dir rollup/target/deploy",
+    "rollup:test": "cargo test --manifest-path rollup/Cargo.toml -- --nocapture --test-threads=1",
+    "rollup:test-security": "cargo test --manifest-path rollup/Cargo.toml --test security --test private_rpc",
+    "rollup:node": "cargo run --manifest-path rollup/Cargo.toml -p neuron-node -- --config rollup/node/dev.toml",
+    "rollup:smoke": "cargo build --manifest-path rollup/Cargo.toml -p neuron-node && node rollup/node/tests/smoke.cjs",
+    "rollup:settlement-e2e": "cargo test --manifest-path rollup/Cargo.toml -p neuron-node --test settlement_e2e -- --ignored --nocapture",
+    "site": "python3 -m http.server 4173 --bind 127.0.0.1 --directory site",
+    "docs:reference": "node scripts/gen-program-reference.cjs"
   },
   "dependencies": {
-    "@coral-xyz/anchor": "^0.32.1"
+    "@coral-xyz/anchor": "^0.32.1",
+    "@solana/web3.js": "^1.99.0"
   },
   "devDependencies": {
     "@solana/spl-token": "^0.4.15",
@@ -14,6 +25,7 @@
     "@types/chai": "^4.3.0",
     "@types/mocha": "^9.0.0",
     "chai": "^4.3.4",
+    "esbuild": "^0.25.12",
     "mocha": "^9.0.3",
     "prettier": "^2.6.2",
     "ts-mocha": "^10.0.0",

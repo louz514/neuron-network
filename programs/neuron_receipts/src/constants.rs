@@ -18,3 +18,6 @@ pub const NODE_PREFIX: u8 = 0x01;
 
 /// Domain for the per-log hash chain over every posted batch.
 pub const CHAIN_DOMAIN: &[u8] = b"neuron-receipts-chain-v1";
+
+/// Domain for each log's genesis chain value (unique per log and creation slot).
+pub const GENESIS_DOMAIN: &[u8] = b"neuron-receipts-genesis-v1";

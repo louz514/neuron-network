@@ -2,6 +2,8 @@
 members = [
     "programs/*"
 ]
+# The rollup is its own workspace (host build, newer dependencies).
+exclude = ["rollup"]
 resolver = "2"
 
 [profile.release]

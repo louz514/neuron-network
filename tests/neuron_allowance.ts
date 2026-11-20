@@ -2,17 +2,22 @@ import * as anchor from "@coral-xyz/anchor";
 import { BN, Program } from "@coral-xyz/anchor";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  AuthorityType,
+  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  createAccount,
   createAssociatedTokenAccount,
   createMint,
   getAccount,
   getAssociatedTokenAddressSync,
   mintTo,
+  setAuthority,
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { expect } from "chai";
 import { NeuronAllowance } from "../target/types/neuron_allowance";
-import { confirmedProvider, eventsOf, expectError, sha256 } from "./helpers";
+import { cpiEventsOf } from "../sdk/src";
+import { confirmedProvider, expectError, sha256 } from "./helpers";
 
 // Test USDC has 6 decimals, like the real thing.
 const usd = (n: number) => new BN(Math.round(n * 1_000_000));
@@ -231,7 +236,7 @@ describe("neuron_allowance", () => {
     expect(acct.spentInPeriod.toString()).to.equal(usd(3).toString());
 
     // The Spent event is what the activity feed is built from.
-    const events = await eventsOf(provider, program, sig);
+    const events = await cpiEventsOf(connection, program, sig);
     const spent = events.find((e) => e.name.toLowerCase() === "spent");
     expect(spent, "Spent event").to.exist;
     expect(spent!.data.amount.toString()).to.equal(usd(3).toString());
@@ -415,5 +420,70 @@ describe("neuron_allowance", () => {
     expect(await balance(ownerUsdc)).to.equal(ownerBefore + 80);
     expect(await connection.getAccountInfo(a.allowance)).to.equal(null);
     expect(await connection.getAccountInfo(a.vault)).to.equal(null);
+  });
+
+  // ----- hardening (security review) -----
+
+  it("rejects Token-2022 mints, whose extensions could bypass the rules", async () => {
+    const mint22 = await createMint(connection, owner, owner.publicKey, null, 6, undefined, undefined, TOKEN_2022_PROGRAM_ID);
+    const agentId = sha256("openhermit:token-2022");
+    const allowance = allowancePda(agentId);
+    await expectError(
+      program.methods
+        .createAllowance(agentId, Keypair.generate().publicKey, weekly(20, 10))
+        .accountsPartial({
+          owner: owner.publicKey,
+          allowance,
+          mint: mint22,
+          vault: getAssociatedTokenAddressSync(mint22, allowance, true, TOKEN_2022_PROGRAM_ID),
+          tokenProgram: TOKEN_2022_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .rpc(),
+      "UnsupportedMint"
+    );
+  });
+
+  it("an attacker pre-creating the vault can't block the allowance", async () => {
+    const name = "pre-created-vault";
+    const allowance = allowancePda(sha256(`openhermit:${name}`));
+    // Anyone may create an ATA for any owner, including a PDA that doesn't exist yet.
+    await createAssociatedTokenAccount(connection, owner, mint, allowance, undefined, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, true);
+    const a = await newAssistant(name, weekly(20, 10));
+    expect(await balance(a.vault)).to.equal(50);
+  });
+
+  it("an approval fails if the destination changed owner after the request", async () => {
+    const a = await newAssistant("owner-swap", weekly(20, 10), 300);
+    const shop = Keypair.generate();
+    // A keypair token account (not an ATA), owned by the shop when the request is made.
+    const account = await createAccount(connection, owner, mint, shop.publicKey, Keypair.generate());
+    const request = await requestSpend(a, account, 100, "invoice");
+    expect((await program.account.spendRequest.fetch(request)).destinationOwner.toBase58()).to.equal(shop.publicKey.toBase58());
+
+    // Before the owner taps Yes, the account is handed to someone else.
+    await setAuthority(connection, owner, account, shop, AuthorityType.AccountOwner, stranger.publicKey);
+    await expectError(approve(a, request, account), "DestinationOwnerChanged");
+    expect(await balance(a.vault)).to.equal(300);
+  });
+
+  it("requests made by a replaced session key can't be approved", async () => {
+    const a = await newAssistant("stale-key", weekly(20, 10), 300);
+    const request = await requestSpend(a, storeUsdc, 100, "made by the old key");
+    await program.methods
+      .setAgent(Keypair.generate().publicKey)
+      .accountsPartial({ owner: owner.publicKey, allowance: a.allowance })
+      .rpc();
+    await expectError(approve(a, request, storeUsdc), "StaleRequest");
+    await cancel(a, request, owner);
+    expect(await balance(a.vault)).to.equal(300);
+  });
+
+  it("caps open spend requests at 16", async () => {
+    const a = await newAssistant("request-spam", weekly(20, 10), 0);
+    for (let i = 0; i < 16; i++) await requestSpend(a, storeUsdc, 50, `request ${i}`);
+    await expectError(requestSpend(a, storeUsdc, 50, "one too many"), "TooManyPendingRequests");
+    expect((await program.account.allowance.fetch(a.allowance)).pendingRequests).to.equal(16);
   });
 });

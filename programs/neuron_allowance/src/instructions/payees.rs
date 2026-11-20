@@ -9,6 +9,7 @@ use crate::{
     state::{Allowance, PayeeEntry},
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 #[instruction(payee: Pubkey)]
 pub struct AddPayee<'info> {
@@ -44,13 +45,14 @@ pub fn add_payee_handler(ctx: Context<AddPayee>, payee: Pubkey) -> Result<()> {
         .checked_add(1)
         .ok_or(NeuronError::Overflow)?;
 
-    emit!(PayeeAdded {
+    emit_cpi!(PayeeAdded {
         allowance: allowance_key,
         payee,
     });
     Ok(())
 }
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct RemovePayee<'info> {
     #[account(mut)]
@@ -68,7 +70,7 @@ pub fn remove_payee_handler(ctx: Context<RemovePayee>) -> Result<()> {
     let allowance = &mut ctx.accounts.allowance;
     allowance.payee_count = allowance.payee_count.saturating_sub(1);
 
-    emit!(PayeeRemoved {
+    emit_cpi!(PayeeRemoved {
         allowance: allowance.key(),
         payee,
     });

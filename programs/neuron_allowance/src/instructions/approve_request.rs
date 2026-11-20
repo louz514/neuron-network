@@ -5,11 +5,13 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::{
+    error::NeuronError,
     events::Spent,
     state::{Allowance, SpendRequest},
     vault,
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct ApproveRequest<'info> {
     pub owner: Signer<'info>,
@@ -17,7 +19,13 @@ pub struct ApproveRequest<'info> {
     #[account(mut, has_one = owner, has_one = mint, has_one = vault)]
     pub allowance: Account<'info, Allowance>,
 
-    #[account(mut, has_one = allowance, has_one = destination, close = rent_refund)]
+    #[account(
+        mut,
+        has_one = allowance,
+        has_one = destination,
+        close = rent_refund,
+        constraint = request.agent == allowance.agent @ NeuronError::StaleRequest
+    )]
     pub request: Account<'info, SpendRequest>,
 
     pub mint: InterfaceAccount<'info, Mint>,
@@ -25,7 +33,13 @@ pub struct ApproveRequest<'info> {
     #[account(mut)]
     pub vault: InterfaceAccount<'info, TokenAccount>,
 
-    #[account(mut, token::mint = mint, token::token_program = token_program)]
+    /// Must still belong to the wallet the owner was shown when the request was made.
+    #[account(
+        mut,
+        token::mint = mint,
+        token::token_program = token_program,
+        constraint = destination.owner == request.destination_owner @ NeuronError::DestinationOwnerChanged
+    )]
     pub destination: InterfaceAccount<'info, TokenAccount>,
 
     /// CHECK: receives the request's rent; must be whoever paid it.
@@ -57,7 +71,7 @@ pub fn handler(ctx: Context<ApproveRequest>) -> Result<()> {
         amount,
     )?;
 
-    emit!(Spent {
+    emit_cpi!(Spent {
         allowance: ctx.accounts.allowance.key(),
         destination: ctx.accounts.destination.key(),
         amount,

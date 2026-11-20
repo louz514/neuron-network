@@ -6,6 +6,9 @@ pub struct LogCreated {
     pub owner: Pubkey,
     pub authority: Pubkey,
     pub agent_id: [u8; 32],
+    /// Where this log's hash chain starts (replay from here).
+    pub genesis_chain: [u8; 32],
+    pub created_slot: u64,
 }
 
 #[event]

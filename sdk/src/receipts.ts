@@ -6,7 +6,7 @@
  * root is posted on chain; every batch also advances a hash chain stored in the
  * assistant's ReceiptLog. All hashing here must match programs/neuron_receipts/src/merkle.rs.
  */
-import { createHash } from "crypto";
+import { createHash, createHmac, randomBytes } from "crypto";
 
 export const LEAF_PREFIX = 0x00;
 export const NODE_PREFIX = 0x01;
@@ -45,9 +45,20 @@ export function canonicalJson(value: unknown): string {
   throw new Error(`canonicalJson: unsupported type ${typeof value}`);
 }
 
-/** sha256 of canonical JSON, hex. Used for request/output/args/result hashes. */
+/** sha256 of canonical JSON, hex. For public values; see `saltedHashJson` for private ones. */
 export const hashJson = (value: unknown): string =>
   sha256(Buffer.from(canonicalJson(value), "utf8")).toString("hex");
+
+/**
+ * Commitment to a private value (prompt, output, tool args/result): HMAC-SHA256
+ * keyed by a random per-receipt salt. Without the salt, short or guessable values
+ * (yes/no, a PIN, "Porter") can't be recovered from a published receipt by trying
+ * candidates. Keep salts private; reveal one only to prove that receipt's contents.
+ */
+export const saltedHashJson = (salt: Buffer, value: unknown): string =>
+  createHmac("sha256", salt).update(canonicalJson(value), "utf8").digest("hex");
+
+export const newSalt = (): Buffer => randomBytes(16);
 
 interface ReceiptBase {
   v: 1;
@@ -82,7 +93,23 @@ export interface ToolCallReceipt extends ReceiptBase {
   payment?: { amount: string; mint: string; destination: string };
 }
 
-export type Receipt = ModelCallReceipt | ToolCallReceipt;
+/**
+ * A payment made from an allowance before a paid tool ran. Its leaf hash is the
+ * on-chain `memo` of the `spend`, so the payment line links straight to proof.
+ * Shares `callId` with the tool call it paid for.
+ */
+export interface PaymentReceipt extends ReceiptBase {
+  kind: "payment";
+  tool: string;
+  argsHash: string;
+  /** Base units, as a decimal string. */
+  amount: string;
+  mint: string;
+  /** Token account that received the payment. */
+  destination: string;
+}
+
+export type Receipt = ModelCallReceipt | ToolCallReceipt | PaymentReceipt;
 
 export const receiptLeaf = (receipt: Receipt): Buffer =>
   sha256(Buffer.from([LEAF_PREFIX]), Buffer.from(canonicalJson(receipt), "utf8"));
@@ -130,7 +157,9 @@ export function verifyMerkleProof(
   proof: Buffer[],
   root: Buffer
 ): boolean {
-  if (leafCount === 0 || index >= leafCount || proof.length > 32) return false;
+  // The program uses u32: reject anything a u32 can't be (negative, fractional).
+  if (!Number.isInteger(index) || !Number.isInteger(leafCount)) return false;
+  if (leafCount <= 0 || index < 0 || index >= leafCount || proof.length > 32) return false;
   let node = leaf;
   let used = 0;
   let count = leafCount;
@@ -171,9 +200,21 @@ export function nextChain(prev: Buffer, batchIndex: number | bigint, b: BatchHea
   return sha256(CHAIN_DOMAIN, prev, index, b.root, count, first, last, b.dataHash);
 }
 
-/** Replay every batch in order from genesis; must equal the log's on-chain `chain`. */
-export const replayChain = (batches: BatchHeader[]): Buffer =>
-  batches.reduce<Buffer>((chain, b, i) => nextChain(chain, i, b), Buffer.alloc(32));
+export const RECEIPTS_GENESIS_DOMAIN = Buffer.from("neuron-receipts-genesis-v1");
+
+/** Mirrors `merkle::genesis_chain`: a log's starting chain value (also in its LogCreated event). */
+export function receiptsGenesisChain(log: Uint8Array, owner: Uint8Array, agentId: Uint8Array, slot: number | bigint): Buffer {
+  const s = Buffer.alloc(8);
+  s.writeBigUInt64LE(BigInt(slot));
+  return sha256(RECEIPTS_GENESIS_DOMAIN, log, owner, agentId, s);
+}
+
+/**
+ * Replay every batch in order from the log's genesis chain (from its LogCreated
+ * event or `receiptsGenesisChain`); must equal the log's on-chain `chain`.
+ */
+export const replayChain = (batches: BatchHeader[], genesis: Buffer): Buffer =>
+  batches.reduce<Buffer>((chain, b, i) => nextChain(chain, i, b), genesis);
 
 export interface Batch extends BatchHeader {
   receipts: Receipt[];
@@ -221,3 +262,43 @@ export function proveReceipt(batch: Batch, batchIndex: number, leafIndex: number
 
 export const checkReceiptProof = (p: ReceiptProof): boolean =>
   verifyMerkleProof(receiptLeaf(p.receipt), p.leafIndex, p.leafCount, p.proof, p.root);
+
+/**
+ * The runtime's PRIVATE record of a posted batch: it includes the salts that open
+ * each receipt's hashes. What gets published is `publishableBatch(file)`, the
+ * canonical receipts JSON, whose sha256 is the on-chain `data_hash`.
+ */
+export interface BatchFile {
+  version: 1;
+  /** Runtime agent id (e.g. OpenHermit's). */
+  agent: string;
+  /** Hex of the 32-byte agent_id. */
+  agentId: string;
+  /** ReceiptLog address. */
+  log: string;
+  batchIndex: number;
+  /** post_batch transaction signature. */
+  signature: string;
+  root: string;
+  leafCount: number;
+  firstAt: number;
+  lastAt: number;
+  dataHash: string;
+  receipts: Receipt[];
+  /** Per-receipt salt (hex), aligned with `receipts`. Private: reveal one to prove that receipt's contents. */
+  salts?: string[];
+  /** spend transaction signature per paid callId. */
+  payments: Record<string, string>;
+}
+
+/** The exact bytes to publish for a batch: sha256 of this equals `data_hash` on chain. */
+export const publishableBatch = (file: Pick<BatchFile, "receipts">): string => canonicalJson(file.receipts);
+
+/** Rebuild a batch from its file and check it matches the header it claims. */
+export function batchFromFile(file: BatchFile): Batch {
+  const batch = buildBatch(file.receipts);
+  if (batch.root.toString("hex") !== file.root) throw new Error("batch file root does not match its receipts");
+  if (batch.dataHash.toString("hex") !== file.dataHash) throw new Error("batch file dataHash does not match its receipts");
+  if (batch.leafCount !== file.leafCount) throw new Error("batch file leafCount does not match its receipts");
+  return batch;
+}

@@ -5,12 +5,13 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::TokenAccount;
 
 use crate::{
-    constants::REQUEST_SEED,
+    constants::{MAX_PENDING_REQUESTS, REQUEST_SEED},
     error::NeuronError,
     events::SpendRequested,
     state::{Allowance, SpendRequest},
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct RequestSpend<'info> {
     pub agent: Signer<'info>,
@@ -43,8 +44,14 @@ pub struct RequestSpend<'info> {
 pub fn handler(ctx: Context<RequestSpend>, amount: u64, memo: [u8; 32]) -> Result<()> {
     require!(!ctx.accounts.allowance.paused, NeuronError::Paused);
     require!(amount > 0, NeuronError::ZeroAmount);
+    require!(
+        ctx.accounts.allowance.pending_requests < MAX_PENDING_REQUESTS,
+        NeuronError::TooManyPendingRequests
+    );
     let now = Clock::get()?.unix_timestamp;
     let allowance_key = ctx.accounts.allowance.key();
+    let destination_owner = ctx.accounts.destination.owner;
+    let agent = ctx.accounts.agent.key();
 
     let allowance = &mut ctx.accounts.allowance;
     let id = allowance.request_count;
@@ -58,16 +65,19 @@ pub fn handler(ctx: Context<RequestSpend>, amount: u64, memo: [u8; 32]) -> Resul
     request.allowance = allowance_key;
     request.id = id;
     request.destination = ctx.accounts.destination.key();
+    request.destination_owner = destination_owner;
+    request.agent = agent;
     request.amount = amount;
     request.memo = memo;
     request.payer = ctx.accounts.payer.key();
     request.created_at = now;
     request.bump = ctx.bumps.request;
 
-    emit!(SpendRequested {
+    emit_cpi!(SpendRequested {
         allowance: allowance_key,
         request_id: id,
         destination: request.destination,
+        destination_owner,
         amount,
         memo,
     });

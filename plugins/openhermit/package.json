@@ -1,0 +1,16 @@
+{
+  "name": "@neuron-network/openhermit-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Neuron Network for OpenHermit: allowance-enforced paid tools and on-chain receipts",
+  "main": "index.cjs",
+  "files": [
+    "index.cjs",
+    "dist"
+  ],
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.32.1",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0"
+  }
+}

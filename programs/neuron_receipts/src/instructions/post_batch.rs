@@ -20,14 +20,22 @@ pub struct PostBatch<'info> {
     pub log: Account<'info, ReceiptLog>,
 }
 
+/// `expected_batch_index` must equal the log's next index. A retry of a batch that
+/// already landed (or a second poster) fails instead of posting a duplicate or
+/// saving the batch under the wrong index.
 pub fn handler(
     ctx: Context<PostBatch>,
+    expected_batch_index: u64,
     root: [u8; 32],
     leaf_count: u32,
     first_at: i64,
     last_at: i64,
     data_hash: [u8; 32],
 ) -> Result<()> {
+    require!(
+        expected_batch_index == ctx.accounts.log.batch_count,
+        ReceiptsError::UnexpectedBatchIndex
+    );
     require!(leaf_count > 0, ReceiptsError::EmptyBatch);
     require!(first_at <= last_at, ReceiptsError::InvalidTimeRange);
     let now = Clock::get()?.unix_timestamp;

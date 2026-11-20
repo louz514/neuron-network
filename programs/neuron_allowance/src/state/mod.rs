@@ -54,7 +54,15 @@ pub struct Allowance {
 }
 
 impl Allowance {
-    pub fn apply_rules(&mut self, rules: &AllowanceRules) {
+    /// Apply new rules. If the period length changes, the current period is first
+    /// closed out under the old length, then a new period starts now and carries
+    /// over what was already spent, so changing "per month" to "per week" can't
+    /// erase spending made this period.
+    pub fn apply_rules(&mut self, rules: &AllowanceRules, now: i64) {
+        if rules.period_seconds != self.period_seconds {
+            self.roll_period(now);
+            self.period_start = now;
+        }
         self.period_limit = rules.period_limit;
         self.period_seconds = rules.period_seconds;
         self.approval_threshold = rules.approval_threshold;
@@ -100,6 +108,11 @@ pub struct SpendRequest {
     pub id: u64,
     /// Token account that receives the funds if approved.
     pub destination: Pubkey,
+    /// Owner of `destination` when the request was made: what the owner reviews.
+    /// Approval fails if the account's owner has changed since.
+    pub destination_owner: Pubkey,
+    /// Session key that made the request. Approval fails if it has been rotated out.
+    pub agent: Pubkey,
     pub amount: u64,
     pub memo: [u8; 32],
     /// Who paid rent for this account; refunded on approve or cancel.
@@ -164,6 +177,43 @@ mod tests {
         a.roll_period(500);
         assert_eq!(a.spent_in_period, 90);
         assert_eq!(a.period_start, 1_000);
+    }
+
+    #[test]
+    fn shortening_the_period_keeps_what_was_spent() {
+        let day = 86_400;
+        let mut a = allowance(0, 30 * day, 80);
+        let weekly = AllowanceRules {
+            period_limit: 20,
+            period_seconds: 7 * day,
+            approval_threshold: 20,
+            restrict_payees: false,
+        };
+        a.apply_rules(&weekly, 26 * day);
+        assert_eq!(a.period_start, 26 * day, "new period starts at the change");
+        assert_eq!(a.spent_in_period, 80, "spend this period still counts");
+        assert_eq!(a.remaining(), 0);
+        // Not erased by the next spend's roll_period either.
+        a.roll_period(27 * day);
+        assert_eq!(a.spent_in_period, 80);
+        // A full new week later it resets.
+        a.roll_period(33 * day);
+        assert_eq!(a.spent_in_period, 0);
+    }
+
+    #[test]
+    fn same_period_length_keeps_period_start() {
+        let mut a = allowance(1_000, 604_800, 40);
+        let rules = AllowanceRules {
+            period_limit: 500,
+            period_seconds: 604_800,
+            approval_threshold: 100,
+            restrict_payees: true,
+        };
+        a.apply_rules(&rules, 5_000);
+        assert_eq!(a.period_start, 1_000);
+        assert_eq!(a.spent_in_period, 40);
+        assert_eq!(a.period_limit, 500);
     }
 
     #[test]

@@ -23,7 +23,9 @@ import {
   nextChain,
   proveReceipt,
   receiptLeaf,
+  receiptsGenesisChain,
   replayChain,
+  cpiEventsOf,
 } from "../sdk/src";
 import { NeuronAllowance } from "../target/types/neuron_allowance";
 import { NeuronReceipts } from "../target/types/neuron_receipts";
@@ -82,16 +84,19 @@ describe("neuron_receipts", () => {
     const agentId = sha256(`openhermit:${name}`);
     const authority = Keypair.generate();
     const log = logPda(agentId);
-    await program.methods
+    const createSig = await program.methods
       .createLog(agentId, authority.publicKey)
       .accountsPartial({ owner: owner.publicKey, log, systemProgram: SystemProgram.programId })
       .rpc();
-    return { agentId, agentIdHex: Buffer.from(agentId).toString("hex"), authority, log };
+    return { agentId, agentIdHex: Buffer.from(agentId).toString("hex"), authority, log, createSig };
   }
 
-  const post = (log: PublicKey, authority: Keypair, b: BatchHeader) =>
-    program.methods
+  /** Post at the log's next index (or `index`, to test the guard). */
+  const post = async (log: PublicKey, authority: Keypair, b: BatchHeader, index?: number) => {
+    const expected = index ?? (await program.account.receiptLog.fetch(log)).batchCount.toNumber();
+    return program.methods
       .postBatch(
+        new BN(expected),
         Array.from(b.root),
         b.leafCount,
         new BN(b.firstAt),
@@ -101,6 +106,9 @@ describe("neuron_receipts", () => {
       .accountsPartial({ authority: authority.publicKey, log })
       .signers([authority])
       .rpc();
+  };
+
+  const genesisOf = async (log: PublicKey) => Buffer.from((await program.account.receiptLog.fetch(log)).chain);
 
   const verifyOnChain = (
     log: PublicKey,
@@ -130,8 +138,14 @@ describe("neuron_receipts", () => {
 
     expect(log.authority.toBase58()).to.equal(a.authority.publicKey.toBase58());
     expect(log.batchCount.toNumber()).to.equal(0);
-    expect(Buffer.from(log.chain).equals(Buffer.alloc(32))).to.equal(true);
     expect(log.recent).to.have.length(RECENT_BATCHES);
+    // The chain starts from a genesis value unique to this log and creation slot.
+    const [created] = (await eventsOf(provider, program, a.createSig)).filter((e) => e.name.toLowerCase() === "logcreated");
+    const ev = created.data as any;
+    const genesis = receiptsGenesisChain(a.log.toBuffer(), owner.publicKey.toBuffer(), Buffer.from(a.agentId), ev.createdSlot.toNumber());
+    expect(Buffer.from(ev.genesisChain).equals(genesis)).to.equal(true);
+    expect(Buffer.from(log.chain).equals(genesis)).to.equal(true);
+    expect(genesis.equals(Buffer.alloc(32))).to.equal(false);
   });
 
   it("posts a batch root and verifies every receipt on chain", async () => {
@@ -146,6 +160,7 @@ describe("neuron_receipts", () => {
       modelReceipt(a.agentIdHex, 3),
     ];
     const batch = buildBatch(receipts);
+    const genesis = await genesisOf(a.log);
     const sig = await post(a.log, a.authority, batch);
 
     const log = await program.account.receiptLog.fetch(a.log);
@@ -153,7 +168,7 @@ describe("neuron_receipts", () => {
     expect(log.receiptCount.toNumber()).to.equal(5);
     // The TS SDK and the program agree on the chain hash.
     expect(Buffer.from(log.chain).toString("hex")).to.equal(
-      nextChain(Buffer.alloc(32), 0, batch).toString("hex")
+      nextChain(genesis, 0, batch).toString("hex")
     );
 
     const [posted] = await batchPostedEvents(sig);
@@ -204,6 +219,18 @@ describe("neuron_receipts", () => {
     await post(a.log, next, batch);
   });
 
+  it("a retried or racing post can't create a duplicate batch", async () => {
+    const a = await newLog("duplicate");
+    const batch = buildBatch([modelReceipt(a.agentIdHex, 1)]);
+    await post(a.log, a.authority, batch, 0);
+    // The same post again (a retry after an unclear timeout) names index 0, which is taken.
+    await expectError(post(a.log, a.authority, batch, 0), "UnexpectedBatchIndex");
+    await expectError(post(a.log, a.authority, batch, 5), "UnexpectedBatchIndex");
+    const log = await program.account.receiptLog.fetch(a.log);
+    expect(log.batchCount.toNumber()).to.equal(1);
+    expect(log.receiptCount.toNumber()).to.equal(1);
+  });
+
   it("rejects empty batches and backwards time ranges", async () => {
     const a = await newLog("invalid");
     const batch = buildBatch([modelReceipt(a.agentIdHex, 1)]);
@@ -217,6 +244,7 @@ describe("neuron_receipts", () => {
 
   it("keeps the last 8 roots on chain, and the hash chain proves every older batch", async () => {
     const a = await newLog("history");
+    const genesis = await genesisOf(a.log);
     const total = RECENT_BATCHES + 2;
     const batches: Batch[] = [];
     const posted: any[] = [];
@@ -246,14 +274,16 @@ describe("neuron_receipts", () => {
       dataHash: Buffer.from(e.dataHash),
     }));
     const log = await program.account.receiptLog.fetch(a.log);
-    expect(replayChain(headers).equals(Buffer.from(log.chain))).to.equal(true);
+    expect(replayChain(headers, genesis).equals(Buffer.from(log.chain))).to.equal(true);
     expect(headers[0].root.equals(batches[0].root)).to.equal(true);
     expect(checkReceiptProof(oldest)).to.equal(true);
 
     // Dropping or editing any historical batch breaks the replay.
-    expect(replayChain(headers.slice(1)).equals(Buffer.from(log.chain))).to.equal(false);
+    expect(replayChain(headers.slice(1), genesis).equals(Buffer.from(log.chain))).to.equal(false);
     const edited = headers.map((h, i) => (i === 3 ? { ...h, leafCount: h.leafCount + 1 } : h));
-    expect(replayChain(edited).equals(Buffer.from(log.chain))).to.equal(false);
+    expect(replayChain(edited, genesis).equals(Buffer.from(log.chain))).to.equal(false);
+    // ...and so does replaying from the wrong starting point.
+    expect(replayChain(headers, Buffer.alloc(32)).equals(Buffer.from(log.chain))).to.equal(false);
   });
 
   it("a payment's memo is its receipt, so every spend gets a verified checkmark", async () => {
@@ -315,7 +345,7 @@ describe("neuron_receipts", () => {
     await post(a.log, agentKey, batch);
 
     // The activity feed reads the Spent event and checks its memo against the receipt log.
-    const [spent] = (await eventsOf(provider, allowanceProgram, spendSig)).filter(
+    const [spent] = (await cpiEventsOf(provider.connection, allowanceProgram, spendSig)).filter(
       (e) => e.name.toLowerCase() === "spent"
     );
     const memo = Buffer.from((spent.data as any).memo);

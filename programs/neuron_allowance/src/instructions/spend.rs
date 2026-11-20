@@ -10,6 +10,7 @@ use crate::{
     vault,
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct Spend<'info> {
     /// The assistant's session key. Only signs; a relayer can pay the fee.
@@ -85,7 +86,7 @@ pub fn handler(ctx: Context<Spend>, amount: u64, memo: [u8; 32]) -> Result<()> {
         amount,
     )?;
 
-    emit!(Spent {
+    emit_cpi!(Spent {
         allowance: allowance_key,
         destination: ctx.accounts.destination.key(),
         amount,

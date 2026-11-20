@@ -8,6 +8,7 @@ use crate::{
     state::{Allowance, SpendRequest},
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct CancelRequest<'info> {
     pub signer: Signer<'info>,
@@ -31,7 +32,7 @@ pub fn handler(ctx: Context<CancelRequest>) -> Result<()> {
     let allowance = &mut ctx.accounts.allowance;
     allowance.pending_requests = allowance.pending_requests.saturating_sub(1);
 
-    emit!(RequestCancelled {
+    emit_cpi!(RequestCancelled {
         allowance: allowance.key(),
         request_id: ctx.accounts.request.id,
         cancelled_by: ctx.accounts.signer.key(),

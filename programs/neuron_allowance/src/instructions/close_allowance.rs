@@ -7,6 +7,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::{error::NeuronError, events::AllowanceClosed, state::Allowance, vault};
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct CloseAllowance<'info> {
     #[account(mut)]
@@ -59,7 +60,7 @@ pub fn handler(ctx: Context<CloseAllowance>) -> Result<()> {
         &ctx.accounts.token_program,
     )?;
 
-    emit!(AllowanceClosed {
+    emit_cpi!(AllowanceClosed {
         allowance: ctx.accounts.allowance.key(),
         returned_amount,
     });

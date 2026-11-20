@@ -29,11 +29,13 @@ An agentic layer on Solana. Assistants ("neurons") get an identity, a wallet wit
 |---|---|---|
 | [programs/neuron_allowance](programs/neuron_allowance/README.md) | Allowance vault per assistant: weekly limit, ask-first threshold, payee allowlist, Pause, spend requests | Built, 16 integration tests passing on localnet |
 | [programs/neuron_receipts](programs/neuron_receipts/README.md) | Batched receipt roots per assistant, hash chain over all batches, on-chain proof checks | Built, 7 integration tests passing on localnet |
-| [sdk/](sdk/src/receipts.ts) | TypeScript: receipts, Merkle proofs and hash chain (mirrors the program byte for byte) | Receipts module done; program clients next |
+| [sdk/](sdk/src/index.ts) | TypeScript: program clients and addresses, allowance math, money formatting, receipts/proofs/hash chain | Used by the plugin and tests |
+| [plugins/openhermit](plugins/openhermit/README.md) | OpenHermit plugin: Pause for every tool, pay-before-run for priced tools, receipts for every model and tool call | Built, 8 tests incl. a run through OpenHermit's real loader |
+| [programs/neuron_settlement](programs/neuron_settlement/README.md) | Rollup checkpoints on Solana: forward-only, parent-linked, hash-chained; recent state roots verifiable on chain | Built, 6 integration tests |
+| [rollup/](rollup/README.md) | Neuron rollup sequencer on Anza's `solana-svm`: Solana programs run unchanged, plus the `sol_infer_matmul_i8` syscall | v0 built, 17 tests; `neuron_allowance` runs unchanged on it; ~94× cheaper int8 matmul than bytecode |
 | programs/neuron_passport | Assistant identity: owner, pinned model hash, code version | Next |
-| OpenHermit plugin | Hooks `tool.before`/`tool.after`/`model.after` into the programs above | Loader built on a local OpenHermit branch |
 
-Build with `anchor build`, test with `anchor test` (23 integration tests), type-check with `npm run typecheck`. Requires Solana CLI 3.0.x and Anchor 0.32.1.
+Build with `anchor build`, test with `anchor test` (37 integration tests), type-check with `npm run typecheck`. Requires Solana CLI 3.0.x and Anchor 0.32.1. After changing a program, `npm run sync-idl` refreshes the IDLs in `sdk/idl` (`anchor test` does this automatically).
 
 ## One-line pitch
 

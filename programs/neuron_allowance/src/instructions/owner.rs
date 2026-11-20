@@ -7,6 +7,7 @@ use crate::{
     state::{Allowance, AllowanceRules},
 };
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct OwnerOnly<'info> {
     pub owner: Signer<'info>,
@@ -15,13 +16,15 @@ pub struct OwnerOnly<'info> {
     pub allowance: Account<'info, Allowance>,
 }
 
-/// Spend already made this period still counts after the rules change.
+/// Spend already made this period still counts after the rules change, including
+/// when the period length changes (see `Allowance::apply_rules`).
 pub fn update_rules_handler(ctx: Context<OwnerOnly>, rules: AllowanceRules) -> Result<()> {
     rules.validate()?;
+    let now = Clock::get()?.unix_timestamp;
     let allowance = &mut ctx.accounts.allowance;
-    allowance.apply_rules(&rules);
+    allowance.apply_rules(&rules, now);
 
-    emit!(RulesUpdated {
+    emit_cpi!(RulesUpdated {
         allowance: allowance.key(),
         period_limit: rules.period_limit,
         period_seconds: rules.period_seconds,
@@ -37,7 +40,7 @@ pub fn set_agent_handler(ctx: Context<OwnerOnly>, agent: Pubkey) -> Result<()> {
     let old_agent = allowance.agent;
     allowance.agent = agent;
 
-    emit!(AgentChanged {
+    emit_cpi!(AgentChanged {
         allowance: allowance.key(),
         old_agent,
         new_agent: agent,
@@ -49,7 +52,7 @@ pub fn set_paused_handler(ctx: Context<OwnerOnly>, paused: bool) -> Result<()> {
     let allowance = &mut ctx.accounts.allowance;
     allowance.paused = paused;
 
-    emit!(PauseChanged {
+    emit_cpi!(PauseChanged {
         allowance: allowance.key(),
         paused,
     });

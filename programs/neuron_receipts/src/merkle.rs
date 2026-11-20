@@ -6,7 +6,13 @@
 
 use solana_sha256_hasher::hashv;
 
-use crate::constants::{CHAIN_DOMAIN, MAX_PROOF_LEN, NODE_PREFIX};
+use crate::constants::{CHAIN_DOMAIN, GENESIS_DOMAIN, MAX_PROOF_LEN, NODE_PREFIX};
+
+/// Starting chain value for a log. Binding it to the log address, owner, agent and
+/// creation slot means a closed-and-recreated log starts a visibly different history.
+pub fn genesis_chain(log: &[u8; 32], owner: &[u8; 32], agent_id: &[u8; 32], slot: u64) -> [u8; 32] {
+    hashv(&[GENESIS_DOMAIN, log, owner, agent_id, &slot.to_le_bytes()]).to_bytes()
+}
 
 pub fn hash_node(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     hashv(&[&[NODE_PREFIX], left, right]).to_bytes()
@@ -143,6 +149,15 @@ mod tests {
     fn single_leaf_root_is_the_leaf() {
         let l = leaf(0);
         assert!(verify_proof(&l, 0, 1, &[], &l));
+    }
+
+    #[test]
+    fn genesis_differs_per_log_and_creation() {
+        let base = genesis_chain(&[1; 32], &[2; 32], &[3; 32], 10);
+        assert_ne!(base, genesis_chain(&[9; 32], &[2; 32], &[3; 32], 10));
+        assert_ne!(base, genesis_chain(&[1; 32], &[9; 32], &[3; 32], 10));
+        assert_ne!(base, genesis_chain(&[1; 32], &[2; 32], &[9; 32], 10));
+        assert_ne!(base, genesis_chain(&[1; 32], &[2; 32], &[3; 32], 11), "re-created log");
     }
 
     #[test]

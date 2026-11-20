@@ -26,4 +26,13 @@ pub enum NeuronError {
     PayeesRemaining,
     #[msg("Arithmetic overflow")]
     Overflow,
+    // Appended (keep existing codes stable).
+    #[msg("Only classic SPL Token mints are supported (Token-2022 extensions could bypass the rules)")]
+    UnsupportedMint,
+    #[msg("The destination token account changed owner since the request was made")]
+    DestinationOwnerChanged,
+    #[msg("This request was made by a session key that has since been replaced; cancel it instead")]
+    StaleRequest,
+    #[msg("Too many pending spend requests; approve or cancel some first")]
+    TooManyPendingRequests,
 }

@@ -5,6 +5,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 
 use crate::{error::NeuronError, events::Withdrawn, state::Allowance, vault};
 
+#[event_cpi]
 #[derive(Accounts)]
 pub struct Withdraw<'info> {
     pub owner: Signer<'info>,
@@ -40,7 +41,7 @@ pub fn handler(ctx: Context<Withdraw>, amount: u64) -> Result<()> {
         amount,
     )?;
 
-    emit!(Withdrawn {
+    emit_cpi!(Withdrawn {
         allowance: ctx.accounts.allowance.key(),
         destination: ctx.accounts.destination.key(),
         amount,

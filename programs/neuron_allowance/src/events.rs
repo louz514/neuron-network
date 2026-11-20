@@ -1,5 +1,8 @@
 //! Events power the activity feed ("Booked flight, $274 · Verified").
-//! Indexers should treat these as the source of truth for spend history.
+//! They are emitted with `emit_cpi!` (self-CPI instruction data, authenticated by
+//! the program's event-authority PDA), not logs: logs are capped per transaction,
+//! so a log-padding transaction could otherwise hide a spend from indexers.
+//! Read them from a transaction's inner instructions (sdk: `cpiEventsOf`).
 
 use anchor_lang::prelude::*;
 
@@ -66,6 +69,8 @@ pub struct SpendRequested {
     pub allowance: Pubkey,
     pub request_id: u64,
     pub destination: Pubkey,
+    /// Wallet that owns `destination`: what the owner should be shown.
+    pub destination_owner: Pubkey,
     pub amount: u64,
     pub memo: [u8; 32],
 }
