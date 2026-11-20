@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rollup &amp; sol_infer · Neuron docs</title>
+  <meta name="description" content="The Neuron rollup: an SVM chain where Solana programs run unchanged, plus sol_infer for on-chain inference.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="docs.css">
+</head>
+<body class="docs">
+  <div data-docs-header></div>
+  <div class="docs__layout wrap">
+    <aside class="docs__side" data-docs-nav></aside>
+    <main class="docs__main prose" id="main">
+      <p class="eyebrow">Neuron rollup</p>
+      <h1>Rollup &amp; sol_infer</h1>
+      <p class="lead">The Neuron rollup is a single-sequencer SVM chain built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. It settles to Solana through <code>neuron_settlement</code>.</p>
+
+      <h2 id="sol-infer">sol_infer</h2>
+<pre><code>sol_infer_matmul_i8(a, b, out, dims, flags) -&gt; 0
+  dims = [m, k, n]   three little-endian u32
+  a    = m×k int8, row-major
+  b    = k×n int8, row-major
+  out  = m×n int32 (little-endian), out[i][j] = Σ a[i][t]·b[t][j]
+  flags must be 0</code></pre>
+      <p>Integer math on a CPU is bit-exact, so every node that re-executes a block gets identical bytes. The inner dimension is capped so no accumulator overflows, and results are exact. The call costs <code>100 + ⌈multiply-adds / 64⌉</code> compute units, charged before any work; the per-call cap is 2<sup>26</sup> multiply-adds and 10 MiB of output. The rate of 64 multiply-adds per CU is a placeholder until it's calibrated on real hardware. Programs that call it only deploy on the rollup; Solana mainnet rejects them at load time.</p>
+      <h3 id="measured">Measured</h3>
+      <table>
+        <thead><tr><th>Workload</th><th>Plain SBF bytecode (Solana today)</th><th><code>sol_infer</code></th></tr></thead>
+        <tbody>
+          <tr><td>16×32×16 int8 matmul (8,192 multiply-adds)</td><td>187,399 CU (~23 CU each)</td><td>1,988 CU (94× cheaper)</td></tr>
+          <tr><td>64×256×64 (1,048,576 multiply-adds)</td><td>Over the 1.4M CU transaction limit</td><td>18,255 CU</td></tr>
+        </tbody>
+      </table>
+      <p>Both figures include transaction overhead. At about 23 CU per multiply-add, an 8M-parameter model needs roughly 140 mainnet transactions per token; on the rollup it's one.</p>
+
+      <h2 id="node">Run a node</h2>
+<pre><code>neuron-node --config rollup/node/dev.toml          # run (the default command)
+neuron-node replay --data-dir &lt;dir&gt;                # re-execute from genesis, check every block
+neuron-node info --config &lt;file&gt;                   # genesis blockhash and state root
+neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority keypair&gt;</code></pre>
+      <p>Run flags: <code>--data-dir</code>, <code>--rpc-addr</code>, <code>--block-time-ms</code>, <code>--empty-block-ms</code>, <code>--no-settlement</code>, <code>--no-airdrop</code>.</p>
+      <h3 id="config">Configuration</h3>
+      <p>TOML or JSON. Relative paths resolve against the config file, and <code>${ENV_VAR}</code> is expanded in URLs, tokens, headers and keypair paths.</p>
+      <table>
+        <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>data_dir</code></td><td>required</td><td>Genesis, program copies and the block log</td></tr>
+          <tr><td><code>rpc_addr</code></td><td><code>127.0.0.1:8999</code></td><td>JSON-RPC; the WebSocket is on port + 1 (where web3.js looks)</td></tr>
+          <tr><td><code>block_time_ms</code></td><td>400</td><td>Block interval when transactions are waiting</td></tr>
+          <tr><td><code>empty_block_ms</code></td><td>2000</td><td>Empty-block heartbeat (keep it under ~10 s for web3.js)</td></tr>
+          <tr><td><code>rpc_auth_token</code></td><td>none</td><td>Require <code>Authorization: Bearer …</code> (or <code>?token=</code> for WebSockets)</td></tr>
+          <tr><td><code>rpc_cors_origins</code></td><td>none</td><td>Browser origins allowed to call the RPC (no CORS by default)</td></tr>
+          <tr><td><code>airdrop_max_lamports</code></td><td>10 SOL</td><td>Per-request faucet cap; 0 disables <code>requestAirdrop</code></td></tr>
+          <tr><td><code>tx_history_slots</code></td><td>unbounded</td><td>Keep landed transactions for this many slots</td></tr>
+          <tr><td><code>[genesis]</code></td><td></td><td><code>genesis_time</code>, <code>faucet_keypair</code>, <code>accounts</code> (pubkey or keypair, lamports), <code>programs</code> (program_id, path)</td></tr>
+          <tr><td><code>[settlement]</code></td><td>off</td><td><code>solana_rpc_url</code>, <code>chain_id</code>, <code>sequencer_keypair</code>, <code>every_blocks</code>, <code>headers</code></td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="rpc">RPC</h2>
+      <p>A Solana-compatible JSON-RPC subset that unmodified <code>@solana/web3.js</code>, <code>@solana/spl-token</code>, Anchor clients and the Solana CLI work with (tested end to end):</p>
+      <ul>
+        <li><strong>Chain:</strong> getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid, getMinimumBalanceForRentExemption, getFeeForMessage, getRecentPrioritizationFees, getTransactionCount, getBlockTime, getFirstAvailableBlock, minimumLedgerSlot, getIdentity</li>
+        <li><strong>Accounts:</strong> getBalance, getAccountInfo, getMultipleAccounts, getProgramAccounts, getTokenAccountBalance, getTokenSupply, getTokenAccountsByOwner</li>
+        <li><strong>Transactions:</strong> sendTransaction, simulateTransaction, getSignatureStatuses, getTransaction, requestAirdrop</li>
+        <li><strong>WebSocket:</strong> signatureSubscribe, slotSubscribe, logsSubscribe (and unsubscribes)</li>
+      </ul>
+      <p>All commitments resolve to the sequencer's view, and an included transaction reports <code>finalized</code>. Block height equals slot, and <code>lastValidBlockHeight</code> is slot + 150. Not implemented yet: getBlock, getSignaturesForAddress, accountSubscribe, programSubscribe.</p>
+
+      <h2 id="limits">Limits</h2>
+      <table>
+        <thead><tr><th>Limit</th><th>Value</th></tr></thead>
+        <tbody>
+          <tr><td>Transaction size</td><td>64 KiB (base58 only up to 1,683 characters; use base64)</td></tr>
+          <tr><td>Static account keys</td><td>38, all unique; sysvars and builtins are read-only</td></tr>
+          <tr><td>Signatures</td><td>Must equal the header's required count</td></tr>
+          <tr><td>Compute per block</td><td>48M requested CU; the rest waits for the next block</td></tr>
+          <tr><td>Program deploys</td><td>Genesis only; top-level loader-v3 instructions are refused</td></tr>
+          <tr><td>Mempool</td><td>50,000 transactions / 64 MiB</td></tr>
+          <tr><td>RPC</td><td>Batches of 100; 16 MiB scan responses; WebSocket 1,024 connections × 100 subscriptions</td></tr>
+        </tbody>
+      </table>
+      <p>Every transaction is checked on submission (size, shape, signatures, blockhash, duplicates) even with <code>skipPreflight</code>. Health turns unhealthy if no block is produced for 3 × <code>empty_block_ms</code>, and a crash in block production stops the process rather than leaving it running broken.</p>
+
+      <h2 id="replay">Persistence and replay</h2>
+      <ul>
+        <li>Genesis (with program binaries pinned by sha256) and every block are written to <code>data_dir</code> and fsynced before anyone can see the block.</li>
+        <li>On restart the node re-executes the whole log and refuses to start on any mismatch; <code>neuron-node replay</code> does the same as a check. A half-written last line from a crash is dropped.</li>
+        <li>Each blockhash commits to its parent, slot, timestamp, the state root (a Merkle root over every account) and a root over the block's transactions.</li>
+        <li>Block timestamps come from the sequencer's clock and never go backwards. Run NTP on the sequencer.</li>
+      </ul>
+
+      <h2 id="settlement-poster">Settlement</h2>
+      <p>With a <code>[settlement]</code> section, the node posts a checkpoint every <code>every_blocks</code> blocks to <code>neuron_settlement</code> on Solana. It runs off the block path, so a slow or unreachable Solana never stalls the rollup. It resyncs from the on-chain state after restarts or rejections, backs off between retries, and scrubs RPC credentials from its logs. Set it up once with <code>neuron-node init-settlement</code>, signed by the program's upgrade authority. Use separate keys for the faucet, genesis funds and the sequencer.</p>
+
+      <h2 id="not-yet">Not yet</h2>
+      <ul>
+        <li>The bridge (deposits and withdrawals between Solana and the rollup)</li>
+        <li>Fraud proofs against posted checkpoints</li>
+        <li>More <code>sol_infer</code> operations (activations, attention), weights in accounts, a real small model</li>
+        <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
+      </ul>
+    </main>
+    <aside class="docs__toc" data-docs-toc></aside>
+  </div>
+  <script src="docs.js" defer></script>
+</body>
+</html>

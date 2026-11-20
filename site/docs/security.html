@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security &amp; trust model · Neuron docs</title>
+  <meta name="description" content="What Neuron Network enforces on chain, what receipts prove, what the rollup's trust model is, and what isn't proven yet.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="docs.css">
+</head>
+<body class="docs">
+  <div data-docs-header></div>
+  <div class="docs__layout wrap">
+    <aside class="docs__side" data-docs-nav></aside>
+    <main class="docs__main prose" id="main">
+      <p class="eyebrow">Trust</p>
+      <h1>Security &amp; trust model</h1>
+      <p class="lead">What's enforced by Solana, what's proven by receipts, what you still have to trust, and how the system behaves when things go wrong.</p>
+
+      <h2 id="enforced">Enforced on chain</h2>
+      <p>These hold regardless of what the assistant, the runtime or any server does, because <code>neuron_allowance</code> checks them in every transaction:</p>
+      <ul>
+        <li>An assistant can't spend more than its period allowance, can't make a single payment above the ask-first threshold, and can't pay a wallet outside the allowlist when one is set.</li>
+        <li>While paused, it can't spend or request anything.</li>
+        <li>An approved request pays only the destination that was requested, only while it belongs to the same wallet, and only if the requesting key is still the assistant's.</li>
+        <li>Only the owner can change rules, rotate the key, withdraw or close.</li>
+      </ul>
+
+      <h2 id="proven">What receipts prove, and what they don't</h2>
+      <p>A receipt proves what the runtime <em>reported</em> happened, and that the record hasn't changed since it was posted: the hash chain makes a dropped or edited batch detectable, and Merkle proofs show a receipt was in a posted batch. It does not yet prove a model really produced a given output. That's the job of the verification layer (staked operators, re-execution and slashing), which is planned.</p>
+
+      <h2 id="rollup">Rollup trust today</h2>
+      <ul>
+        <li><strong>A single, trusted sequencer.</strong> It orders and executes transactions. Anyone with the data can re-execute every block (<code>neuron-node replay</code>) and check the state roots.</li>
+        <li><strong>Checkpoints are claims.</strong> <code>neuron_settlement</code> guarantees they form one forward-only, linked, tamper-evident chain signed by the sequencer key, not that each state root is correct.</li>
+        <li><strong>Safety valves.</strong> Recent roots only verify after a challenge window; the admin can invalidate a bad root, pause verification, or rewind to a known-good checkpoint. Admin handover is two-step, and only the program's upgrade authority can create a rollup's settlement state.</li>
+        <li><strong>Not yet:</strong> fraud or validity proofs, and the bridge. Until then, treat rollup state as trusted-sequencer state.</li>
+      </ul>
+
+      <h2 id="failure">When things go wrong</h2>
+      <table>
+        <thead><tr><th>Situation</th><th>Behaviour</th></tr></thead>
+        <tbody>
+          <tr><td>Solana unreachable while paying</td><td>The paid tool doesn't run; the assistant is told nothing was charged</td></tr>
+          <tr><td>Payment sent, confirmation unclear</td><td>Not treated as failed: "don't retry"; if it lands it becomes a credit for the retry</td></tr>
+          <tr><td>Process dies mid-payment</td><td>The payment was journaled before sending and is reconciled at the next start</td></tr>
+          <tr><td>Allowance unreadable for 5 minutes</td><td>Every tool is blocked, since Pause can't be confirmed</td></tr>
+          <tr><td>Receipts can't be posted</td><td>Retried with backoff; never re-posted once landed; saved to disk rather than dropped</td></tr>
+          <tr><td>A block-production crash on the rollup</td><td>The node exits, and health reports unhealthy, rather than running broken</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="keys">Keys and private RPC</h2>
+      <ul>
+        <li>Session keys hold no SOL and can only act through the programs' rules. A leaked session key can spend at most the remaining period allowance, and the owner can rotate it at once.</li>
+        <li>RPC API keys belong in environment variables (<code>${HELIUS_API_KEY}</code>), not config files. The plugin and the node scrub credentials from logs and from anything shown to the assistant.</li>
+        <li>The rollup node binds to localhost, has no CORS by default, and supports a bearer token.</li>
+        <li>Prompts and outputs never leave the machine: receipts hold salted commitments. The private batch records hold the salts and must not be published.</li>
+      </ul>
+
+      <h2 id="reviews">Reviews</h2>
+      <p>The programs, the plugin and SDK, and the rollup each had an independent security review. Every critical, high and medium finding was fixed with a regression test, including duplicate-account supply inflation and a one-transaction halt in the rollup, front-running of rollup initialization, and approval-time payee substitution in the allowance. Remaining known limits: rollup account scans are a full pass (no owner index yet), block headers are kept in memory, timestamps rely on the sequencer's clock, and Token-2022 mints aren't supported. None of this has had an external audit; that comes before mainnet.</p>
+    </main>
+    <aside class="docs__toc" data-docs-toc></aside>
+  </div>
+  <script src="docs.js" defer></script>
+</body>
+</html>

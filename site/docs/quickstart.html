@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quickstart · Neuron docs</title>
+  <meta name="description" content="Build Neuron Network, run its tests and start a local rollup node.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="docs.css">
+</head>
+<body class="docs">
+  <div data-docs-header></div>
+  <div class="docs__layout wrap">
+    <aside class="docs__side" data-docs-nav></aside>
+    <main class="docs__main prose" id="main">
+      <p class="eyebrow">Get started</p>
+      <h1>Quickstart</h1>
+      <p class="lead">Build the programs, run the test suites, and start a local Neuron rollup node you can point Solana tools at. All commands run from the repository root.</p>
+
+      <h2 id="prerequisites">Prerequisites</h2>
+      <table>
+        <thead><tr><th>Tool</th><th>Version</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>Solana CLI (Agave)</td><td>3.0.x</td><td>Includes <code>cargo-build-sbf</code> and <code>solana-test-validator</code></td></tr>
+          <tr><td>Anchor CLI</td><td>0.32.1</td><td>Programs use <code>anchor-lang</code> 0.32</td></tr>
+          <tr><td>Rust</td><td>via rustup</td><td>The repo pins the host toolchain in <code>rust-toolchain.toml</code></td></tr>
+          <tr><td>Node.js</td><td>24</td><td>For the SDK, plugin and tests</td></tr>
+          <tr><td>Python 3</td><td>any</td><td>Only to preview the website</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="build">Build and test the programs</h2>
+<pre><code>npm install
+anchor build        # programs, IDLs and TypeScript types
+anchor test         # local validator: programs, SDK and plugin tests</code></pre>
+      <p><code>anchor test</code> starts a validator, loads the three programs as upgradeable (the provider wallet is their upgrade authority, like a real deploy), refreshes the IDLs in <code>sdk/idl</code>, builds the OpenHermit plugin and runs every suite.</p>
+      <div class="callout"><p><strong>Why the Rust 1.84 pin?</strong> Solana's SBF compiler ships Cargo 1.84, which can't build edition-2024 crates, so the program crates declare <code>rust-version = "1.84"</code> and the lockfile is resolved for it. If you refresh it, run <code>CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update</code>, then <code>cargo update -p blake3 --precise 1.8.2</code>.</p></div>
+
+      <h2 id="rollup-tests">Test the rollup</h2>
+<pre><code>npm run rollup:build-programs   # the sol_infer demo program
+npm run rollup:test             # sequencer and node: blocks, sol_infer, RPC, replay, security
+npm run rollup:smoke            # real @solana/web3.js, spl-token and Anchor against a live node</code></pre>
+      <p>The rollup test suite includes <code>neuron_allowance</code> running unchanged on the rollup, the bytecode-vs-<code>sol_infer</code> cost comparison (run with <code>-- --nocapture</code> to see it) and a regression test for every security finding.</p>
+
+      <h2 id="node">Run a local rollup node</h2>
+<pre><code>npm run rollup:node</code></pre>
+      <p>This starts <code>neuron-node</code> with <code>rollup/node/dev.toml</code>: JSON-RPC on <code>http://127.0.0.1:8999</code>, the WebSocket on port 9000, and blocks every 400 ms when there's work. The faucet and genesis funds come from your Solana CLI wallet. The dev config ships with SPL Token and the ATA program at genesis; uncomment <code>neuron_allowance</code> in it after <code>anchor build</code>.</p>
+      <p>Solana tools work against it unchanged:</p>
+<pre><code>solana -u http://127.0.0.1:8999 cluster-version
+solana -u http://127.0.0.1:8999 airdrop 1
+solana -u http://127.0.0.1:8999 transfer &lt;address&gt; 0.1 --allow-unfunded-recipient</code></pre>
+<pre><code>import { Connection } from "@solana/web3.js";
+const connection = new Connection("http://127.0.0.1:8999", "confirmed");
+console.log(await connection.getSlot());</code></pre>
+      <p>To check a chain's history at any time, re-execute it from genesis: <code>neuron-node replay --data-dir rollup/target/dev-chain</code>. See <a href="rollup.html">Rollup &amp; sol_infer</a> for configuration, settlement and limits.</p>
+
+      <h2 id="site">Preview the website</h2>
+<pre><code>npm run site        # http://localhost:4173 (docs at /docs/)</code></pre>
+      <p>After changing a program, regenerate the <a href="programs.html">programs reference</a> with <code>npm run sync-idl &amp;&amp; npm run docs:reference</code>.</p>
+    </main>
+    <aside class="docs__toc" data-docs-toc></aside>
+  </div>
+  <script src="docs.js" defer></script>
+</body>
+</html>

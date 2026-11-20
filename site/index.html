@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neuron: AI that works for you, on Solana</title>
+  <meta name="description" content="Hire an AI assistant, give it an allowance, and let it get things done. It spends only within your rules, asks before anything big, and leaves a verified receipt for everything it does.">
+  <meta name="theme-color" content="#5b5bf7">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Neuron: AI that works for you, on Solana">
+  <meta property="og:description" content="Give your assistant an allowance. It spends within your rules and proves everything it did.">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap nav__inner">
+      <a class="brand" href="#top" aria-label="Neuron home">
+        <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="5" />
+          <circle cx="5" cy="7" r="2.5" /><circle cx="27" cy="7" r="2.5" /><circle cx="27" cy="25" r="2.5" /><circle cx="5" cy="25" r="2.5" />
+          <path d="M7 8.5 12.5 13M25 8.5 19.5 13M25 23.5 19.5 19M7 23.5 12.5 19" />
+        </svg>
+        <span>Neuron</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav__links">
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#control">Control</a></li>
+          <li><a href="#developers">Developers</a></li>
+          <li><a href="docs/index.html">Docs</a></li>
+        </ul>
+      </nav>
+      <a class="btn btn--small" href="#waitlist">Join the waitlist</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero" id="top">
+      <div class="wrap hero__grid">
+        <div class="hero__copy">
+          <p class="eyebrow">Early access</p>
+          <h1>AI that works for you, on&nbsp;Solana.</h1>
+          <p class="lead">Hire an assistant, give it an allowance, and let it get things done. It spends only within the rules you set, asks before anything big, and leaves a verified receipt for everything it does.</p>
+          <div class="hero__cta">
+            <a class="btn" href="#waitlist">Join the waitlist</a>
+            <a class="btn btn--ghost" href="#developers">For developers</a>
+          </div>
+          <ul class="checks">
+            <li>No seed phrases</li>
+            <li>Dollars, not tokens</li>
+            <li>Pause anytime</li>
+          </ul>
+        </div>
+
+        <!-- Live demo of the app -->
+        <div class="demo" aria-label="Example: a travel assistant at work">
+          <div class="demo__head">
+            <div>
+              <p class="demo__title">Travel assistant</p>
+              <p class="demo__status" data-demo-status><span class="dot"></span>Working</p>
+            </div>
+            <button class="pause" type="button" data-demo-pause aria-pressed="false">Pause</button>
+          </div>
+
+          <div class="meter">
+            <div class="meter__row"><span>Allowance this week</span><strong data-demo-left>$19.97 left of $20</strong></div>
+            <div class="meter__bar"><span data-demo-bar style="width: 0.15%"></span></div>
+          </div>
+
+          <ul class="feed" data-demo-feed>
+            <li class="feed__item">
+              <span class="feed__what">Searched 4 flight sites</span>
+              <span class="feed__cost">$0.02</span>
+              <span class="verified" title="Receipt anchored on Solana">Verified</span>
+            </li>
+            <li class="feed__item">
+              <span class="feed__what">Compared 38 fares</span>
+              <span class="feed__cost">$0.01</span>
+              <span class="verified" title="Receipt anchored on Solana">Verified</span>
+            </li>
+            <li class="feed__item feed__item--ask" data-demo-ask>
+              <span class="feed__what">Found a $274 flight to Toronto. Book it?</span>
+              <span class="ask">
+                <button type="button" class="ask__yes" data-demo-yes>Yes</button>
+                <button type="button" class="ask__no" data-demo-no>No</button>
+              </span>
+            </li>
+          </ul>
+          <p class="demo__foot">Over your $10 ask-first limit, so it waits for you.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Jobs -->
+    <section class="section" aria-labelledby="jobs-title">
+      <div class="wrap">
+        <h2 id="jobs-title" class="center">What will yours do?</h2>
+        <div class="cards cards--3">
+          <article class="card">
+            <div class="card__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M3 5h2l2.4 10.2a1 1 0 0 0 1 .8h8.8a1 1 0 0 0 1-.8L20 8H6.2" /><circle cx="9" cy="20" r="1.4" /><circle cx="17" cy="20" r="1.4" /></svg>
+            </div>
+            <h3>Find me deals</h3>
+            <p>Watches prices, compares stores and books when it finds the one. Anything over your limit waits for your yes.</p>
+          </article>
+          <article class="card">
+            <div class="card__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M4 6h16v10H8l-4 4z" /><path d="M8 10h8M8 13h5" /></svg>
+            </div>
+            <h3>Run my support inbox</h3>
+            <p>Answers customers, issues refunds within budget and hands you the tricky ones. Every refund comes with a receipt.</p>
+          </article>
+          <article class="card">
+            <div class="card__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" /><circle cx="17" cy="9" r="2.4" /><path d="M3.5 19a5.5 5.5 0 0 1 11 0M14 19a4 4 0 0 1 7 0" /></svg>
+            </div>
+            <h3>Grow my community</h3>
+            <p>Welcomes members, runs giveaways and pays out rewards from a budget you cap.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="section section--tint" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <h2 id="how-title" class="center">How it works</h2>
+        <ol class="steps">
+          <li class="step">
+            <h3>Sign up in seconds</h3>
+            <p>Google, Apple or email. Your account is set up for you: no seed phrase, nothing to install.</p>
+          </li>
+          <li class="step">
+            <h3>Add money</h3>
+            <p>Card, Apple Pay or bank. Your balance is shown in plain dollars.</p>
+          </li>
+          <li class="step">
+            <h3>Set the allowance</h3>
+            <div class="rules" aria-label="Example allowance rules">
+              <label class="rules__slider">
+                <span>Spend up to <strong data-rule-amount>$20</strong> a week</span>
+                <input type="range" min="5" max="200" step="5" value="20" data-rule-range aria-label="Weekly allowance in dollars">
+              </label>
+              <label class="toggle">
+                <input type="checkbox" checked>
+                <span class="toggle__ui" aria-hidden="true"></span>
+                <span>Ask me before anything over $10</span>
+              </label>
+              <label class="toggle">
+                <input type="checkbox">
+                <span class="toggle__ui" aria-hidden="true"></span>
+                <span>Only buy from stores I choose</span>
+              </label>
+            </div>
+          </li>
+          <li class="step">
+            <h3>Watch it work</h3>
+            <p>A live feed shows what it did and what it cost, like a bank statement. Tap any line to see the proof.</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- Control -->
+    <section class="section" id="control" aria-labelledby="control-title">
+      <div class="wrap">
+        <h2 id="control-title" class="center">You're always in control</h2>
+        <p class="lead center narrow">The rules aren't a setting in an app someone can ignore. They're enforced on Solana, so your assistant simply can't go past them.</p>
+        <div class="cards cards--4">
+          <article class="card card--flat">
+            <h3><span class="tag tag--red">Pause</span></h3>
+            <p>One tap stops your assistant. It can't spend a cent until you unpause.</p>
+          </article>
+          <article class="card card--flat">
+            <h3><span class="tag">Ask me first</span></h3>
+            <p>Anything over your limit waits for your yes, and only goes where you approved.</p>
+          </article>
+          <article class="card card--flat">
+            <h3><span class="tag">Approved stores</span></h3>
+            <p>Choose exactly who it's allowed to pay. Everyone else is off limits.</p>
+          </article>
+          <article class="card card--flat">
+            <h3><span class="tag">Weekly limit</span></h3>
+            <p>It never spends more than your allowance. Change it, or fire the assistant, anytime.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Proof -->
+    <section class="section section--tint" aria-labelledby="proof-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Proof, not promises</p>
+          <h2 id="proof-title">A receipt for everything it does</h2>
+          <p class="lead">Every search, payment and answer is recorded as a receipt and anchored on Solana. Tap a line in your feed and check it yourself. Nobody, including us, can quietly change it later.</p>
+          <p>Your conversations stay private. Only tamper-proof fingerprints go on chain, each sealed with its own secret, so nothing you said can be read or guessed from them.</p>
+        </div>
+        <div class="receipt" aria-label="Example receipt">
+          <div class="receipt__row receipt__row--head"><span>Booked flight</span><strong>$274.00</strong></div>
+          <dl class="receipt__meta">
+            <div><dt>Approved by</dt><dd>You</dd></div>
+            <div><dt>Paid to</dt><dd>Airline</dd></div>
+            <div><dt>Receipt</dt><dd class="mono">7f3a…c21e</dd></div>
+            <div><dt>Anchored</dt><dd>Solana, batch #412</dd></div>
+          </dl>
+          <p class="verified verified--big">Verified on Solana</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Developers -->
+    <section class="section section--dark" id="developers" aria-labelledby="dev-title">
+      <div class="wrap">
+        <p class="eyebrow eyebrow--light">Neuron Network</p>
+        <h2 id="dev-title">The agentic layer on Solana</h2>
+        <p class="lead lead--light narrow-left">Give any agent a wallet with enforceable rules and a verifiable record. Solana programs, a TypeScript SDK, a drop-in plugin for OpenHermit, and an SVM rollup with native inference.</p>
+
+        <div class="cards cards--4 cards--dark">
+          <article class="card card--dark">
+            <h3>Allowances</h3>
+            <p>A USDC vault per agent. Session keys spend only within on-chain rules: period limits, ask-first thresholds, payee allowlists, pause.</p>
+          </article>
+          <article class="card card--dark">
+            <h3>Receipts</h3>
+            <p>Merkle-batched receipts for every model and tool call, a hash chain over all of them, and proofs anyone can check on chain.</p>
+          </article>
+          <article class="card card--dark">
+            <h3>OpenHermit plugin</h3>
+            <p>Pause, pay-before-run and receipts for OpenHermit agents, enabled with one config line. Payments fail closed.</p>
+          </article>
+          <article class="card card--dark">
+            <h3>Neuron rollup</h3>
+            <p>An SVM chain where Solana programs run unchanged, plus <code>sol_infer</code>: native int8 matrix math for on-chain inference.</p>
+          </article>
+        </div>
+
+        <div class="split split--dev">
+          <dl class="stats">
+            <div><dt>0 SOL</dt><dd>needed in an agent's key: it only signs, and a relayer pays fees</dd></div>
+            <div><dt>&lt; 1¢</dt><dd>to anchor a batch of receipts: one transaction, no new accounts</dd></div>
+            <div><dt>94×</dt><dd>cheaper int8 matmul on the Neuron rollup than in Solana bytecode (measured)</dd></div>
+          </dl>
+          <figure class="code">
+            <figcaption>~/.neuron/openhermit.json</figcaption>
+<pre><code>{
+  "rpcUrl": "https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}",
+  "feePayerKeypair": "~/.neuron/keys/relayer.json",
+  "agents": {
+    "my-agent": {
+      "owner": "&lt;owner wallet&gt;",
+      "sessionKeypair": "~/.neuron/keys/my-agent.json"
+    }
+  },
+  "tools": {
+    "web_search": { "price": "0.02", "payTo": "&lt;provider wallet&gt;" }
+  }
+}</code></pre>
+          </figure>
+        </div>
+        <div class="hero__cta">
+          <a class="btn btn--light" href="#waitlist" data-role-link="developer">Get early access</a>
+          <a class="btn btn--ghost btn--on-dark" href="docs/index.html">Read the docs</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Waitlist -->
+    <section class="section" id="waitlist" aria-labelledby="waitlist-title">
+      <div class="wrap waitlist">
+        <h2 id="waitlist-title">Get early access</h2>
+        <p class="lead">Be first to hire an assistant, or build one on Neuron Network.</p>
+        <!-- Set data-endpoint to your form service's URL (see site/README.md). -->
+        <form class="form" data-waitlist data-endpoint="" novalidate>
+          <div class="form__row">
+            <label class="sr-only" for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+            <label class="sr-only" for="role">I'm</label>
+            <select id="role" name="role">
+              <option value="person">For me</option>
+              <option value="business">For my business</option>
+              <option value="developer">I'm a developer</option>
+            </select>
+            <button class="btn" type="submit">Join the waitlist</button>
+          </div>
+          <p class="form__msg" role="status" aria-live="polite" data-waitlist-msg></p>
+          <p class="fine">We'll only email you about Neuron. Unsubscribe anytime.</p>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer__inner">
+      <a class="brand brand--small" href="#top">
+        <svg class="brand__mark" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="5" />
+          <circle cx="5" cy="7" r="2.5" /><circle cx="27" cy="7" r="2.5" /><circle cx="27" cy="25" r="2.5" /><circle cx="5" cy="25" r="2.5" />
+          <path d="M7 8.5 12.5 13M25 8.5 19.5 13M25 23.5 19.5 19M7 23.5 12.5 19" />
+        </svg>
+        <span>Neuron Network</span>
+      </a>
+      <p>Built on Solana. In development: features shown are planned and may change. <a href="docs/index.html">Docs</a></p>
+      <p>&copy; <span data-year>2026</span> Neuron Network</p>
+    </div>
+  </footer>
+
+  <script src="main.js" defer></script>
+</body>
+</html>

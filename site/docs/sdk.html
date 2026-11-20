@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TypeScript SDK · Neuron docs</title>
+  <meta name="description" content="Neuron Network TypeScript SDK: program clients and addresses, receipts and Merkle proofs, money, settlement and CPI events.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="docs.css">
+</head>
+<body class="docs">
+  <div data-docs-header></div>
+  <div class="docs__layout wrap">
+    <aside class="docs__side" data-docs-nav></aside>
+    <main class="docs__main prose" id="main">
+      <p class="eyebrow">Build</p>
+      <h1>TypeScript SDK</h1>
+      <p class="lead">The SDK in <code>sdk/src</code> is what the plugin and tests use: program clients and addresses, the allowance math, money parsing, receipts and proofs that match the programs byte for byte, the settlement chain and CPI events.</p>
+      <div class="callout"><p>Not published to npm yet. Import from <code>sdk/src</code> in this repository. It builds on <code>@coral-xyz/anchor</code> 0.32, <code>@solana/web3.js</code> 1.x and <code>@solana/spl-token</code>.</p></div>
+
+      <h2 id="example">Example: verify a payment</h2>
+      <p>The "verified checkmark" for a paid tool call: read the payment's <code>Spent</code> event, find its receipt in the published batch, and check the proof on chain.</p>
+<pre><code>import { BN } from "@coral-xyz/anchor";
+import { allowanceProgram, receiptsProgram, cpiEventsOf, batchFromFile, proveReceipt } from "./sdk/src";
+
+const spent = (await cpiEventsOf(connection, allowanceProgram(provider), paymentSignature))
+  .find((e) =&gt; e.name.toLowerCase() === "spent");
+const memo = Buffer.from(spent.data.memo);              // = the payment receipt's leaf
+
+const batch = batchFromFile(batchFile);                  // rejects a file that doesn't match its root
+const index = batch.leaves.findIndex((leaf) =&gt; leaf.equals(memo));
+const proof = proveReceipt(batch, batchFile.batchIndex, index);
+
+await receiptsProgram(provider).methods
+  .verifyReceipt(new BN(proof.batchIndex), [...memo], index, proof.proof.map((p) =&gt; [...p]))
+  .accountsPartial({ log: receiptLogAddress })
+  .simulate();                                            // free; throws InvalidProof if forged</code></pre>
+
+      <h2 id="accounts">Programs and addresses</h2>
+      <table>
+        <thead><tr><th>Export</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td><code>ALLOWANCE_PROGRAM_ID</code>, <code>RECEIPTS_PROGRAM_ID</code>, <code>SETTLEMENT_PROGRAM_ID</code></td><td>Program ids from the bundled IDLs</td></tr>
+          <tr><td><code>allowanceProgram(provider, id?)</code>, <code>receiptsProgram(…)</code>, <code>settlementProgram(…)</code></td><td>Typed Anchor clients</td></tr>
+          <tr><td><code>agentIdFor(openhermitId)</code></td><td>The 32-byte <code>agent_id</code>: <code>sha256("openhermit:" + id)</code></td></tr>
+          <tr><td><code>allowancePda(owner, agentId)</code></td><td><code>["allowance", owner, agent_id]</code></td></tr>
+          <tr><td><code>payeePda(allowance, payee)</code>, <code>requestPda(allowance, id)</code></td><td>Allowlist entry and spend request addresses</td></tr>
+          <tr><td><code>vaultAddress(mint, allowance)</code></td><td>The allowance's vault (its ATA)</td></tr>
+          <tr><td><code>receiptLogPda(owner, agentId)</code></td><td><code>["receipts", owner, agent_id]</code></td></tr>
+          <tr><td><code>rollupStatePda(chainId)</code></td><td><code>["rollup", chain_id u64 LE]</code></td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="money">Allowance math and money</h2>
+      <table>
+        <thead><tr><th>Export</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td><code>remainingAllowance(a, nowSec)</code></td><td>What the assistant can still spend now. Mirrors the program's period roll; the program stays authoritative.</td></tr>
+          <tr><td><code>periodLabel(seconds)</code></td><td>"this week's", "today's", … for messages</td></tr>
+          <tr><td><code>toBaseUnits("0.02", 6)</code></td><td>Exact decimal string to base units (bigint); rejects extra precision</td></tr>
+          <tr><td><code>formatAmount(20000n, 6)</code></td><td><code>"$0.02"</code>, with no floating point</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="receipts">Receipts and proofs</h2>
+      <table>
+        <thead><tr><th>Export</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td><code>ModelCallReceipt</code>, <code>ToolCallReceipt</code>, <code>PaymentReceipt</code></td><td>Receipt shapes (version 1)</td></tr>
+          <tr><td><code>canonicalJson(value)</code></td><td>Deterministic JSON (sorted keys, no whitespace; RFC 8785 for plain data)</td></tr>
+          <tr><td><code>saltedHashJson(salt, value)</code>, <code>newSalt()</code></td><td>Private commitment: HMAC-SHA256 keyed by a random per-receipt salt</td></tr>
+          <tr><td><code>hashJson(value)</code></td><td>Plain sha256 of canonical JSON, for public values</td></tr>
+          <tr><td><code>receiptLeaf(receipt)</code></td><td><code>sha256(0x00 ‖ canonicalJson(receipt))</code></td></tr>
+          <tr><td><code>buildBatch(receipts)</code></td><td>Leaves, root, time range, <code>dataHash</code> and the exact file bytes</td></tr>
+          <tr><td><code>merkleRoot</code>, <code>merkleProof</code>, <code>verifyMerkleProof</code></td><td>Tree helpers; odd nodes are promoted, as in the program</td></tr>
+          <tr><td><code>proveReceipt(batch, batchIndex, i)</code>, <code>checkReceiptProof(p)</code></td><td>Everything needed to check one receipt</td></tr>
+          <tr><td><code>publishableBatch(file)</code>, <code>batchFromFile(file)</code></td><td>The bytes to publish (sha256 = <code>data_hash</code>), and rebuilding a batch from a file</td></tr>
+          <tr><td><code>nextChain</code>, <code>replayChain(batches, genesis)</code>, <code>receiptsGenesisChain(…)</code></td><td>The receipt log's hash chain, from its genesis value</td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="settlement">Settlement</h2>
+      <table>
+        <thead><tr><th>Export</th><th>Description</th></tr></thead>
+        <tbody>
+          <tr><td><code>nextSettlementChain(prev, checkpoint)</code></td><td>Fold one checkpoint into the chain</td></tr>
+          <tr><td><code>rewindSettlementChain(prev, checkpoint)</code></td><td>Fold an admin rewind into the chain</td></tr>
+          <tr><td><code>replaySettlementChain(records)</code></td><td>Replay <code>CheckpointPosted</code> and <code>Rewound</code> (<code>{ rewind: true }</code>) events; must equal <code>RollupState.chain</code></td></tr>
+        </tbody>
+      </table>
+
+      <h2 id="events">Events</h2>
+      <p><code>cpiEventsOf(connection, program, signature)</code> decodes events a program emitted with Anchor's <code>emit_cpi!</code>, from the transaction's inner instructions. <code>neuron_allowance</code> uses CPI events because logs are capped per transaction and could be padded to hide a spend. Only successful transactions and inner instructions addressed to the program itself are read.</p>
+    </main>
+    <aside class="docs__toc" data-docs-toc></aside>
+  </div>
+  <script src="docs.js" defer></script>
+</body>
+</html>
