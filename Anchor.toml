@@ -7,6 +7,7 @@ skip-lint = false
 
 [programs.localnet]
 neuron_allowance = "2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh"
+neuron_receipts = "2tMDBHGbzZ2WeDdErsoFANGkNJdrgxk26FQ7jvKSufmb"
 
 [registry]
 url = "https://api.apr.dev"

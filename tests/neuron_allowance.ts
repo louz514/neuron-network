@@ -11,12 +11,11 @@ import {
 } from "@solana/spl-token";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { expect } from "chai";
-import { createHash } from "crypto";
 import { NeuronAllowance } from "../target/types/neuron_allowance";
+import { confirmedProvider, eventsOf, expectError, sha256 } from "./helpers";
 
 // Test USDC has 6 decimals, like the real thing.
 const usd = (n: number) => new BN(Math.round(n * 1_000_000));
-const sha256 = (s: string) => Array.from(createHash("sha256").update(s).digest());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const WEEK = new BN(7 * 24 * 60 * 60);
 
@@ -36,15 +35,7 @@ const weekly = (limit: number, askOver: number, restrictPayees = false): Rules =
 });
 
 describe("neuron_allowance", () => {
-  // Use one commitment level everywhere ("confirmed"). Mixing processed writes with
-  // confirmed simulations makes reads race the previous transaction.
-  const envProvider = anchor.AnchorProvider.env();
-  const provider = new anchor.AnchorProvider(
-    new anchor.web3.Connection(envProvider.connection.rpcEndpoint, "confirmed"),
-    envProvider.wallet,
-    { commitment: "confirmed", preflightCommitment: "confirmed" }
-  );
-  anchor.setProvider(provider);
+  const provider = confirmedProvider();
   const program = anchor.workspace.neuronAllowance as Program<NeuronAllowance>;
   const connection = provider.connection;
   // The provider wallet is both the owner and the relayer that pays fees, so
@@ -69,18 +60,6 @@ describe("neuron_allowance", () => {
 
   const balance = async (tokenAccount: PublicKey) =>
     Number((await getAccount(connection, tokenAccount)).amount) / 1_000_000;
-
-  async function expectError(p: Promise<unknown>, code: string) {
-    let err: any;
-    try {
-      await p;
-    } catch (e) {
-      err = e;
-    }
-    if (!err) expect.fail(`expected ${code}, but the transaction succeeded`);
-    const got = err?.error?.errorCode?.code ?? err?.message ?? String(err);
-    expect(String(got), String(err)).to.include(code);
-  }
 
   type Assistant = { agent: Keypair; allowance: PublicKey; vault: PublicKey };
 
@@ -252,12 +231,7 @@ describe("neuron_allowance", () => {
     expect(acct.spentInPeriod.toString()).to.equal(usd(3).toString());
 
     // The Spent event is what the activity feed is built from.
-    const tx = await connection.getTransaction(sig, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
-    const parser = new anchor.EventParser(program.programId, program.coder);
-    const events = [...parser.parseLogs(tx!.meta!.logMessages!)];
+    const events = await eventsOf(provider, program, sig);
     const spent = events.find((e) => e.name.toLowerCase() === "spent");
     expect(spent, "Spent event").to.exist;
     expect(spent!.data.amount.toString()).to.equal(usd(3).toString());

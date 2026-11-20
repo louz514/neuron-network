@@ -1,0 +1,33 @@
+[package]
+name = "neuron_receipts"
+version = "0.1.0"
+description = "Neuron Network: batched, verifiable receipts for AI assistant model and tool calls"
+edition = "2021"
+# Solana platform-tools v1.51 ships rustc/cargo 1.84; resolve deps that support it.
+rust-version = "1.84"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "neuron_receipts"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+
+[dependencies]
+anchor-lang = "0.32.1"
+# anchor-lang 0.32 no longer re-exports solana_program::hash. On-chain this uses the
+# sol_sha256 syscall; `sha2` is only used for host-side tests.
+solana-sha256-hasher = { version = "2.3", features = ["sha2"] }
+
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

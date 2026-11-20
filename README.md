@@ -28,12 +28,12 @@ An agentic layer on Solana. Assistants ("neurons") get an identity, a wallet wit
 | Path | What it is | Status |
 |---|---|---|
 | [programs/neuron_allowance](programs/neuron_allowance/README.md) | Allowance vault per assistant: weekly limit, ask-first threshold, payee allowlist, Pause, spend requests | Built, 16 integration tests passing on localnet |
+| [programs/neuron_receipts](programs/neuron_receipts/README.md) | Batched receipt roots per assistant, hash chain over all batches, on-chain proof checks | Built, 7 integration tests passing on localnet |
+| [sdk/](sdk/src/receipts.ts) | TypeScript: receipts, Merkle proofs and hash chain (mirrors the program byte for byte) | Receipts module done; program clients next |
 | programs/neuron_passport | Assistant identity: owner, pinned model hash, code version | Next |
-| programs/neuron_receipts | Batched receipt roots per assistant | Next |
-| sdk/ | TypeScript client | Next |
-| OpenHermit plugin | Hooks `tool.before`/`tool.after`/`model.after` into the programs above | Needs the upstream plugin loader |
+| OpenHermit plugin | Hooks `tool.before`/`tool.after`/`model.after` into the programs above | Loader built on a local OpenHermit branch |
 
-Build with `anchor build`, test with `anchor test`. Requires Solana CLI 3.0.x and Anchor 0.32.1.
+Build with `anchor build`, test with `anchor test` (23 integration tests), type-check with `npm run typecheck`. Requires Solana CLI 3.0.x and Anchor 0.32.1.
 
 ## One-line pitch
 
