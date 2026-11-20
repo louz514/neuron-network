@@ -1,0 +1,793 @@
+//! Block production for a single-sequencer SVM rollup.
+//!
+//! The SVM executes transactions; this module does what a Solana Bank does around
+//! it: the admission checks (shape and size limits, sanitization, account locks,
+//! signatures, recent-blockhash and duplicate checks, compute-budget parsing),
+//! committing results (failed transactions roll back to "fee only"), keeping the
+//! program cache in step with program accounts, the per-block clock, and a state
+//! root plus chained blockhash per block.
+
+use {
+    crate::{
+        bank::{AccountStore, AccountsDb, LinearForkGraph, OverlayAccounts},
+        infer, state_root,
+    },
+    agave_feature_set::FeatureSet,
+    agave_reserved_account_keys::ReservedAccountKeys,
+    sha2::{Digest, Sha256},
+    solana_account::{AccountSharedData, ReadableAccount, WritableAccount},
+    solana_clock::{Clock, Epoch, Slot, UnixTimestamp},
+    solana_compute_budget::compute_budget_limits::ComputeBudgetLimits,
+    solana_compute_budget_instruction::instructions_processor::process_compute_budget_instructions,
+    solana_epoch_schedule::EpochSchedule,
+    solana_fee_structure::FeeDetails,
+    solana_hash::Hash,
+    solana_loader_v3_interface::{get_program_data_address, state::UpgradeableLoaderState},
+    solana_message::{inner_instruction::InnerInstructionsList, Message},
+    solana_program_runtime::loaded_programs::ProgramCacheEntry,
+    solana_pubkey::Pubkey,
+    solana_rent::Rent,
+    solana_sdk_ids::{bpf_loader, bpf_loader_deprecated, bpf_loader_upgradeable, compute_budget, system_program, sysvar},
+    solana_signature::Signature,
+    solana_svm::{
+        account_loader::{CheckedTransactionDetails, TransactionCheckResult},
+        transaction_processing_result::ProcessedTransaction,
+        transaction_processor::{
+            ExecutionRecordingConfig, TransactionBatchProcessor, TransactionProcessingConfig,
+            TransactionProcessingEnvironment,
+        },
+    },
+    solana_svm_feature_set::SVMFeatureSet,
+    solana_svm_transaction::svm_message::SVMMessage,
+    solana_sysvar_id::SysvarId,
+    solana_transaction::{sanitized::SanitizedTransaction, Transaction},
+    solana_transaction_error::TransactionError,
+    std::{
+        collections::{HashMap, HashSet, VecDeque},
+        fmt,
+        sync::{Arc, LazyLock, RwLock},
+    },
+};
+
+pub const LAMPORTS_PER_SIGNATURE: u64 = 5_000;
+/// Transactions must reference one of the last this-many blockhashes (as on Solana).
+pub const MAX_RECENT_BLOCKHASHES: usize = 150;
+/// Rollup transactions may be larger than Solana's 1,232-byte packets.
+pub const MAX_TRANSACTION_SIZE: usize = 64 * 1024;
+/// Static account keys per transaction: what fits in a 1,232-byte Solana packet
+/// (1232 / 32). Agave's compute-budget parser sizes its tables for this and panics
+/// on a larger program id index, and CPI resolves account indices as u8, so a
+/// longer key list is refused instead of executed.
+pub const MAX_ACCOUNT_KEYS: usize = 38;
+/// Account locks per transaction (Agave's default limit).
+pub const MAX_TX_ACCOUNT_LOCKS: usize = 64;
+/// A block holds transactions requesting at most this many compute units in total
+/// (each transaction counts its requested limit, not what it ends up using).
+pub const MAX_BLOCK_COMPUTE_UNITS: u64 = 48_000_000;
+/// Nominal block time used for the clock when no timestamp is supplied.
+pub const SLOT_MS: i64 = 400;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnData {
+    pub program_id: Pubkey,
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TxOutcome {
+    pub signature: Signature,
+    pub status: Result<(), TransactionError>,
+    pub logs: Vec<String>,
+    pub compute_units: u64,
+    pub fee: u64,
+    /// The transaction landed: it executed, or failed and paid its fee. False means it
+    /// was rejected before execution (bad signature, stale blockhash, duplicate, fee
+    /// payer can't pay, a rollup limit) and changed nothing.
+    pub processed: bool,
+    /// Lamports of each of the message's account keys (in key order) before and after
+    /// this transaction, including the effect of earlier transactions in the block.
+    pub pre_balances: Vec<u64>,
+    pub post_balances: Vec<u64>,
+    pub return_data: Option<ReturnData>,
+    /// Instructions invoked by CPI, one list per top-level instruction (empty when
+    /// the transaction didn't execute). Indices refer to the message's account keys.
+    pub inner_instructions: InnerInstructionsList,
+}
+
+/// Result of executing a transaction against a copy of the state.
+#[derive(Debug, Clone)]
+pub struct Simulation {
+    pub outcome: TxOutcome,
+    /// Each of the message's account keys after the transaction (`None`: doesn't exist).
+    pub post_accounts: Vec<(Pubkey, Option<AccountSharedData>)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub slot: Slot,
+    pub unix_timestamp: UnixTimestamp,
+    pub parent_blockhash: Hash,
+    pub blockhash: Hash,
+    /// Merkle root over every account after this block.
+    pub state_root: [u8; 32],
+    /// Merkle root over the transactions that landed (signature and outcome).
+    pub transactions_root: [u8; 32],
+    pub transactions: Vec<TxOutcome>,
+}
+
+/// A transaction refused before execution: it changes nothing and pays no fee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejection {
+    pub error: TransactionError,
+    /// What the error alone doesn't say (the rollup's own limits), for RPC errors and logs.
+    pub detail: Option<String>,
+}
+
+impl Rejection {
+    fn with(error: TransactionError, detail: impl Into<String>) -> Self {
+        Rejection { error, detail: Some(detail.into()) }
+    }
+}
+
+impl From<TransactionError> for Rejection {
+    fn from(error: TransactionError) -> Self {
+        Rejection { error, detail: None }
+    }
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match &self.detail {
+            Some(detail) => write!(f, "{}: {detail}", self.error),
+            None => write!(f, "{}", self.error),
+        }
+    }
+}
+
+/// What the admission checks learned about a transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckedTransaction {
+    pub signature: Signature,
+    /// Compute units it requests: what it counts against a block's budget.
+    pub compute_unit_limit: u64,
+    pub fee: u64,
+}
+
+/// A transaction that passed the stateless checks, with its parsed compute budget.
+struct Sanitized {
+    tx: SanitizedTransaction,
+    limits: ComputeBudgetLimits,
+}
+
+impl Sanitized {
+    fn checked(&self) -> CheckedTransaction {
+        CheckedTransaction {
+            signature: *self.tx.signature(),
+            compute_unit_limit: self.limits.compute_unit_limit as u64,
+            fee: fee_details(&self.tx, self.limits.get_prioritization_fee()).total_fee(),
+        }
+    }
+}
+
+static FEATURE_SET: LazyLock<FeatureSet> = LazyLock::new(FeatureSet::all_enabled);
+
+static RESERVED_ACCOUNT_KEYS: LazyLock<HashSet<Pubkey>> = LazyLock::new(|| {
+    let mut keys = ReservedAccountKeys::default();
+    keys.update_active_set(&FEATURE_SET);
+    keys.active
+});
+
+/// Accounts transactions may not write-lock (sysvars, builtins, ...): Agave's active
+/// reserved set, demoted to read-only in every message, as on Solana.
+pub fn reserved_account_keys() -> &'static HashSet<Pubkey> {
+    &RESERVED_ACCOUNT_KEYS
+}
+
+/// The checks that need nothing but the transaction: size, signature count, account
+/// key and lock limits (no duplicates), sanitization, no loader-v3 instructions and a
+/// valid compute budget. Cheap and bounded, so run them before verifying signatures.
+pub fn sanitize_transaction(tx: &Transaction) -> Result<CheckedTransaction, Rejection> {
+    sanitize(tx.clone()).map(|s| s.checked())
+}
+
+/// Verify every signature. Call after `sanitize_transaction`, which bounds the work.
+pub fn verify_signatures(tx: &Transaction) -> Result<(), Rejection> {
+    tx.verify().map_err(Rejection::from)
+}
+
+fn sanitize(tx: Transaction) -> Result<Sanitized, Rejection> {
+    use TransactionError::*;
+    let size = bincode::serialized_size(&tx).map_err(|_| SanitizeFailure)? as usize;
+    if size > MAX_TRANSACTION_SIZE {
+        return Err(Rejection::with(SanitizeFailure, format!("transaction is {size} bytes, the limit is {MAX_TRANSACTION_SIZE}")));
+    }
+    let keys = tx.message.account_keys.len();
+    if keys > MAX_ACCOUNT_KEYS {
+        return Err(Rejection::with(TooManyAccountLocks, format!("{keys} account keys, the limit is {MAX_ACCOUNT_KEYS}")));
+    }
+    let required = tx.message.header.num_required_signatures as usize;
+    if tx.signatures.len() != required {
+        return Err(Rejection::with(
+            SanitizeFailure,
+            format!("{} signatures for {required} required signers", tx.signatures.len()),
+        ));
+    }
+    let tx = SanitizedTransaction::try_from_legacy_transaction(tx, &RESERVED_ACCOUNT_KEYS)?;
+    SanitizedTransaction::validate_account_locks(tx.message(), MAX_TX_ACCOUNT_LOCKS)?;
+    if let Some(i) = SVMMessage::program_instructions_iter(&tx).position(|(id, _)| bpf_loader_upgradeable::check_id(id)) {
+        return Err(Rejection::with(
+            InvalidProgramForExecution,
+            format!("instruction {i} calls the upgradeable loader; deploys, upgrades and other loader-v3 instructions are disabled on the Neuron rollup (programs are deployed at genesis)"),
+        ));
+    }
+    let limits = process_compute_budget_instructions(SVMMessage::program_instructions_iter(&tx), &FEATURE_SET)?;
+    Ok(Sanitized { tx, limits })
+}
+
+fn fee_details(tx: &SanitizedTransaction, prioritization_fee: u64) -> FeeDetails {
+    let signatures = tx
+        .num_transaction_signatures()
+        .saturating_add(tx.num_ed25519_signatures())
+        .saturating_add(tx.num_secp256k1_signatures())
+        .saturating_add(tx.num_secp256r1_signatures());
+    FeeDetails::new(signatures.saturating_mul(LAMPORTS_PER_SIGNATURE), prioritization_fee)
+}
+
+pub struct Rollup {
+    accounts: AccountsDb,
+    // The processor holds a Weak reference; keep the graph alive.
+    _fork_graph: Arc<RwLock<LinearForkGraph>>,
+    processor: TransactionBatchProcessor<LinearForkGraph>,
+    feature_set: SVMFeatureSet,
+    epoch_schedule: EpochSchedule,
+    genesis_time: UnixTimestamp,
+    slot: Slot,
+    unix_timestamp: UnixTimestamp,
+    blockhash: Hash,
+    recent_blockhashes: VecDeque<Hash>,
+    /// Signatures that landed, by the blockhash they reference. A blockhash that
+    /// leaves the recent window takes its signatures with it: those transactions
+    /// fail the blockhash check anyway.
+    seen_signatures: HashMap<Hash, HashSet<Signature>>,
+    state_root: [u8; 32],
+}
+
+fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+/// Slot 0's blockhash: commits to the genesis time and the whole genesis state.
+fn genesis_blockhash(genesis_time: UnixTimestamp, state_root: &[u8; 32]) -> Hash {
+    Hash::new_from_array(sha256(&[b"neuron-genesis-v2", &genesis_time.to_le_bytes(), state_root]))
+}
+
+/// One landed transaction in a block's transactions root.
+fn transaction_leaf(outcome: &TxOutcome) -> [u8; 32] {
+    let err = match &outcome.status {
+        Ok(()) => Vec::new(),
+        Err(e) => bincode::serialize(e).expect("transaction error serializes"),
+    };
+    sha256(&[
+        b"neuron-tx-v1",
+        outcome.signature.as_ref(),
+        &[outcome.status.is_ok() as u8],
+        &outcome.fee.to_le_bytes(),
+        &outcome.compute_units.to_le_bytes(),
+        &err,
+    ])
+}
+
+/// Merkle root over the transactions that landed, in block order. Rejected
+/// transactions change nothing and are not part of the block.
+pub fn transactions_root(outcomes: &[TxOutcome]) -> [u8; 32] {
+    state_root::merkle_root(outcomes.iter().filter(|o| o.processed).map(transaction_leaf).collect())
+}
+
+impl Rollup {
+    /// Empty rollup with the builtins (system, loaders, compute budget) and sysvars.
+    /// Deploy programs and fund accounts before the first block.
+    pub fn new(genesis_time: UnixTimestamp) -> Self {
+        let feature_set = SVMFeatureSet::all_enabled();
+        let fork_graph = Arc::new(RwLock::new(LinearForkGraph));
+        let processor = TransactionBatchProcessor::new(
+            0,
+            0,
+            Arc::downgrade(&fork_graph),
+            Some(Arc::new(infer::runtime_environment(&feature_set))),
+            None,
+        );
+        let mut rollup = Self {
+            accounts: AccountsDb::default(),
+            _fork_graph: fork_graph,
+            processor,
+            feature_set,
+            epoch_schedule: EpochSchedule::without_warmup(),
+            genesis_time,
+            slot: 0,
+            unix_timestamp: genesis_time,
+            blockhash: Hash::default(),
+            recent_blockhashes: VecDeque::new(),
+            seen_signatures: HashMap::new(),
+            state_root: [0; 32],
+        };
+        rollup.write_sysvars();
+        rollup.processor.fill_missing_sysvar_cache_entries(&rollup.accounts);
+        rollup.register_builtins();
+        rollup.admin_changed();
+        rollup
+    }
+
+    fn register_builtins(&self) {
+        let builtins: [(Pubkey, &str, _); 5] = [
+            (bpf_loader_upgradeable::id(), "solana_bpf_loader_upgradeable_program", solana_bpf_loader_program::Entrypoint::vm as _),
+            (bpf_loader::id(), "solana_bpf_loader_program", solana_bpf_loader_program::Entrypoint::vm as _),
+            (bpf_loader_deprecated::id(), "solana_bpf_loader_deprecated_program", solana_bpf_loader_program::Entrypoint::vm as _),
+            (system_program::id(), "system_program", solana_system_program::system_processor::Entrypoint::vm as _),
+            (compute_budget::id(), "compute_budget_program", solana_compute_budget_program::Entrypoint::vm as _),
+        ];
+        for (id, name, entrypoint) in builtins {
+            self.processor.add_builtin(
+                &self.accounts,
+                id,
+                name,
+                ProgramCacheEntry::new_builtin(0, name.len(), entrypoint),
+            );
+        }
+    }
+
+    fn epoch(&self, slot: Slot) -> Epoch {
+        self.epoch_schedule.get_epoch(slot)
+    }
+
+    fn store_sysvar<T: SysvarId + serde::Serialize>(&self, value: &T) {
+        let data = bincode::serialize(value).expect("sysvar serializes");
+        let mut account = AccountSharedData::new(1, data.len(), &sysvar::id());
+        account.set_data_from_slice(&data);
+        self.accounts.store(T::id(), account);
+    }
+
+    fn write_clock(&self) {
+        self.store_sysvar(&Clock {
+            slot: self.slot,
+            epoch_start_timestamp: self.genesis_time,
+            epoch: self.epoch(self.slot),
+            leader_schedule_epoch: self.epoch(self.slot),
+            unix_timestamp: self.unix_timestamp,
+        });
+    }
+
+    fn write_sysvars(&self) {
+        self.write_clock();
+        self.store_sysvar(&Rent::default());
+        self.store_sysvar(&self.epoch_schedule);
+    }
+
+    fn compute_state_root(&self) -> [u8; 32] {
+        self.accounts.with_all(state_root::state_root)
+    }
+
+    /// After a genesis/admin write: recompute the state root and, before the first
+    /// block, the genesis blockhash (which commits to the genesis state).
+    fn admin_changed(&mut self) {
+        self.state_root = self.compute_state_root();
+        if self.slot == 0 {
+            self.blockhash = genesis_blockhash(self.genesis_time, &self.state_root);
+            self.recent_blockhashes = VecDeque::from([self.blockhash]);
+        }
+    }
+
+    // ----- state access -----
+
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+    pub fn state_root(&self) -> [u8; 32] {
+        self.state_root
+    }
+    pub fn latest_blockhash(&self) -> Hash {
+        self.blockhash
+    }
+    pub fn get_account(&self, pubkey: &Pubkey) -> Option<AccountSharedData> {
+        self.accounts.get(pubkey)
+    }
+    pub fn balance(&self, pubkey: &Pubkey) -> u64 {
+        self.get_account(pubkey).map(|a| a.lamports()).unwrap_or(0)
+    }
+    pub fn genesis_time(&self) -> UnixTimestamp {
+        self.genesis_time
+    }
+    /// Clock of the latest block.
+    pub fn unix_timestamp(&self) -> UnixTimestamp {
+        self.unix_timestamp
+    }
+    /// Whether a transaction referencing `blockhash` would be accepted in the next block.
+    pub fn is_blockhash_valid(&self, blockhash: &Hash) -> bool {
+        self.recent_blockhashes.contains(blockhash)
+    }
+    /// Signatures remembered for duplicate detection (those of the last 150 blockhashes).
+    pub fn seen_signature_count(&self) -> usize {
+        self.seen_signatures.values().map(HashSet::len).sum()
+    }
+    /// Visit every live account in pubkey order (for getProgramAccounts and the like).
+    pub fn scan_accounts(&self, mut f: impl FnMut(&Pubkey, &AccountSharedData)) {
+        self.scan_accounts_while(|k, a| {
+            f(k, a);
+            true
+        })
+    }
+
+    /// Like `scan_accounts`, stopping as soon as `f` returns `false`.
+    pub fn scan_accounts_while(&self, mut f: impl FnMut(&Pubkey, &AccountSharedData) -> bool) {
+        self.accounts.with_all(|map| {
+            for (pubkey, account) in map {
+                if !f(pubkey, account) {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Fee the next block would charge for `message` (signatures plus prioritization fee).
+    /// Messages the rollup would refuse (too many keys, duplicates, ...) have no fee.
+    pub fn fee_for_message(&self, message: &Message) -> Result<u64, TransactionError> {
+        let tx = Transaction {
+            signatures: vec![Signature::default(); message.header.num_required_signatures as usize],
+            message: message.clone(),
+        };
+        sanitize(tx).map(|s| s.checked().fee).map_err(|r| r.error)
+    }
+
+    /// Whether `tx` references a recent blockhash and hasn't landed already.
+    pub fn check_age_and_status(&self, tx: &Transaction) -> Result<(), Rejection> {
+        let signature = tx.signatures.first().copied().unwrap_or_default();
+        self.check_age_and_status_of(&tx.message.recent_blockhash, &signature, &HashSet::new())
+    }
+
+    fn check_age_and_status_of(
+        &self,
+        blockhash: &Hash,
+        signature: &Signature,
+        in_block: &HashSet<Signature>,
+    ) -> Result<(), Rejection> {
+        if !self.recent_blockhashes.contains(blockhash) {
+            return Err(TransactionError::BlockhashNotFound.into());
+        }
+        let seen = self.seen_signatures.get(blockhash).is_some_and(|s| s.contains(signature));
+        if seen || in_block.contains(signature) {
+            return Err(TransactionError::AlreadyProcessed.into());
+        }
+        Ok(())
+    }
+
+    /// Every admission check the next block applies before execution (except the
+    /// block's compute budget and the fee payer, which the SVM checks), against the
+    /// current state.
+    pub fn check_transaction(&self, tx: &Transaction, verify_signatures: bool) -> Result<CheckedTransaction, Rejection> {
+        self.admit(tx.clone(), &HashSet::new(), verify_signatures).map(|s| s.checked())
+    }
+
+    /// Stateless checks, then blockhash and duplicates, then (the expensive part) signatures.
+    fn admit(&self, tx: Transaction, in_block: &HashSet<Signature>, verify_signatures: bool) -> Result<Sanitized, Rejection> {
+        let sanitized = sanitize(tx)?;
+        self.check_age_and_status_of(sanitized.tx.message().recent_blockhash(), sanitized.tx.signature(), in_block)?;
+        if verify_signatures {
+            sanitized.tx.verify()?;
+        }
+        Ok(sanitized)
+    }
+
+    /// Execute `tx` against a copy-on-write view of the current state, as the next
+    /// block would (same checks, minus signature verification unless
+    /// `verify_signatures`), without committing anything.
+    pub fn simulate(&self, tx: &Transaction, verify_signatures: bool) -> Simulation {
+        let signature = tx.signatures.first().copied().unwrap_or_default();
+        let keys = &tx.message.account_keys;
+        let accounts = OverlayAccounts::new(&self.accounts);
+        let outcome = match self.admit(tx.clone(), &HashSet::new(), verify_signatures) {
+            Err(rejection) => rejected(&accounts, signature, keys, rejection),
+            Ok(sanitized) => self.execute(&accounts, vec![sanitized], false).pop().expect("one outcome per transaction"),
+        };
+        let post_accounts = keys.iter().map(|key| (*key, accounts.get(key))).collect();
+        Simulation { outcome, post_accounts }
+    }
+
+    /// Genesis/admin only: write an account directly. Reflected in the next state root.
+    pub fn set_account(&mut self, pubkey: Pubkey, account: AccountSharedData) {
+        self.accounts.store(pubkey, account);
+        self.admin_changed();
+    }
+
+    /// Genesis/admin only: credit lamports (creating a system account if needed).
+    pub fn airdrop(&mut self, pubkey: &Pubkey, lamports: u64) {
+        let mut account = self
+            .get_account(pubkey)
+            .unwrap_or_else(|| AccountSharedData::new(0, 0, &system_program::id()));
+        account.set_lamports(account.lamports() + lamports);
+        self.set_account(*pubkey, account);
+    }
+
+    /// Genesis/admin only: deploy an SBF program (as loader-v3, like `solana program deploy`).
+    /// Usable from the next block. The ELF runs unchanged.
+    pub fn deploy_program(&mut self, program_id: Pubkey, elf: &[u8]) {
+        self.deploy_programs([(program_id, elf)]);
+    }
+
+    /// Genesis/admin only: deploy several programs, recomputing the state root once.
+    pub fn deploy_programs<'a>(&mut self, programs: impl IntoIterator<Item = (Pubkey, &'a [u8])>) {
+        for (program_id, elf) in programs {
+            self.store_program(program_id, elf);
+        }
+        self.admin_changed();
+    }
+
+    fn store_program(&mut self, program_id: Pubkey, elf: &[u8]) {
+        let rent = Rent::default();
+        let programdata_address = get_program_data_address(&program_id);
+
+        let program_state = bincode::serialize(&UpgradeableLoaderState::Program { programdata_address })
+            .expect("program state serializes");
+        let mut program = AccountSharedData::new(rent.minimum_balance(program_state.len()), 0, &bpf_loader_upgradeable::id());
+        program.set_data_from_slice(&program_state);
+        program.set_executable(true);
+
+        // The deployment slot is what the program cache checks entries against
+        // (`check_program_modification_slot`), so a redeploy takes effect next block.
+        let mut programdata_bytes = bincode::serialize(&UpgradeableLoaderState::ProgramData {
+            slot: self.slot,
+            upgrade_authority_address: None,
+        })
+        .expect("programdata state serializes");
+        programdata_bytes.resize(UpgradeableLoaderState::size_of_programdata_metadata(), 0);
+        programdata_bytes.extend_from_slice(elf);
+        let mut programdata =
+            AccountSharedData::new(rent.minimum_balance(programdata_bytes.len()), 0, &bpf_loader_upgradeable::id());
+        programdata.set_data_from_slice(&programdata_bytes);
+
+        self.accounts.store(program_id, program);
+        self.accounts.store(programdata_address, programdata);
+    }
+
+    // ----- block production -----
+
+    /// Produce a block at the nominal clock (genesis + slot × 400 ms).
+    pub fn produce_block(&mut self, txs: Vec<Transaction>) -> Block {
+        let nominal = self.genesis_time + ((self.slot as i64 + 1) * SLOT_MS) / 1000;
+        self.produce_block_at(txs, nominal)
+    }
+
+    /// Produce a block with an explicit timestamp (recorded in the block, so a
+    /// re-execution sees the same clock). Never goes backwards.
+    pub fn produce_block_at(&mut self, txs: Vec<Transaction>, unix_timestamp: UnixTimestamp) -> Block {
+        let parent_blockhash = self.blockhash;
+        self.slot += 1;
+        self.unix_timestamp = unix_timestamp.max(self.unix_timestamp);
+
+        // New slot: fresh processor (sharing the program cache) with this block's clock.
+        let processor = self.processor.new_from(self.slot, self.epoch(self.slot));
+        self.write_clock();
+        processor.fill_missing_sysvar_cache_entries(&self.accounts);
+        self.processor = processor;
+
+        // Admission checks. Rejected transactions never touch state.
+        let mut outcomes: Vec<Option<TxOutcome>> = Vec::with_capacity(txs.len());
+        let mut runnable: Vec<(usize, Sanitized)> = Vec::new();
+        let mut in_block = HashSet::new();
+        let mut block_units = 0u64;
+        for (i, tx) in txs.into_iter().enumerate() {
+            let signature = tx.signatures.first().copied().unwrap_or_default();
+            let keys = tx.message.account_keys.clone();
+            let admitted = self.admit(tx, &in_block, true).and_then(|s| {
+                let units = s.limits.compute_unit_limit as u64;
+                if block_units + units > MAX_BLOCK_COMPUTE_UNITS {
+                    return Err(Rejection::with(
+                        TransactionError::WouldExceedMaxBlockCostLimit,
+                        format!("requests {units} CU and the block has {} of {MAX_BLOCK_COMPUTE_UNITS} left", MAX_BLOCK_COMPUTE_UNITS - block_units),
+                    ));
+                }
+                block_units += units;
+                Ok(s)
+            });
+            match admitted {
+                Ok(sanitized) => {
+                    in_block.insert(signature);
+                    runnable.push((i, sanitized));
+                    outcomes.push(None);
+                }
+                Err(rejection) => outcomes.push(Some(rejected(&self.accounts, signature, &keys, rejection))),
+            }
+        }
+
+        if !runnable.is_empty() {
+            let (indices, sanitized): (Vec<usize>, Vec<Sanitized>) = runnable.into_iter().unzip();
+            let blockhashes: Vec<Hash> = sanitized.iter().map(|s| *s.tx.message().recent_blockhash()).collect();
+            let executed = self.execute(&self.accounts, sanitized, true);
+            for ((index, blockhash), outcome) in indices.into_iter().zip(blockhashes).zip(executed) {
+                // Anything that landed (and so paid a fee) can't be replayed.
+                if outcome.processed {
+                    self.seen_signatures.entry(blockhash).or_default().insert(outcome.signature);
+                }
+                outcomes[index] = Some(outcome);
+            }
+        }
+        let transactions: Vec<TxOutcome> = outcomes.into_iter().map(|o| o.expect("every tx has an outcome")).collect();
+
+        self.state_root = self.compute_state_root();
+        let transactions_root = transactions_root(&transactions);
+        self.blockhash = Hash::new_from_array(sha256(&[
+            b"neuron-block-v2",
+            parent_blockhash.as_ref(),
+            &self.slot.to_le_bytes(),
+            &self.unix_timestamp.to_le_bytes(),
+            &self.state_root,
+            &transactions_root,
+        ]));
+        self.recent_blockhashes.push_back(self.blockhash);
+        while self.recent_blockhashes.len() > MAX_RECENT_BLOCKHASHES {
+            if let Some(expired) = self.recent_blockhashes.pop_front() {
+                self.seen_signatures.remove(&expired);
+            }
+        }
+
+        Block {
+            slot: self.slot,
+            unix_timestamp: self.unix_timestamp,
+            parent_blockhash,
+            blockhash: self.blockhash,
+            state_root: self.state_root,
+            transactions_root,
+            transactions,
+        }
+    }
+
+    /// Run admitted transactions through the SVM in order, committing each result to
+    /// `accounts` (the live state for blocks, an overlay for simulation). For a block,
+    /// programs deployed, upgraded or closed by a successful transaction go into the
+    /// global program cache, as Agave's Bank does after commit.
+    fn execute(&self, accounts: &impl AccountStore, admitted: Vec<Sanitized>, commit_programs: bool) -> Vec<TxOutcome> {
+        let check_results: Vec<TransactionCheckResult> = admitted.iter().map(|s| self.check(s)).collect();
+        let sanitized: Vec<SanitizedTransaction> = admitted.into_iter().map(|s| s.tx).collect();
+        let environment = TransactionProcessingEnvironment {
+            blockhash: self.blockhash,
+            blockhash_lamports_per_signature: LAMPORTS_PER_SIGNATURE,
+            feature_set: self.feature_set.clone(),
+            rent: Rent::default(),
+            ..TransactionProcessingEnvironment::default()
+        };
+        let config = TransactionProcessingConfig {
+            // A cached program is only used if it is at least as new as its program
+            // account's deployment slot, so an upgrade or close takes effect even if
+            // the cache still holds the old entry, and random cache eviction can't
+            // change what runs.
+            check_program_modification_slot: true,
+            recording_config: ExecutionRecordingConfig {
+                enable_log_recording: true,
+                enable_return_data_recording: true,
+                // Recording only (none of these affect execution): inner instructions,
+                // and per-transaction balances as seen inside the batch.
+                enable_cpi_recording: true,
+                enable_transaction_balance_recording: true,
+            },
+            ..Default::default()
+        };
+        let output =
+            self.processor
+                .load_and_execute_sanitized_transactions(accounts, &sanitized, check_results, &environment, &config);
+        // None only if the SVM aborted the whole batch; fall back to reading balances.
+        let (native_pre, native_post) = match output.balance_collector {
+            Some(collector) => {
+                let (pre, post, _, _) = collector.into_vecs();
+                (pre, post)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+
+        let mut modified_programs = Vec::new();
+        let mut outcomes = Vec::with_capacity(sanitized.len());
+        for (i, (tx, result)) in sanitized.iter().zip(output.processing_results).enumerate() {
+            let signature = *tx.signature();
+            let keys: Vec<Pubkey> = tx.message().account_keys().iter().copied().collect();
+            let pre_balances = native_pre.get(i).cloned().unwrap_or_else(|| balances(accounts, &keys));
+            let mut outcome = match result {
+                Ok(ProcessedTransaction::Executed(executed)) => {
+                    let details = &executed.execution_details;
+                    if details.status.is_ok() {
+                        // Account keys are unique (validate_account_locks), so each
+                        // writable account is stored exactly once.
+                        for (i, (pubkey, account)) in executed.loaded_transaction.accounts.iter().enumerate() {
+                            if tx.is_writable(i) {
+                                accounts.store(*pubkey, account.clone());
+                            }
+                        }
+                        if commit_programs && !executed.programs_modified_by_tx.is_empty() {
+                            modified_programs.push(executed.programs_modified_by_tx.clone());
+                        }
+                    } else {
+                        for (pubkey, account) in &executed.loaded_transaction.rollback_accounts {
+                            accounts.store(*pubkey, account.clone());
+                        }
+                    }
+                    TxOutcome {
+                        signature,
+                        status: details.status.clone(),
+                        logs: details.log_messages.clone().unwrap_or_default(),
+                        compute_units: details.executed_units,
+                        fee: executed.loaded_transaction.fee_details.total_fee(),
+                        processed: true,
+                        pre_balances,
+                        post_balances: Vec::new(),
+                        return_data: details.return_data.as_ref().map(|r| ReturnData {
+                            program_id: r.program_id,
+                            data: r.data.clone(),
+                        }),
+                        inner_instructions: details.inner_instructions.clone().unwrap_or_default(),
+                    }
+                }
+                Ok(ProcessedTransaction::FeesOnly(fees_only)) => {
+                    for (pubkey, account) in &fees_only.rollback_accounts {
+                        accounts.store(*pubkey, account.clone());
+                    }
+                    TxOutcome {
+                        signature,
+                        status: Err(fees_only.load_error.clone()),
+                        logs: Vec::new(),
+                        compute_units: 0,
+                        fee: fees_only.fee_details.total_fee(),
+                        processed: true,
+                        pre_balances,
+                        post_balances: Vec::new(),
+                        return_data: None,
+                        inner_instructions: Vec::new(),
+                    }
+                }
+                Err(e) => rejected(accounts, signature, &keys, e.into()),
+            };
+            outcome.post_balances = native_post.get(i).cloned().unwrap_or_else(|| balances(accounts, &keys));
+            outcomes.push(outcome);
+        }
+
+        if !modified_programs.is_empty() {
+            let mut cache = self.processor.global_program_cache.write().unwrap();
+            for modified in &modified_programs {
+                cache.merge(modified);
+            }
+        }
+        outcomes
+    }
+
+    /// Compute budget and fee for one transaction (what the Bank computes before handing it to the SVM).
+    fn check(&self, s: &Sanitized) -> TransactionCheckResult {
+        let fee = fee_details(&s.tx, s.limits.get_prioritization_fee());
+        let budget = s.limits.get_compute_budget_and_limits(
+            s.limits.loaded_accounts_bytes,
+            fee,
+            self.feature_set.raise_cpi_nesting_limit_to_8,
+        );
+        Ok(CheckedTransactionDetails::new(None, Ok(budget)))
+    }
+}
+
+fn balances(accounts: &impl AccountStore, keys: &[Pubkey]) -> Vec<u64> {
+    keys.iter().map(|k| accounts.get(k).map(|a| a.lamports()).unwrap_or(0)).collect()
+}
+
+/// A transaction that never reached execution: nothing changed, nothing was charged.
+/// The rollup-specific reason, if any, is its one log line.
+fn rejected(accounts: &impl AccountStore, signature: Signature, keys: &[Pubkey], rejection: Rejection) -> TxOutcome {
+    let balances = balances(accounts, keys);
+    TxOutcome {
+        signature,
+        status: Err(rejection.error),
+        logs: rejection.detail.map(|d| format!("Transaction rejected: {d}")).into_iter().collect(),
+        compute_units: 0,
+        fee: 0,
+        processed: false,
+        pre_balances: balances.clone(),
+        post_balances: balances,
+        return_data: None,
+        inner_instructions: Vec::new(),
+    }
+}

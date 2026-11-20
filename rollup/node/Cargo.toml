@@ -1,0 +1,64 @@
+[package]
+name = "neuron-node"
+version = "0.1.0"
+description = "Neuron rollup node: block loop, persistence and replay, Solana-compatible JSON-RPC, settlement checkpoints"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "neuron_node"
+path = "src/lib.rs"
+
+[[bin]]
+name = "neuron-node"
+path = "src/main.rs"
+
+[dependencies]
+neuron-sequencer = { path = "../sequencer" }
+
+# Solana component crates at the versions Agave v3.0.13 uses (same as the sequencer).
+solana-account = "3.0.0"
+solana-hash = { version = "3.0.0", features = ["serde"] }
+solana-instruction = "3.0.0"
+solana-keypair = "3.0.0"
+solana-loader-v3-interface = "6.1.0"
+solana-clock = "3.0.0"
+solana-message = { version = "3.0.0", features = ["serde", "bincode"] }
+solana-pubkey = { version = "3.0.0", features = ["curve25519", "serde"] }
+solana-rent = "3.0.0"
+solana-sdk-ids = "3.0.0"
+solana-signature = { version = "3.0.0", features = ["serde"] }
+solana-signer = "3.0.0"
+solana-system-interface = { version = "2.0", features = ["bincode"] }
+solana-transaction = { version = "3.0.0", features = ["bincode", "serde", "verify"] }
+solana-transaction-error = { version = "3.0.0", features = ["serde"] }
+solana-compute-budget-interface = "3.0.0"
+solana-commitment-config = "3.0.0"
+thiserror = "2"
+futures-util = { version = "0.3", features = ["sink"] }
+# Settlement poster: talks to Solana (Agave v3.0.13 client set).
+solana-rpc-client = "=3.0.13"
+solana-rpc-client-api = "=3.0.13"
+# The same reqwest the RPC client uses: for extra headers (header-auth providers).
+reqwest = { version = "0.12", default-features = false }
+# Parsing provider URLs to redact their credentials from logs.
+url = "2"
+
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+bincode = "1.3"
+bs58 = "0.5"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"

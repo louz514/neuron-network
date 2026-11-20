@@ -1,0 +1,72 @@
+# Local dev chain: `npm run rollup:node` (or `neuron-node --config rollup/node/dev.toml`).
+# Relative paths are resolved against this file's directory. Delete the data dir to
+# start a new chain (genesis is fixed the first time the data dir is created; data dirs
+# from before genesis version 2 are a different chain and must be recreated).
+#
+# Secrets come from the environment: `${NAME}` is expanded in rpc_auth_token,
+# settlement.solana_rpc_url, settlement.headers values and every keypair path.
+
+data_dir = "../target/dev-chain"
+# Keep the RPC private: 127.0.0.1 (the default) unless it sits behind a proxy you control.
+rpc_addr = "127.0.0.1:8999"          # websocket on 9000 (port + 1), where web3.js looks
+block_time_ms = 400
+empty_block_ms = 2000
+# The block timestamp is this machine's wall clock (never going backwards, with no
+# upper bound): keep the clock synced with NTP.
+
+# Require `Authorization: Bearer <token>` (or `?token=<token>`, e.g. for web3.js's
+# websocket) on every JSON-RPC and PubSub request. At least 16 characters.
+# rpc_auth_token = "${NEURON_RPC_TOKEN}"
+# Browser origins allowed to use the RPC. None by default: no CORS headers, and browser
+# websocket connections are refused.
+# rpc_cors_origins = ["http://localhost:3000"]
+# Largest requestAirdrop (lamports); 0 disables airdrops (or run with --no-airdrop).
+airdrop_max_lamports = 10_000_000_000  # 10 SOL
+# Keep only the last N slots of transactions in memory for getTransaction /
+# getSignatureStatuses (default: all; blocks.jsonl always has everything).
+# tx_history_slots = 432_000
+
+[genesis]
+# genesis_time = 1790000000          # unix seconds; default: when the data dir is created
+# requestAirdrop signs system transfers with this key; it must be funded below.
+# Dev convenience: this file uses your CLI wallet for everything. Anywhere else, use
+# separate keys for the faucet, the genesis funds and the settlement sequencer, so a
+# leaked faucet key (it signs for anyone who calls requestAirdrop) can't drain the
+# treasury or post checkpoints.
+faucet_keypair = "~/.config/solana/id.json"
+
+[[genesis.accounts]]
+keypair = "~/.config/solana/id.json"
+lamports = 1_000_000_000_000_000     # 1M SOL
+
+# [[genesis.accounts]]
+# pubkey = "<base58>"
+# lamports = 100_000_000_000
+
+[[genesis.programs]]
+program_id = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+path = "../fixtures/spl_token.so"
+
+[[genesis.programs]]
+program_id = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+path = "../fixtures/spl_associated_token_account.so"
+
+# After `anchor build`:
+# [[genesis.programs]]
+# program_id = "2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh"
+# path = "../../target/deploy/neuron_allowance.so"
+
+# Post checkpoints to neuron_settlement on Solana. Set up once with
+#   neuron-node init-settlement --config rollup/node/dev.toml --admin <upgrade-authority keypair>
+# The node refuses to start if sequencer_keypair can't be read (use --no-settlement to
+# run without it). The RPC URL is never logged with its credentials.
+# [settlement]
+# solana_rpc_url = "http://127.0.0.1:8899"
+# # A private provider, key from the environment:
+# # solana_rpc_url = "https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}"
+# # Header-auth providers:
+# # headers = { "x-api-key" = "${PROVIDER_API_KEY}" }
+# chain_id = 1
+# # Its own key: not the faucet's, not the genesis treasury's.
+# sequencer_keypair = "${NEURON_SEQUENCER_KEYPAIR}"
+# every_blocks = 10

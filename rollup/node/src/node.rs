@@ -1,0 +1,501 @@
+//! The running node: chain state, mempool, the block loop and block events.
+
+use {
+    crate::{
+        chain::{replay_data_dir_with, Chain, IndexedTx},
+        config::{GenesisConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
+        genesis::Genesis,
+        store::BlockLog,
+        util::now_unix,
+    },
+    anyhow::{bail, Result},
+    log::{error, info, warn},
+    neuron_sequencer::{sanitize_transaction, verify_signatures, Block, Rejection, Simulation, MAX_BLOCK_COMPUTE_UNITS},
+    solana_clock::Slot,
+    solana_compute_budget_interface::ComputeBudgetInstruction,
+    solana_hash::Hash,
+    solana_keypair::Keypair,
+    solana_pubkey::Pubkey,
+    solana_signature::Signature,
+    solana_signer::Signer,
+    solana_system_interface::instruction::transfer,
+    solana_transaction::Transaction,
+    solana_transaction_error::TransactionError,
+    std::{
+        collections::{HashSet, VecDeque},
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard,
+        },
+        thread::JoinHandle,
+        time::{Duration, Instant},
+    },
+    tokio::sync::{broadcast, watch},
+};
+
+pub const MAX_MEMPOOL: usize = 50_000;
+/// The mempool also holds at most this many bytes of transactions.
+pub const MAX_MEMPOOL_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_BLOCK_TXS: usize = 2_000;
+/// Unhealthy when no block was produced for this many empty-block intervals.
+pub const HEALTH_STALE_INTERVALS: u32 = 3;
+
+/// Limits on what RPC clients can make the node do, and who may call it.
+#[derive(Debug, Clone)]
+pub struct RpcOptions {
+    /// Required as `Authorization: Bearer <token>` (or `?token=`) when set.
+    pub auth_token: Option<String>,
+    /// Browser origins allowed (CORS, and the WebSocket `Origin` check). Empty: none.
+    pub cors_origins: Vec<String>,
+    /// Requests per JSON-RPC batch.
+    pub max_batch: usize,
+    /// Simulations and account scans running at once (they hold the chain read lock
+    /// and are CPU-heavy); more wait up to `heavy_wait`, then fail as busy.
+    pub max_concurrent_heavy: usize,
+    pub heavy_wait: Duration,
+    /// Account data (bytes, before encoding) in one getProgramAccounts,
+    /// getTokenAccountsByOwner or getMultipleAccounts response.
+    pub max_response_bytes: usize,
+    pub max_ws_connections: usize,
+    pub max_ws_subscriptions: usize,
+    /// Largest WebSocket message (and frame) accepted from a client.
+    pub max_ws_message_bytes: usize,
+}
+
+impl Default for RpcOptions {
+    fn default() -> Self {
+        RpcOptions {
+            auth_token: None,
+            cors_origins: Vec::new(),
+            max_batch: 100,
+            max_concurrent_heavy: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 16),
+            heavy_wait: Duration::from_secs(2),
+            max_response_bytes: 16 * 1024 * 1024,
+            max_ws_connections: 1_024,
+            max_ws_subscriptions: 100,
+            max_ws_message_bytes: 64 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeOptions {
+    pub data_dir: PathBuf,
+    pub block_time_ms: u64,
+    pub empty_block_ms: u64,
+    /// Largest `requestAirdrop`; 0 disables airdrops.
+    pub airdrop_max_lamports: u64,
+    /// Keep landed transactions in memory for this many slots (`None`: all).
+    pub tx_history_slots: Option<u64>,
+    pub rpc: RpcOptions,
+}
+
+impl Default for NodeOptions {
+    fn default() -> Self {
+        NodeOptions {
+            data_dir: PathBuf::new(),
+            block_time_ms: DEFAULT_BLOCK_TIME_MS,
+            empty_block_ms: DEFAULT_EMPTY_BLOCK_MS,
+            airdrop_max_lamports: DEFAULT_AIRDROP_MAX_LAMPORTS,
+            tx_history_slots: None,
+            rpc: RpcOptions::default(),
+        }
+    }
+}
+
+/// What a new block tells subscribers.
+#[derive(Debug)]
+pub struct BlockEvent {
+    pub slot: Slot,
+    pub parent: Slot,
+    /// Transactions that landed.
+    pub landed: Vec<Arc<IndexedTx>>,
+    /// Transactions rejected before execution (with their error).
+    pub rejected: Vec<(Signature, TransactionError)>,
+}
+
+/// Latest block, for the settlement poster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tip {
+    pub slot: Slot,
+    pub blockhash: Hash,
+    pub state_root: [u8; 32],
+}
+
+/// A checked transaction waiting for a block.
+struct Pending {
+    tx: Transaction,
+    signature: Signature,
+    bytes: usize,
+    compute_units: u64,
+}
+
+#[derive(Default)]
+struct Mempool {
+    txs: VecDeque<Pending>,
+    pending: HashSet<Signature>,
+    bytes: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SubmitError {
+    #[error("mempool is full")]
+    MempoolFull,
+    #[error("{0}")]
+    Rejected(Rejection),
+}
+
+/// Too many simulations / scans in flight.
+#[derive(Debug, thiserror::Error)]
+#[error("server busy: too many concurrent simulations and account scans; retry")]
+pub struct Busy;
+
+/// A counting semaphore for blocking (spawn_blocking) RPC work.
+pub struct Limiter {
+    available: Mutex<usize>,
+    freed: Condvar,
+}
+
+pub struct Permit<'a>(&'a Limiter);
+
+impl Limiter {
+    pub fn new(permits: usize) -> Self {
+        Limiter { available: Mutex::new(permits.max(1)), freed: Condvar::new() }
+    }
+
+    /// Wait up to `wait` for a permit.
+    pub fn acquire(&self, wait: Duration) -> Option<Permit<'_>> {
+        let deadline = Instant::now() + wait;
+        let mut available = self.available.lock().unwrap_or_else(|e| e.into_inner());
+        while *available == 0 {
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            available = self.freed.wait_timeout(available, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *available -= 1;
+        Some(Permit(self))
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        *self.0.available.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.0.freed.notify_one();
+    }
+}
+
+pub struct Node {
+    chain: RwLock<Chain>,
+    mempool: Mutex<Mempool>,
+    log: Mutex<BlockLog>,
+    events: broadcast::Sender<Arc<BlockEvent>>,
+    tip: watch::Sender<Tip>,
+    faucet: Option<Keypair>,
+    last_block: Mutex<Instant>,
+    heavy: Limiter,
+    ws_connections: AtomicUsize,
+    pub options: NodeOptions,
+}
+
+impl Node {
+    /// Open (or create) the data dir: genesis, then replay every recorded block. A block
+    /// that doesn't re-execute to its recorded hashes stops the node from starting.
+    pub fn open(options: NodeOptions, genesis_config: Option<&GenesisConfig>, faucet: Option<Keypair>) -> Result<Node> {
+        let data_dir = options.data_dir.clone();
+        let (genesis, created) = Genesis::load_or_create(&data_dir, genesis_config)?;
+        if created {
+            info!("created genesis in {}: blockhash {}", data_dir.display(), genesis.genesis_blockhash);
+        }
+        match (&faucet, genesis.faucet_pubkey()?) {
+            (Some(kp), Some(pk)) if kp.pubkey() != pk => {
+                bail!("faucet keypair {} is not the genesis faucet {pk}", kp.pubkey())
+            }
+            (Some(kp), None) => bail!("faucet keypair {} given but genesis has no faucet", kp.pubkey()),
+            _ => {}
+        }
+
+        let started = Instant::now();
+        let replayed = replay_data_dir_with(&data_dir, options.tx_history_slots, |_| {})?;
+        if let Some(reason) = &replayed.torn_tail {
+            warn!("dropping an incomplete last block record ({reason})");
+        }
+        if replayed.blocks > 0 {
+            info!(
+                "replayed {} blocks to slot {} in {:.1?}, state root {}",
+                replayed.blocks,
+                replayed.chain.slot(),
+                started.elapsed(),
+                hex::encode(replayed.chain.rollup.state_root())
+            );
+        }
+        let log = BlockLog::open(&data_dir, replayed.valid_len)?;
+        let chain = replayed.chain;
+        let tip = Tip { slot: chain.slot(), blockhash: chain.tip().blockhash, state_root: chain.tip().state_root };
+        let (events, _) = broadcast::channel(1024);
+        Ok(Node {
+            chain: RwLock::new(chain),
+            mempool: Mutex::new(Mempool::default()),
+            log: Mutex::new(log),
+            events,
+            tip: watch::channel(tip).0,
+            faucet,
+            last_block: Mutex::new(Instant::now()),
+            heavy: Limiter::new(options.rpc.max_concurrent_heavy),
+            ws_connections: AtomicUsize::new(0),
+            options,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.options.data_dir
+    }
+
+    pub fn chain(&self) -> RwLockReadGuard<'_, Chain> {
+        self.chain.read().unwrap()
+    }
+
+    /// The mempool's invariants hold between statements, so a panic elsewhere while
+    /// it was locked doesn't make it unusable.
+    fn mempool(&self) -> MutexGuard<'_, Mempool> {
+        self.mempool.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<Arc<BlockEvent>> {
+        self.events.subscribe()
+    }
+
+    pub fn subscribe_tip(&self) -> watch::Receiver<Tip> {
+        self.tip.subscribe()
+    }
+
+    pub fn faucet_pubkey(&self) -> Option<Pubkey> {
+        self.faucet.as_ref().map(|k| k.pubkey())
+    }
+
+    pub fn mempool_len(&self) -> usize {
+        self.mempool().txs.len()
+    }
+
+    pub fn is_pending(&self, signature: &Signature) -> bool {
+        self.mempool().pending.contains(signature)
+    }
+
+    /// Healthy while blocks keep coming: `Err(age of the last block)` once none was
+    /// produced for `HEALTH_STALE_INTERVALS` empty-block intervals.
+    pub fn health(&self) -> Result<(), Duration> {
+        let age = self.last_block.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        let interval = Duration::from_millis(self.options.empty_block_ms.max(self.options.block_time_ms));
+        if age > interval * HEALTH_STALE_INTERVALS {
+            Err(age)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// A slot for a simulation or account scan (bounded concurrency). Take it before
+    /// the chain lock.
+    pub fn heavy_permit(&self) -> Result<Permit<'_>, Busy> {
+        self.heavy.acquire(self.options.rpc.heavy_wait).ok_or(Busy)
+    }
+
+    /// Reserve a WebSocket connection slot; false when at `max_ws_connections`.
+    /// Pair with `release_ws_connection`.
+    pub fn try_reserve_ws_connection(&self) -> bool {
+        let max = self.options.rpc.max_ws_connections;
+        self.ws_connections.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < max).then_some(n + 1)).is_ok()
+    }
+
+    pub fn release_ws_connection(&self) {
+        self.ws_connections.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    pub fn simulate(&self, tx: &Transaction, verify_signatures: bool) -> Result<Simulation, Busy> {
+        let _permit = self.heavy_permit()?;
+        Ok(self.chain().rollup.simulate(tx, verify_signatures))
+    }
+
+    /// Queue a transaction for the next block, after the same admission checks the
+    /// block applies (whatever the client's preflight setting): size and shape, account
+    /// key and lock limits, blockhash, duplicates, then signatures. Idempotent per
+    /// signature: a transaction already pending or already landed returns its
+    /// signature without being queued again.
+    pub fn submit(&self, tx: Transaction) -> Result<Signature, SubmitError> {
+        let checked = sanitize_transaction(&tx).map_err(SubmitError::Rejected)?;
+        let signature = checked.signature;
+        let landed = match self.chain().rollup.check_age_and_status(&tx) {
+            Ok(()) => false,
+            Err(r) if r.error == TransactionError::AlreadyProcessed => true,
+            Err(r) => return Err(SubmitError::Rejected(r)),
+        };
+        // Only now, with the work bounded, verify; and before trusting the
+        // signature for deduplication.
+        verify_signatures(&tx).map_err(SubmitError::Rejected)?;
+        if landed {
+            return Ok(signature);
+        }
+        let bytes = bincode::serialized_size(&tx).map(|n| n as usize).unwrap_or(usize::MAX);
+        let mut mempool = self.mempool();
+        if mempool.pending.contains(&signature) {
+            return Ok(signature);
+        }
+        if mempool.txs.len() >= MAX_MEMPOOL || mempool.bytes.saturating_add(bytes) > MAX_MEMPOOL_BYTES {
+            return Err(SubmitError::MempoolFull);
+        }
+        mempool.pending.insert(signature);
+        mempool.bytes += bytes;
+        mempool.txs.push_back(Pending { tx, signature, bytes, compute_units: checked.compute_unit_limit });
+        Ok(signature)
+    }
+
+    /// Produce the next block from the mempool, persist it, then publish it. Takes
+    /// transactions in arrival order while they fit the block's transaction count
+    /// and compute budget; the rest wait for the next block.
+    pub fn produce_block(&self, unix_timestamp: i64) -> Block {
+        let txs = {
+            let mut mempool = self.mempool();
+            let mut units = 0u64;
+            let mut txs = Vec::new();
+            while let Some(next) = mempool.txs.front() {
+                if txs.len() >= MAX_BLOCK_TXS || units + next.compute_units > MAX_BLOCK_COMPUTE_UNITS {
+                    break;
+                }
+                let next = mempool.txs.pop_front().expect("front exists");
+                units += next.compute_units;
+                mempool.bytes -= next.bytes;
+                mempool.pending.remove(&next.signature);
+                txs.push(next.tx);
+            }
+            txs
+        };
+
+        let mut chain = self.chain.write().unwrap();
+        let (block, record) = chain.produce(txs, unix_timestamp);
+        // Persist before anyone can observe the block. If the block can't be written,
+        // the in-memory state is ahead of the log: stop rather than diverge.
+        if let Err(e) = self.log.lock().unwrap().append(&record) {
+            error!("FATAL: cannot persist block {}: {e:#}", block.slot);
+            std::process::exit(70);
+        }
+        let event = BlockEvent {
+            slot: block.slot,
+            parent: block.slot - 1,
+            landed: block
+                .transactions
+                .iter()
+                .filter(|o| o.processed)
+                .filter_map(|o| chain.get_transaction(&o.signature))
+                .collect(),
+            rejected: block
+                .transactions
+                .iter()
+                .filter(|o| !o.processed)
+                .filter_map(|o| o.status.clone().err().map(|e| (o.signature, e)))
+                .collect(),
+        };
+        drop(chain);
+        *self.last_block.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+
+        if !block.transactions.is_empty() {
+            let failed = block.transactions.iter().filter(|o| o.status.is_err()).count();
+            info!(
+                "slot {} txs {} ({} failed) state root {}",
+                block.slot,
+                block.transactions.len(),
+                failed,
+                hex::encode(&block.state_root[..8])
+            );
+        }
+        let _ = self.events.send(Arc::new(event));
+        self.tip.send_replace(Tip { slot: block.slot, blockhash: block.blockhash, state_root: block.state_root });
+        block
+    }
+
+    /// A system transfer from the genesis-funded faucet, queued like any transaction.
+    pub fn request_airdrop(&self, to: &Pubkey, lamports: u64) -> Result<Signature, AirdropError> {
+        let faucet = self.faucet.as_ref().ok_or(AirdropError::NoFaucet)?;
+        let max = self.options.airdrop_max_lamports;
+        if max == 0 {
+            return Err(AirdropError::Disabled);
+        }
+        if lamports > max {
+            return Err(AirdropError::TooLarge { requested: lamports, max });
+        }
+        let blockhash = self.chain().rollup.latest_blockhash();
+        // The same (recipient, amount, blockhash) gives the same signature, which the
+        // chain would reject as a duplicate; vary a no-op compute limit until it's fresh.
+        for nonce in 0..1_000u32 {
+            let mut ixs = Vec::new();
+            if nonce > 0 {
+                ixs.push(ComputeBudgetInstruction::set_compute_unit_limit(200_000 + nonce));
+            }
+            ixs.push(transfer(&faucet.pubkey(), to, lamports));
+            let tx = Transaction::new_signed_with_payer(&ixs, Some(&faucet.pubkey()), &[faucet], blockhash);
+            let signature = tx.signatures[0];
+            if self.is_pending(&signature) || self.chain().status(&signature).is_some() {
+                continue;
+            }
+            let simulation = self.simulate(&tx, false).map_err(|_| AirdropError::Busy)?;
+            if let Err(e) = simulation.outcome.status {
+                return Err(AirdropError::Failed(e, simulation.outcome.logs));
+            }
+            return self.submit(tx).map_err(AirdropError::Submit);
+        }
+        Err(AirdropError::Busy)
+    }
+
+    /// Produce blocks until `stop` is set: every `block_time_ms` when transactions are
+    /// pending, and an empty block when nothing happened for `empty_block_ms`.
+    ///
+    /// A panic while producing a block exits the process (status 70): the chain lock
+    /// is poisoned and the in-memory state may be half-updated, but nothing of the
+    /// block was persisted, so a restart replays the log to the last good block.
+    pub fn spawn_block_loop(self: &Arc<Self>, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+        let node = self.clone();
+        std::thread::Builder::new()
+            .name("block-loop".into())
+            .spawn(move || {
+                let produce = |node: &Node| {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| node.produce_block(now_unix()))).is_err() {
+                        error!("FATAL: block production panicked; exiting so a restart can replay the block log");
+                        std::process::exit(70);
+                    }
+                };
+                let tick = Duration::from_millis(node.options.block_time_ms);
+                let idle = Duration::from_millis(node.options.empty_block_ms.max(node.options.block_time_ms));
+                let mut last = Instant::now();
+                // A new chain gets slot 1 right away: programs deployed at genesis are
+                // usable from the next slot, so this makes them simulatable.
+                if node.chain().slot() == 0 {
+                    produce(&node);
+                    last = Instant::now();
+                }
+                while !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(tick);
+                    if node.mempool_len() > 0 || last.elapsed() >= idle {
+                        produce(&node);
+                        last = Instant::now();
+                    }
+                }
+            })
+            .expect("spawn block loop")
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AirdropError {
+    #[error("airdrops are disabled: no faucet_keypair in the genesis config")]
+    NoFaucet,
+    #[error("airdrops are disabled on this node (airdrop_max_lamports = 0)")]
+    Disabled,
+    #[error("airdrop failed: {requested} lamports is more than this node's per-request limit of {max}")]
+    TooLarge { requested: u64, max: u64 },
+    #[error("airdrop failed: {0}")]
+    Failed(TransactionError, Vec<String>),
+    #[error("{0}")]
+    Submit(SubmitError),
+    #[error("too many identical airdrops in one block, or the node is busy; retry")]
+    Busy,
+}

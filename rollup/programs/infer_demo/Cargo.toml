@@ -1,0 +1,29 @@
+[package]
+name = "infer_demo"
+version = "0.1.0"
+description = "Calls the Neuron rollup's sol_infer_matmul_i8 syscall, and does the same matmul in plain SBF bytecode for comparison"
+edition = "2021"
+# Solana platform-tools v1.51 ships rustc/cargo 1.84.
+rust-version = "1.84"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# Checked by the entrypoint! macro.
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+solana-account-info = "2.3"
+solana-msg = "2.2"
+solana-program-entrypoint = "2.3"
+solana-program-error = "2.2"
+solana-pubkey = "2.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+# Standalone: not part of the rollup (host) workspace.
+[workspace]
