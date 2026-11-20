@@ -1,0 +1,75 @@
+//! "Ask me first": the assistant asks for a payment outside its rules.
+//! Rules aren't checked here; the owner reviews payee, amount and memo.
+
+use anchor_lang::prelude::*;
+use anchor_spl::token_interface::TokenAccount;
+
+use crate::{
+    constants::REQUEST_SEED,
+    error::NeuronError,
+    events::SpendRequested,
+    state::{Allowance, SpendRequest},
+};
+
+#[derive(Accounts)]
+pub struct RequestSpend<'info> {
+    pub agent: Signer<'info>,
+
+    /// Pays rent for the request account (the assistant or a relayer).
+    #[account(mut)]
+    pub payer: Signer<'info>,
+
+    #[account(mut, has_one = agent)]
+    pub allowance: Account<'info, Allowance>,
+
+    #[account(
+        constraint = destination.mint == allowance.mint @ NeuronError::MintMismatch,
+        constraint = destination.key() != allowance.vault @ NeuronError::DestinationIsVault
+    )]
+    pub destination: InterfaceAccount<'info, TokenAccount>,
+
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + SpendRequest::INIT_SPACE,
+        seeds = [REQUEST_SEED, allowance.key().as_ref(), allowance.request_count.to_le_bytes().as_ref()],
+        bump
+    )]
+    pub request: Account<'info, SpendRequest>,
+
+    pub system_program: Program<'info, System>,
+}
+
+pub fn handler(ctx: Context<RequestSpend>, amount: u64, memo: [u8; 32]) -> Result<()> {
+    require!(!ctx.accounts.allowance.paused, NeuronError::Paused);
+    require!(amount > 0, NeuronError::ZeroAmount);
+    let now = Clock::get()?.unix_timestamp;
+    let allowance_key = ctx.accounts.allowance.key();
+
+    let allowance = &mut ctx.accounts.allowance;
+    let id = allowance.request_count;
+    allowance.request_count = id.checked_add(1).ok_or(NeuronError::Overflow)?;
+    allowance.pending_requests = allowance
+        .pending_requests
+        .checked_add(1)
+        .ok_or(NeuronError::Overflow)?;
+
+    let request = &mut ctx.accounts.request;
+    request.allowance = allowance_key;
+    request.id = id;
+    request.destination = ctx.accounts.destination.key();
+    request.amount = amount;
+    request.memo = memo;
+    request.payer = ctx.accounts.payer.key();
+    request.created_at = now;
+    request.bump = ctx.bumps.request;
+
+    emit!(SpendRequested {
+        allowance: allowance_key,
+        request_id: id,
+        destination: request.destination,
+        amount,
+        memo,
+    });
+    Ok(())
+}

@@ -1,0 +1,179 @@
+use anchor_lang::prelude::*;
+
+use crate::error::NeuronError;
+
+/// The rules an owner sets for an assistant. Shown to users as:
+/// "Spend up to $20 a week" / "Ask me before anything over $10" / "Only buy from these stores".
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AllowanceRules {
+    /// Max the assistant may spend on its own per period, in mint base units.
+    pub period_limit: u64,
+    /// Period length in seconds (604_800 = one week).
+    pub period_seconds: i64,
+    /// Single payments above this need the owner's approval (a spend request).
+    pub approval_threshold: u64,
+    /// When true, the assistant may only pay wallets on the allowlist.
+    pub restrict_payees: bool,
+}
+
+impl AllowanceRules {
+    pub fn validate(&self) -> Result<()> {
+        require!(self.period_seconds > 0, NeuronError::InvalidPeriod);
+        Ok(())
+    }
+}
+
+/// One allowance per (owner, assistant). Holds the rules and owns the USDC vault.
+#[account]
+#[derive(InitSpace)]
+pub struct Allowance {
+    pub owner: Pubkey,
+    /// Session key the assistant signs with. Rotating it revokes the old key instantly.
+    pub agent: Pubkey,
+    /// Stable assistant id (e.g. sha256 of the OpenHermit agent_id). PDA seed, so it
+    /// survives session-key rotation.
+    pub agent_id: [u8; 32],
+    pub mint: Pubkey,
+    /// Associated token account of this PDA for `mint`.
+    pub vault: Pubkey,
+    pub period_limit: u64,
+    pub period_seconds: i64,
+    pub period_start: i64,
+    /// Autonomous spend so far this period. Owner-approved requests don't count.
+    pub spent_in_period: u64,
+    pub approval_threshold: u64,
+    pub restrict_payees: bool,
+    /// The Pause button. Blocks all assistant actions; the owner can still act.
+    pub paused: bool,
+    /// Monotonic id for the next spend request.
+    pub request_count: u64,
+    pub pending_requests: u32,
+    /// Number of allowlist entries; must be zero to close.
+    pub payee_count: u32,
+    pub bump: u8,
+}
+
+impl Allowance {
+    pub fn apply_rules(&mut self, rules: &AllowanceRules) {
+        self.period_limit = rules.period_limit;
+        self.period_seconds = rules.period_seconds;
+        self.approval_threshold = rules.approval_threshold;
+        self.restrict_payees = rules.restrict_payees;
+    }
+
+    /// Start a fresh period if the current one has ended. Periods stay aligned to
+    /// the original start, so a weekly allowance always resets on the same weekday.
+    pub fn roll_period(&mut self, now: i64) {
+        if self.period_seconds <= 0 || now < self.period_start {
+            return;
+        }
+        let elapsed = now - self.period_start;
+        if elapsed >= self.period_seconds {
+            let periods = elapsed / self.period_seconds;
+            self.period_start = self
+                .period_start
+                .saturating_add(periods.saturating_mul(self.period_seconds));
+            self.spent_in_period = 0;
+        }
+    }
+
+    pub fn remaining(&self) -> u64 {
+        self.period_limit.saturating_sub(self.spent_in_period)
+    }
+}
+
+/// Presence of this PDA means `payee` is on the allowance's allowlist.
+#[account]
+#[derive(InitSpace)]
+pub struct PayeeEntry {
+    pub allowance: Pubkey,
+    /// Wallet (token account owner) allowed to receive payments.
+    pub payee: Pubkey,
+    pub bump: u8,
+}
+
+/// A payment outside the rules, waiting for the owner ("Found a $274 flight. Book it?").
+#[account]
+#[derive(InitSpace)]
+pub struct SpendRequest {
+    pub allowance: Pubkey,
+    pub id: u64,
+    /// Token account that receives the funds if approved.
+    pub destination: Pubkey,
+    pub amount: u64,
+    pub memo: [u8; 32],
+    /// Who paid rent for this account; refunded on approve or cancel.
+    pub payer: Pubkey,
+    pub created_at: i64,
+    pub bump: u8,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowance(period_start: i64, period_seconds: i64, spent: u64) -> Allowance {
+        Allowance {
+            owner: Pubkey::default(),
+            agent: Pubkey::default(),
+            agent_id: [0; 32],
+            mint: Pubkey::default(),
+            vault: Pubkey::default(),
+            period_limit: 100,
+            period_seconds,
+            period_start,
+            spent_in_period: spent,
+            approval_threshold: 50,
+            restrict_payees: false,
+            paused: false,
+            request_count: 0,
+            pending_requests: 0,
+            payee_count: 0,
+            bump: 0,
+        }
+    }
+
+    #[test]
+    fn same_period_keeps_spend() {
+        let mut a = allowance(1_000, 604_800, 40);
+        a.roll_period(1_000 + 604_799);
+        assert_eq!(a.spent_in_period, 40);
+        assert_eq!(a.period_start, 1_000);
+        assert_eq!(a.remaining(), 60);
+    }
+
+    #[test]
+    fn next_period_resets_spend() {
+        let mut a = allowance(1_000, 604_800, 40);
+        a.roll_period(1_000 + 604_800);
+        assert_eq!(a.spent_in_period, 0);
+        assert_eq!(a.period_start, 1_000 + 604_800);
+    }
+
+    #[test]
+    fn skipped_periods_stay_aligned() {
+        let mut a = allowance(1_000, 100, 90);
+        a.roll_period(1_000 + 350);
+        assert_eq!(a.spent_in_period, 0);
+        assert_eq!(a.period_start, 1_300);
+    }
+
+    #[test]
+    fn clock_before_start_is_ignored() {
+        let mut a = allowance(1_000, 100, 90);
+        a.roll_period(500);
+        assert_eq!(a.spent_in_period, 90);
+        assert_eq!(a.period_start, 1_000);
+    }
+
+    #[test]
+    fn rejects_zero_period() {
+        let rules = AllowanceRules {
+            period_limit: 1,
+            period_seconds: 0,
+            approval_threshold: 1,
+            restrict_payees: false,
+        };
+        assert!(rules.validate().is_err());
+    }
+}

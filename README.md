@@ -1,0 +1,40 @@
+# Neuron Network
+
+An agentic layer on Solana. Assistants ("neurons") get an identity, a wallet with an allowance, memory, paid tools and verifiable inference. Solana holds the money, the rules and the proof. Everything else runs fast off-chain and checks in with Solana.
+
+- **Protocol / chain:** Neuron Network
+- **Consumer app:** Neuron
+- **Each assistant:** a neuron
+- **Working ticker:** $NEURO (needs conflict + trademark check)
+- **Runtime:** OpenHermit (HCF-STUDIOS/openhermit)
+
+## Docs
+
+| File | What's in it |
+|---|---|
+| [docs/01-vision.md](docs/01-vision.md) | Product concept, how it makes money, why it wins |
+| [docs/02-architecture.md](docs/02-architecture.md) | Full layer stack, what lives on vs off chain, diagram |
+| [docs/03-llm-on-solana.md](docs/03-llm-on-solana.md) | How to actually run an LLM on Solana (3 tiers), SLM review, determinism |
+| [docs/04-openhermit-integration.md](docs/04-openhermit-integration.md) | OpenHermit tech stack and the integration plan |
+| [docs/05-user-flow.md](docs/05-user-flow.md) | Top-down checklist for normal people + translation sheet |
+| [docs/06-apps-and-work-agents.md](docs/06-apps-and-work-agents.md) | App categories, deep dive on work agents |
+| [docs/07-roadmap.md](docs/07-roadmap.md) | Year-one phases and quarterly milestones |
+| [docs/08-naming.md](docs/08-naming.md) | Name decision, conflicts found, tagline options |
+| [docs/09-research-and-sources.md](docs/09-research-and-sources.md) | Inspiration projects, papers, links |
+| [docs/10-open-questions.md](docs/10-open-questions.md) | Decisions still open + next steps |
+
+## Code
+
+| Path | What it is | Status |
+|---|---|---|
+| [programs/neuron_allowance](programs/neuron_allowance/README.md) | Allowance vault per assistant: weekly limit, ask-first threshold, payee allowlist, Pause, spend requests | Built, 16 integration tests passing on localnet |
+| programs/neuron_passport | Assistant identity: owner, pinned model hash, code version | Next |
+| programs/neuron_receipts | Batched receipt roots per assistant | Next |
+| sdk/ | TypeScript client | Next |
+| OpenHermit plugin | Hooks `tool.before`/`tool.after`/`model.after` into the programs above | Needs the upstream plugin loader |
+
+Build with `anchor build`, test with `anchor test`. Requires Solana CLI 3.0.x and Anchor 0.32.1.
+
+## One-line pitch
+
+Give your AI an allowance: assistants that work for you, spend within your rules, and prove everything they did, on Solana.

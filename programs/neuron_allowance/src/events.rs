@@ -1,0 +1,91 @@
+//! Events power the activity feed ("Booked flight, $274 · Verified").
+//! Indexers should treat these as the source of truth for spend history.
+
+use anchor_lang::prelude::*;
+
+#[event]
+pub struct AllowanceCreated {
+    pub allowance: Pubkey,
+    pub owner: Pubkey,
+    pub agent: Pubkey,
+    pub agent_id: [u8; 32],
+    pub mint: Pubkey,
+    pub vault: Pubkey,
+}
+
+#[event]
+pub struct RulesUpdated {
+    pub allowance: Pubkey,
+    pub period_limit: u64,
+    pub period_seconds: i64,
+    pub approval_threshold: u64,
+    pub restrict_payees: bool,
+}
+
+#[event]
+pub struct AgentChanged {
+    pub allowance: Pubkey,
+    pub old_agent: Pubkey,
+    pub new_agent: Pubkey,
+}
+
+#[event]
+pub struct PauseChanged {
+    pub allowance: Pubkey,
+    pub paused: bool,
+}
+
+#[event]
+pub struct PayeeAdded {
+    pub allowance: Pubkey,
+    pub payee: Pubkey,
+}
+
+#[event]
+pub struct PayeeRemoved {
+    pub allowance: Pubkey,
+    pub payee: Pubkey,
+}
+
+/// Emitted for every payment out of the vault, whether the assistant spent
+/// within its rules (`request_id = None`) or the owner approved a request.
+#[event]
+pub struct Spent {
+    pub allowance: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+    /// Hash linking this payment to its off-chain receipt / purpose.
+    pub memo: [u8; 32],
+    pub request_id: Option<u64>,
+    pub spent_in_period: u64,
+    pub period_start: i64,
+}
+
+#[event]
+pub struct SpendRequested {
+    pub allowance: Pubkey,
+    pub request_id: u64,
+    pub destination: Pubkey,
+    pub amount: u64,
+    pub memo: [u8; 32],
+}
+
+#[event]
+pub struct RequestCancelled {
+    pub allowance: Pubkey,
+    pub request_id: u64,
+    pub cancelled_by: Pubkey,
+}
+
+#[event]
+pub struct Withdrawn {
+    pub allowance: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct AllowanceClosed {
+    pub allowance: Pubkey,
+    pub returned_amount: u64,
+}
