@@ -71,6 +71,9 @@ td code { white-space: nowrap; }
 .callout--warn { border-left-color: var(--color-action); }
 .callout--ok { border-left-color: var(--accent); }
 .callout p:last-child { margin-bottom: 0; }
+.callout ul { margin: 0.5em 0 0.7em; }
+.callout li + li { margin-top: 0.35em; }
+.callout__tech { font-size: 0.88em; color: var(--muted); }
 
 /* Status pills use the palette's roles: green done, purple local only, neutral planned. */
 .status { display: inline-block; font-size: 12px; font-weight: 500; padding: 2px var(--space-2); border-radius: var(--radius-sm); white-space: nowrap; border: 1px solid transparent; }

@@ -174,7 +174,7 @@
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     for (;;) {
       reset();
-      sys(`replaying a recorded live session from ${day} (start npm run terminal for live)`);
+      sys(`replaying a session recorded on ${day}: the rollup isn't public yet, so this ran on our own machine (npm run terminal runs it live on yours)`);
       let prev = null;
       for (const ev of data.events) {
         if (prev !== null && !reduce) {
@@ -206,12 +206,12 @@
         opened = true;
         clearTimeout(giveUp);
         reset();
-        setMode("live", "live · local rollup");
+        setMode("live", "live · on your computer");
       }
       const ev = JSON.parse(m.data);
       // After a reconnect the feed resends its hello and backlog: start over cleanly.
       if (ev.type === "hello" && turns.size) reset();
-      setMode("live", "live · local rollup");
+      setMode("live", "live · on your computer");
       handle(ev);
     };
     es.onerror = () => {

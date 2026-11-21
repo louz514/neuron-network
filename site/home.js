@@ -39,13 +39,13 @@
   }
 
   // ----- Console: the same program writing the same story on two runtimes, replayed at each
-  // one's measured speed. Rollup: `npm run llm:live -- --greedy` on a local node, 251 tokens in
+  // one's measured speed. Rollup: `npm run llm:live -- --greedy` on our test machine, 251 tokens in
   // 0.68 s over 2 blocks. Solana: `run-chain.cjs --greedy` on solana-test-validator
   // (Agave 3.0.13), the first 123 tokens of the same story in 14.1 s over 31 blocks. The text
   // is the model's real output (`npm run llm -- pieces --prompt "Once upon a time" --steps 256`).
   const STORY = [",", " there", " was", " a", " little", " g", "ir", "l", " named", " Lily", ".", " She", " lo", "ved", " to", " play", " ", "out", "s", "id", "e", " in", " the", " p", "ar", "k", ".", " One", " day", ",", " she", " saw", " a", " big", ",", " r", "ed", " b", "all", ".", " She", " want", "ed", " to", " play", " with", " it", ",", " but", " it", " was", " to", "o", " h", "ig", "h", ".", "\n", "L", "ily", "'", "s", " mom", " said", ",", " \"", "L", "ily", ",", " l", "et", "'", "s", " g", "o", " to", " the", " p", "ar", "k", ".", "\"", " Lily", " was", " sa", "d", " and", " d", "id", "n", "'", "t", " k", "n", "ow", " w", "h", "at", " to", " do", ".", " She", " said", ",", " \"", "I", " want", " to", " play", " with", " m", "y", " b", "all", ".", "\"", " H", "er", " mom", " said", ",", " \"", "I", " want", " to", " play", " with", " you", ",", " Lily", ".", " ", "W", "e", " c", "an", "'", "t", " f", "i", "nd", " it", ".", "\"", "\n", "L", "ily", " was", " sa", "d", " and", " d", "id", "n", "'", "t", " k", "n", "ow", " w", "h", "at", " to", " do", ".", " She", " said", ",", " \"", "I", "'", "m", " s", "or", "r", "y", ",", " Lily", ".", " I", " d", "id", "n", "'", "t", " k", "n", "ow", " w", "h", "at", " to", " do", ".", " I", "t", "'", "s", " n", "ot", " a", " b", "all", ".", "\"", " H", "er", " mom", " s", "m", "il", "ed", " and", " said", ",", " \"", "I", "'", "m", " s", "or", "r", "y", ",", " Lily", ".", " I", " d", "id", "n", "'", "t", " k", "n", "ow", " w", "h", "at", " to", " do", ".", "\"", "\n", "L", "ily", " was", " sa", "d", " and", " d", "id"];
   const RUNS = {
-    rollup: { tokens: 251, ms: 680, blocks: 2, note: "Neuron rollup, a local node over RPC: 251 tokens in 0.68 s across 2 blocks." },
+    rollup: { tokens: 251, ms: 680, blocks: 2, note: "Neuron rollup, recorded on our own test machine (the rollup isn't public yet): 251 tokens in 0.68 s across 2 blocks." },
     stock: { tokens: 123, ms: 14100, blocks: 31, note: "Solana, solana-test-validator (Agave 3.0.13): 123 tokens in 14.1 s across 31 blocks." },
   };
   const FULL_BLOCK = 125; // tokens a full rollup block holds: the bars share one scale

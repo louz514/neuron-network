@@ -21,7 +21,7 @@
   <div class="wrap ex-bar">
     <p class="ex-bar__label">Reading from</p>
     <button class="endpoint" type="button" data-endpoint-toggle aria-expanded="false" aria-controls="endpoint-panel">
-      <span class="endpoint__dot" data-endpoint-dot></span><span data-endpoint-label>Local rollup</span>
+      <span class="endpoint__dot" data-endpoint-dot></span><span data-endpoint-label>Rollup on this computer</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
     </button>
   </div>
@@ -30,8 +30,8 @@
     <form class="endpoint-form" data-endpoint-form>
       <label>RPC endpoint
         <select name="preset" data-endpoint-preset>
-          <option value="http://127.0.0.1:8999">Local Neuron rollup (127.0.0.1:8999)</option>
-          <option value="http://127.0.0.1:8899">Local Solana validator (127.0.0.1:8899)</option>
+          <option value="http://127.0.0.1:8999">Neuron rollup on this computer (127.0.0.1:8999)</option>
+          <option value="http://127.0.0.1:8899">Solana validator on this computer (127.0.0.1:8899)</option>
           <option value="https://api.devnet.solana.com">Solana devnet (public RPC)</option>
           <option value="custom">Custom…</option>
         </select>

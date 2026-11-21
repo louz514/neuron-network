@@ -648,7 +648,7 @@
   const preset = $("[data-endpoint-preset]");
   const customRow = $("[data-custom-url]");
   const fld = (name) => form.elements.namedItem(name);
-  const ENDPOINT_LABELS = { [LOCAL_ROLLUP]: "Local rollup", [LOCAL_VALIDATOR]: "Local validator", [DEVNET]: "Solana devnet" };
+  const ENDPOINT_LABELS = { [LOCAL_ROLLUP]: "Rollup on this computer", [LOCAL_VALIDATOR]: "Validator on this computer", [DEVNET]: "Solana devnet" };
   const labelFor = (url) => ENDPOINT_LABELS[url] || url.replace(/^https?:\/\//, "").replace(/[?#].*$/, "");
   function setDot(ok) {
     const dot = $("[data-endpoint-dot]");

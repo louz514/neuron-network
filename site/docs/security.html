@@ -84,7 +84,7 @@
       <ul>
         <li>Session keys hold no SOL and can only act through the programs' rules. A leaked session key can spend at most the remaining period allowance, and the owner can rotate it at once.</li>
         <li>RPC API keys belong in environment variables (<code>${HELIUS_API_KEY}</code>), not config files. The plugin and the node scrub credentials from logs and from anything shown to the assistant.</li>
-        <li>The rollup node binds to localhost, has no CORS by default, and supports a bearer token.</li>
+        <li>By default the rollup only accepts connections from the computer it runs on (it listens on localhost), refuses browser requests from other sites (no CORS), and can require an access token (a bearer token).</li>
         <li>Prompts and outputs never leave the machine: receipts hold salted commitments. The private batch records hold the salts and must not be published.</li>
       </ul>
 

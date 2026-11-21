@@ -127,7 +127,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
     <div><dt>313,751 B</dt><dd>model account, SHA-256 locked</dd></div>
     <div><dt>2.85</dt><dd>tx per token on Solana</dd></div>
     <div><dt>0.27</dt><dd>tx per token on the rollup</dd></div>
-    <div><dt>369 tok/s</dt><dd>streamed from a live rollup node</dd></div>
+    <div><dt>369 tok/s</dt><dd>streamed live on the Neuron rollup</dd></div>
   </dl>
 
   <section aria-labelledby="s-system">
@@ -387,7 +387,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
           <tr><td>Solana build</td><td class="num">2.85 tx / token</td><td>A full 255-token story, 2.43M compute units per token, no transaction over its limit<span class="src">sequencer test, plain bytecode</span></td></tr>
           <tr><td>Solana validator</td><td class="num">≈4 tokens / block</td><td>123-token story on <code>solana-test-validator</code>, identical to the off-chain reference<span class="src">run-chain.cjs, Agave 3.0.13</span></td></tr>
           <tr><td>Neuron rollup build</td><td class="num">0.27 tx / token</td><td>0.36M compute units per token with native matmul and attention<span class="src">sequencer test, sol-infer build</span></td></tr>
-          <tr><td>Live rollup node</td><td class="num">369 tokens / s</td><td>251 tokens in 0.68 s across 2 blocks, over RPC, byte-identical to the reference<span class="src">npm run llm:live -- --greedy</span></td></tr>
+          <tr><td>Neuron rollup, live run</td><td class="num">369 tokens / s</td><td>251 tokens in 0.68 s across 2 blocks, over RPC, byte-identical to the reference<span class="src">npm run llm:live -- --greedy</span></td></tr>
           <tr><td>Integer vs float</td><td class="num">114 of 255</td><td>Tokens identical to the float model before the first divergence on the reference story; the text stays coherent after<span class="src">neuron-llm compare</span></td></tr>
         </tbody>
       </table>
@@ -436,7 +436,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
     </ol>
   </section>
 
-  <p class="fine page__note">Neuron Network · figures measured 2026-11-20 to 2026-11-21 on an Apple M4 Pro (local rollup node and <code>solana-test-validator</code>) · program address <span class="mono">BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</span> on devnet and mainnet</p>
+  <p class="fine page__note">Neuron Network · figures measured 2026-11-20 to 2026-11-21 on an Apple M4 Pro running both the Neuron rollup and a Solana test validator (<code>solana-test-validator</code>); the rollup isn't public yet · program address <span class="mono">BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</span> on devnet and mainnet</p>
 </main>
 <div data-site-footer data-root="../"></div>
 <script src="../chrome.js"></script>
