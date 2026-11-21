@@ -534,7 +534,7 @@ export type NeuronReceipts = {
           {
             "name": "agentId",
             "docs": [
-              "Same stable id the allowance uses (e.g. sha256 of the OpenHermit agent_id)."
+              "Same stable id the allowance uses (e.g. sha256 of the runtime's agent id)."
             ],
             "type": {
               "array": [

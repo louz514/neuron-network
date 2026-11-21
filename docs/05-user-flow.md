@@ -15,7 +15,7 @@ Rule: no crypto words, everything in dollars, safe defaults. *(Italics = what ha
 - [ ] Balance in dollars, e.g. "$50.00"
 
 ## 4. Pick an assistant
-- [ ] Templates by job: Shopping, Support, Sales, Trading, Community, Research *(each is an OpenHermit agent with preset skills)*
+- [ ] Templates by job: Shopping, Support, Sales, Trading, Community, Research *(each is a Neuron Agent assistant with preset skills)*
 - [ ] Each shows what it does, cost per task, star rating *(reputation from on-chain receipts)*
 - [ ] Or type what you need and get a recommendation
 
@@ -25,7 +25,7 @@ Rule: no crypto words, everything in dollars, safe defaults. *(Italics = what ha
 - [ ] Big red Pause button always visible *(kill switch)*
 
 ## 6. Talk to it
-- [ ] Chat in app, Telegram, Discord or Slack *(OpenHermit channels)*
+- [ ] Chat in app, Telegram, Discord or Slack *(Neuron Agent channels)*
 - [ ] Normal message: "Find me a flight to Toronto under $300"
 
 ## 7. It works

@@ -1,5 +1,5 @@
 /**
- * Neuron Network plugin for OpenHermit.
+ * Neuron Network plugin for Neuron Agent.
  *
  * - tool.before (veto, runs after every other plugin): Pause blocks every tool;
  *   priced tools are paid from the assistant's on-chain allowance before they run,
@@ -16,6 +16,7 @@ import { ReceiptBatcher } from "./batcher";
 import { AgentChain } from "./chain";
 import { CONFIG_ENV, DEFAULT_CONFIG_PATH, NeuronPluginConfig, loadConfig, own, resolveRpc, rpcRedactor } from "./config";
 import { Payment, SpendGuard } from "./guard";
+import { PaymentRail, createRail } from "./rail";
 import { modelReceipt, toolReceipt } from "./receipts";
 import { BatchStore } from "./store";
 import { PluginContext, PluginManifest } from "./types";
@@ -23,7 +24,7 @@ import { PluginContext, PluginManifest } from "./types";
 export interface NeuronPluginOptions {
   /** Use this config instead of loading one (tests, embedding). */
   config?: NeuronPluginConfig;
-  /** Load config from this path instead of $NEURON_OPENHERMIT_CONFIG / ~/.neuron/openhermit.json. */
+  /** Load config from this path instead of $NEURON_NETWORK_CONFIG / ~/.neuron/network.json. */
   configPath?: string;
 }
 
@@ -36,11 +37,11 @@ class MisconfiguredError extends Error {}
 const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0];
 
 /** Fail closed on a wrong setup; tolerate an unreachable RPC (checked again on use). */
-async function verifyAccounts(chain: AgentChain, log: (m: string) => void): Promise<void> {
+async function verifyAccounts(chain: AgentChain, rail: PaymentRail, log: (m: string) => void): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
     const [receiptLog, allowance] = await Promise.race([
-      Promise.all([chain.fetchLog(), chain.fetchAllowance()]),
+      Promise.all([chain.fetchLog(), rail.read()]),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error("timed out")), STARTUP_CHECK_TIMEOUT_MS);
         timer.unref?.();
@@ -53,8 +54,8 @@ async function verifyAccounts(chain: AgentChain, log: (m: string) => void): Prom
     if (!receiptLog.authority.equals(session)) {
       throw new MisconfiguredError(`receipt log authority is ${receiptLog.authority.toBase58()}, not this assistant's session key ${session.toBase58()}`);
     }
-    if (allowance && !allowance.agent.equals(session)) {
-      throw new MisconfiguredError(`allowance agent is ${allowance.agent.toBase58()}, not this assistant's session key ${session.toBase58()}`);
+    if (allowance && allowance.agent !== session.toBase58()) {
+      throw new MisconfiguredError(`allowance agent is ${allowance.agent}, not this assistant's session key ${session.toBase58()}`);
     }
   } catch (e) {
     if (e instanceof MisconfiguredError) throw e;
@@ -95,7 +96,8 @@ export function createNeuronPlugin(options: NeuronPluginOptions = {}): PluginMan
         const log = (m: string) => ctx.logger(redact(m));
 
         const chain = new AgentChain(ctx.agentId, cfg, agent);
-        await verifyAccounts(chain, log);
+        const rail = createRail(cfg.paymentRail ?? "allowance", chain);
+        await verifyAccounts(chain, rail, log);
 
         const store = new BatchStore(cfg.receiptsDir ?? "~/.neuron/receipts");
         const batcher = new ReceiptBatcher(
@@ -104,7 +106,7 @@ export function createNeuronPlugin(options: NeuronPluginOptions = {}): PluginMan
           { maxReceipts: cfg.batch?.maxReceipts ?? 32, maxDelayMs: cfg.batch?.maxDelayMs ?? 10_000, maxQueue: 10_000 },
           log
         );
-        const guard = new SpendGuard(chain, cfg.tools ?? {}, {
+        const guard = new SpendGuard(rail, chain.agentIdHex, cfg.tools ?? {}, {
           cacheMs: cfg.allowanceCacheMs ?? 3_000,
           fetchTimeoutMs: cfg.allowanceFetchTimeoutMs ?? 2_000,
           maxStalenessMs: cfg.maxStalenessMs ?? 300_000,
@@ -134,7 +136,7 @@ export function createNeuronPlugin(options: NeuronPluginOptions = {}): PluginMan
         // Payments journaled by an earlier run: receipt the ones that landed.
         void store.pendingPayments(ctx.agentId).then(async (entries) => {
           for (const entry of entries) {
-            const settled = await chain.checkSignature(entry.signature, entry.lastValidBlockHeight).catch(() => null);
+            const settled = await rail.checkPayment(entry.signature, entry.lastValidBlockHeight).catch(() => null);
             if (settled?.status === "confirmed") {
               recordPayment({ receipt: entry.receipt, salt: Buffer.from(entry.salt, "hex"), signature: entry.signature, key: "" });
               log(`recovered receipt for earlier payment ${entry.signature}`);
@@ -190,7 +192,7 @@ export function createNeuronPlugin(options: NeuronPluginOptions = {}): PluginMan
           safely("model", () => batcher.add(modelReceipt(p, chain.agentIdHex, Date.now(), salt), salt));
         });
 
-        log(`Neuron active: allowance ${chain.allowance.toBase58()}, receipts ${chain.log.toBase58()}`);
+        log(`Neuron active: allowance ${chain.allowance.toBase58()} (${rail.id} payments), receipts ${chain.log.toBase58()}`);
         return async () => {
           guard.closed = true;
           await batcher.dispose();
@@ -200,5 +202,5 @@ export function createNeuronPlugin(options: NeuronPluginOptions = {}): PluginMan
   };
 }
 
-/** Default instance for OpenHermit's loader (config from $NEURON_OPENHERMIT_CONFIG or ~/.neuron/openhermit.json). */
+/** Default instance for Neuron Agent's loader (config from $NEURON_NETWORK_CONFIG or ~/.neuron/network.json). */
 export default createNeuronPlugin();

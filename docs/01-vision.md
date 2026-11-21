@@ -31,7 +31,7 @@ Users fund AI assistants from a treasury. Each assistant gets a scoped session k
 - Today, agents on Solana are bots with a private key on someone's server, calling a closed API with no proof of anything. Neuron Network turns them into accountable on-chain actors.
 - One SDK for identity, wallet, memory, tools and inference creates network lock-in.
 - Agents make thousands of tiny payments. Solana fees are fractions of a cent with near-instant confirmation, so a 3-cent task is viable here and not on most chains.
-- OpenHermit already exists as the agent runtime, so we build the on-chain layer, not a framework from scratch.
+- OpenHermit already exists as an agent runtime (we've forked and renamed it Neuron Agent), so we build the on-chain layer, not a framework from scratch.
 
 ## Design principle
 

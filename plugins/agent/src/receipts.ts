@@ -1,5 +1,5 @@
 /**
- * Turn OpenHermit events into receipts. Prompts, outputs, tool args and results
+ * Turn Neuron Agent events into receipts. Prompts, outputs, tool args and results
  * are committed with a random per-receipt salt (HMAC), so a published receipt
  * reveals nothing guessable about them. The salt stays in the private batch record.
  */

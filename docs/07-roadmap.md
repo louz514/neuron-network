@@ -6,7 +6,7 @@ Earn in month three instead of waiting a year for a chain. Everything is SVM, so
 
 | Phase | Months | Build | Layers |
 |---|---|---|---|
-| 1 | 1 to 3 | Identity, wallets, payments as programs on Solana mainnet. Off-chain inference with receipts. Ship as OpenHermit `packages/solana`. | 2, 3, 6 |
+| 1 | 1 to 3 | Identity, wallets, payments as programs on Solana mainnet. Off-chain inference with receipts. Ship as the Neuron Agent plugin. | 2, 3, 6 |
 | 2 | 4 to 6 | Tool registry + verification. Onboard network agents as first customers. | 5, 7 |
 | 3 | 7 to 12 | Neuron rollup with `sol_infer`, memory, coordination. | 1, 4, 8 |
 
@@ -14,7 +14,7 @@ Earn in month three instead of waiting a year for a chain. Everything is SVM, so
 
 **Q1**
 - SDK + session-key wallet on Solana devnet
-- OpenHermit integration: wallet per agent, receipt hook
+- Neuron Agent integration: wallet per agent, receipt hook
 - Fork SVM rollup stack; `sol_infer` running one deterministic open-weights model on a single sequencer (devnet)
 - Tier 1 prototype: TinyStories-class model fully on Solana (local validator, then mainnet)
 - Onboard 5 agent teams from the network

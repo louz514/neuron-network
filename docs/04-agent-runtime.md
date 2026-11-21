@@ -1,4 +1,6 @@
-# 04 · OpenHermit integration
+# 04 · Agent runtime (Neuron Agent, from OpenHermit)
+
+> **Update, 20 November 2026:** we forked OpenHermit and renamed it **Neuron Agent** (`~/neuron-agent`, branch `neuron`): the `neuron` command, `@neuron-network/*` packages, `NEURON_*` variables and `~/.neuron`. The rename is a script (`scripts/rebrand-neuron.mjs`), so upstream releases can still be merged, and the MIT notice for OpenHermit stays in its LICENSE. The notes below describe OpenHermit as reviewed and the plan as first written.
 
 Repo: https://github.com/HCF-STUDIOS/openhermit
 

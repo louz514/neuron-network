@@ -20,8 +20,8 @@ export const RECEIPTS_PROGRAM_ID = new PublicKey(receiptsIdl.address);
 export const SETTLEMENT_PROGRAM_ID = new PublicKey(settlementIdl.address);
 
 /** Stable 32-byte assistant id shared by its allowance and receipt log. */
-export const agentIdFor = (openhermitAgentId: string): Buffer =>
-  createHash("sha256").update(`openhermit:${openhermitAgentId}`).digest();
+export const agentIdFor = (runtimeAgentId: string): Buffer =>
+  createHash("sha256").update(`neuron:${runtimeAgentId}`).digest();
 
 const pda = (programId: PublicKey, ...seeds: Buffer[]) =>
   PublicKey.findProgramAddressSync(seeds, programId)[0];

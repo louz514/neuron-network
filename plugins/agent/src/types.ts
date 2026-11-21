@@ -1,7 +1,6 @@
 /**
- * Structural copies of the OpenHermit plugin API we use (apps/agent/src/plugins.ts
- * and events.ts on the model-events/plugin-loader branch). OpenHermit doesn't
- * publish these types yet; replace with the published package when it does.
+ * Structural copies of Neuron Agent's plugin API (apps/agent/src/plugins.ts and
+ * events.ts in ~/neuron-agent). Replace with a published package when there is one.
  */
 
 export interface ToolBeforePayload {

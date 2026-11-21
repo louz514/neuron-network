@@ -18,7 +18,7 @@ pub struct ReceiptLog {
     pub owner: Pubkey,
     /// Key allowed to post batches (the assistant's session key or its runtime).
     pub authority: Pubkey,
-    /// Same stable id the allowance uses (e.g. sha256 of the OpenHermit agent_id).
+    /// Same stable id the allowance uses (e.g. sha256 of the runtime's agent id).
     pub agent_id: [u8; 32],
     pub batch_count: u64,
     pub receipt_count: u64,

@@ -11,8 +11,10 @@
  *   credit for the identical retry
  * If the allowance can't be read for `maxStalenessMs`, every tool is blocked: the
  * plugin can no longer tell whether the owner pressed Pause.
+ *
+ * The money moves through a PaymentRail (rail.ts), so the payment step can be
+ * replaced (e.g. by a private one) without changing anything here.
  */
-import { PublicKey } from "@solana/web3.js";
 import {
   PaymentReceipt,
   formatAmount,
@@ -22,26 +24,12 @@ import {
   remainingAllowance,
   toBaseUnits,
 } from "../../../sdk/src";
-import { AllowanceState, MintInfo, SendOutcome, SettledOutcome } from "./chain";
+import { SettledOutcome } from "./chain";
 import { ToolPrice, own } from "./config";
+import { AllowanceView, PaymentRail } from "./rail";
 import { callKey, paymentReceipt } from "./receipts";
 import { PendingPayment } from "./store";
 import { ToolBeforePayload, VetoDecision } from "./types";
-
-/** What the guard needs from the chain (an interface, so it can be tested with fakes). */
-export interface GuardChain {
-  readonly agentIdHex: string;
-  fetchAllowance(): Promise<AllowanceState | null>;
-  mintInfo(mint: PublicKey): Promise<MintInfo>;
-  destinationFor(state: AllowanceState, payTo: PublicKey): Promise<PublicKey>;
-  spend(
-    state: AllowanceState,
-    amount: bigint,
-    memo: Buffer,
-    payTo: PublicKey,
-    beforeSend?: (signature: string, lastValidBlockHeight: number) => Promise<void>
-  ): Promise<SendOutcome>;
-}
 
 export interface GuardOptions {
   cacheMs: number;
@@ -77,7 +65,6 @@ const MAX_CREDITS = 1_000;
 
 const allow: GuardResult = { decision: { allow: true } };
 const deny = (reason: string): GuardResult => ({ decision: { allow: false, reason } });
-const big = (bn: { toString(): string }) => BigInt(bn.toString());
 const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0];
 
 class StaleStateError extends Error {}
@@ -96,13 +83,15 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 export class SpendGuard {
   /** Set on shutdown: priced tools are refused (nothing could record their receipts). */
   closed = false;
-  private cache?: { at: number; state: AllowanceState | null };
-  private inflight?: Promise<AllowanceState | null>;
+  private cache?: { at: number; state: AllowanceView | null };
+  private inflight?: Promise<AllowanceView | null>;
   private readonly credits = new Map<string, { payment: Payment; expiresAt: number }>();
   private readonly now: () => number;
 
   constructor(
-    private readonly chain: GuardChain,
+    private readonly rail: PaymentRail,
+    /** For receipts. */
+    private readonly agentIdHex: string,
     private readonly prices: Record<string, ToolPrice>,
     private readonly opts: GuardOptions
   ) {
@@ -129,10 +118,10 @@ export class SpendGuard {
   // ----- allowance state -----
 
   /** One fetch at a time; a slow fetch still refreshes the cache when it finishes. */
-  private fetchOnce(): Promise<AllowanceState | null> {
+  private fetchOnce(): Promise<AllowanceView | null> {
     if (!this.inflight) {
-      this.inflight = this.chain
-        .fetchAllowance()
+      this.inflight = this.rail
+        .read()
         .then((state) => {
           this.cache = { at: this.now(), state };
           return state;
@@ -144,7 +133,7 @@ export class SpendGuard {
     return this.inflight;
   }
 
-  private async state(): Promise<AllowanceState | null> {
+  private async state(): Promise<AllowanceView | null> {
     if (this.cache && this.now() - this.cache.at < this.opts.cacheMs) return this.cache.state;
     try {
       return await withTimeout(this.fetchOnce(), this.opts.fetchTimeoutMs);
@@ -158,7 +147,7 @@ export class SpendGuard {
   }
 
   /** The chain just said Paused: remember it rather than waiting for the next read. */
-  private markPaused(state: AllowanceState) {
+  private markPaused(state: AllowanceView) {
     this.cache = { at: this.now(), state: { ...state, paused: true } };
   }
 
@@ -197,27 +186,25 @@ export class SpendGuard {
       return { decision: { allow: true }, credit };
     }
 
-    const { decimals } = await this.chain.mintInfo(state.mint);
-    const fmt = (v: bigint) => formatAmount(v, decimals, this.opts.currencySymbol);
-    const amount = toBaseUnits(price.price, decimals);
-    const threshold = big(state.approvalThreshold);
+    const fmt = (v: bigint) => formatAmount(v, state.decimals, this.opts.currencySymbol);
+    const amount = toBaseUnits(price.price, state.decimals);
+    const threshold = state.approvalThreshold;
     if (amount > threshold) {
       return deny(`"${p.toolName}" costs ${fmt(amount)}, which is above the ask-first limit of ${fmt(threshold)}. Ask the owner to approve it.`);
     }
     const remaining = this.remaining(state);
-    const label = periodLabel(big(state.periodSeconds));
+    const label = periodLabel(state.periodSeconds);
     if (amount > remaining) {
       return deny(`"${p.toolName}" costs ${fmt(amount)}, but only ${fmt(remaining)} of ${label} allowance is left.`);
     }
 
-    const payTo = new PublicKey(price.payTo);
-    const destination = await this.chain.destinationFor(state, payTo);
+    const destination = await this.rail.destinationFor(state, price.payTo);
     const salt = newSalt();
-    const receipt = paymentReceipt(p, this.chain.agentIdHex, this.now(), salt, amount, state.mint.toBase58(), destination.toBase58());
+    const receipt = paymentReceipt(p, this.agentIdHex, this.now(), salt, amount, state.mint, destination);
     const journal = (signature: string, lastValidBlockHeight: number) =>
       this.opts.journal({ signature, lastValidBlockHeight, receipt, salt: salt.toString("hex"), createdAt: this.now() });
 
-    const outcome = await this.chain.spend(state, amount, receiptLeaf(receipt), payTo, journal);
+    const outcome = await this.rail.pay({ view: state, amount, memo: receiptLeaf(receipt), payTo: price.payTo, beforeSend: journal });
     this.cache = undefined; // spent_in_period may have changed
     const cost = fmt(amount);
 
@@ -240,16 +227,8 @@ export class SpendGuard {
     }
   }
 
-  private remaining(state: AllowanceState): bigint {
-    return remainingAllowance(
-      {
-        periodLimit: big(state.periodLimit),
-        periodSeconds: big(state.periodSeconds),
-        periodStart: big(state.periodStart),
-        spentInPeriod: big(state.spentInPeriod),
-      },
-      BigInt(Math.floor(this.now() / 1000))
-    );
+  private remaining(state: AllowanceView): bigint {
+    return remainingAllowance(state, BigInt(Math.floor(this.now() / 1000)));
   }
 
   /** A user-facing reason. Numbers come from a fresh read, or are left out. */
@@ -274,13 +253,12 @@ export class SpendGuard {
           : `"${tool}" costs ${cost}, which would go over ${label} allowance.`;
       }
       case "PayeeNotAllowed":
-      case "AccountNotInitialized":
         return `The owner hasn't allowed payments to "${tool}"'s provider.`;
       case "InsufficientTokenFunds":
         return `The allowance doesn't have enough money for "${tool}" (${cost}). Ask the owner to add funds.`;
       case "FeePayerOutOfSol":
         return `Payments are unavailable: the account that pays Solana fees for this assistant is out of SOL. Ask the operator to top it up.`;
-      case "ConstraintHasOne":
+      case "AgentKeyReplaced":
         return "This assistant's session key was replaced by its owner. Restart it with the new key.";
       case "ZeroAmount":
         return `"${tool}" has an invalid price configured.`;

@@ -81,7 +81,7 @@ describe("neuron_receipts", () => {
   });
 
   async function newLog(name: string) {
-    const agentId = sha256(`openhermit:${name}`);
+    const agentId = sha256(`neuron:${name}`);
     const authority = Keypair.generate();
     const log = logPda(agentId);
     const createSig = await program.methods

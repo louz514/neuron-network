@@ -15,7 +15,7 @@
 See [03-llm-on-solana.md](03-llm-on-solana.md).
 
 ### OpenHermit (https://github.com/HCF-STUDIOS/openhermit)
-See [04-openhermit-integration.md](04-openhermit-integration.md).
+See [04-agent-runtime.md](04-agent-runtime.md).
 
 ## Determinism and verifiable inference research
 - EigenAI: Deterministic Inference, Verifiable Results: https://arxiv.org/abs/2602.00182

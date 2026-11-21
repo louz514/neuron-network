@@ -1434,7 +1434,7 @@ export type NeuronAllowance = {
           {
             "name": "agentId",
             "docs": [
-              "Stable assistant id (e.g. sha256 of the OpenHermit agent_id). PDA seed, so it",
+              "Stable assistant id (e.g. sha256 of the runtime's agent id). PDA seed, so it",
               "survives session-key rotation."
             ],
             "type": {

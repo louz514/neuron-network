@@ -1,8 +1,8 @@
 {
-  "name": "@neuron-network/openhermit-plugin",
+  "name": "@neuron-network/agent-plugin",
   "version": "0.1.0",
   "private": true,
-  "description": "Neuron Network for OpenHermit: allowance-enforced paid tools and on-chain receipts",
+  "description": "Neuron Network for Neuron Agent: allowance-enforced paid tools and on-chain receipts",
   "main": "index.cjs",
   "files": [
     "index.cjs",

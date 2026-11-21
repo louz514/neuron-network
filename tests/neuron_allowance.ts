@@ -70,7 +70,7 @@ describe("neuron_allowance", () => {
 
   async function newAssistant(name: string, rules: Rules, fund = 50): Promise<Assistant> {
     const agent = Keypair.generate();
-    const agentId = sha256(`openhermit:${name}`);
+    const agentId = sha256(`neuron:${name}`);
     const allowance = allowancePda(agentId);
     const vault = getAssociatedTokenAddressSync(mint, allowance, true);
     await program.methods
@@ -426,7 +426,7 @@ describe("neuron_allowance", () => {
 
   it("rejects Token-2022 mints, whose extensions could bypass the rules", async () => {
     const mint22 = await createMint(connection, owner, owner.publicKey, null, 6, undefined, undefined, TOKEN_2022_PROGRAM_ID);
-    const agentId = sha256("openhermit:token-2022");
+    const agentId = sha256("neuron:token-2022");
     const allowance = allowancePda(agentId);
     await expectError(
       program.methods
@@ -447,7 +447,7 @@ describe("neuron_allowance", () => {
 
   it("an attacker pre-creating the vault can't block the allowance", async () => {
     const name = "pre-created-vault";
-    const allowance = allowancePda(sha256(`openhermit:${name}`));
+    const allowance = allowancePda(sha256(`neuron:${name}`));
     // Anyone may create an ATA for any owner, including a PDA that doesn't exist yet.
     await createAssociatedTokenAccount(connection, owner, mint, allowance, undefined, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, true);
     const a = await newAssistant(name, weekly(20, 10));

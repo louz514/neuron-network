@@ -27,21 +27,21 @@ import {
   receiptLogPda,
   vaultAddress,
 } from "../sdk/src";
-import { NeuronPluginConfig } from "../plugins/openhermit/src/config";
-import { createNeuronPlugin } from "../plugins/openhermit/src/plugin";
-import { BatchStore } from "../plugins/openhermit/src/store";
+import { NeuronPluginConfig } from "../plugins/agent/src/config";
+import { createNeuronPlugin } from "../plugins/agent/src/plugin";
+import { BatchStore } from "../plugins/agent/src/store";
 import {
   EventHandlers,
   ModelAfterPayload,
   PluginContext,
   ToolAfterPayload,
   ToolBeforePayload,
-} from "../plugins/openhermit/src/types";
+} from "../plugins/agent/src/types";
 import { NeuronAllowance } from "../target/types/neuron_allowance";
 import { NeuronReceipts } from "../target/types/neuron_receipts";
 import { confirmedProvider } from "./helpers";
 
-// Native dynamic import (ts-node would turn `import()` into `require`, and OpenHermit is ESM).
+// Native dynamic import (ts-node would turn `import()` into `require`, and Neuron Agent is ESM).
 const esmImport = new Function("s", "return import(s)") as (s: string) => Promise<any>;
 
 const USDC = 1_000_000;
@@ -53,7 +53,7 @@ const weekly = (limit: number, askOver: number) => ({
   restrictPayees: false,
 });
 
-describe("openhermit plugin", () => {
+describe("agent plugin", () => {
   const provider = confirmedProvider();
   const connection = provider.connection;
   const owner = (provider.wallet as anchor.Wallet).payer;
@@ -102,7 +102,7 @@ describe("openhermit plugin", () => {
     return { name, session, allowance, vault, log };
   }
 
-  /** A stand-in for OpenHermit's per-agent PluginContext. */
+  /** A stand-in for Neuron Agent's per-agent PluginContext. */
   async function register(agentId: string, cfg = config) {
     const handlers: Partial<EventHandlers> = {};
     const logs: string[] = [];
@@ -348,7 +348,7 @@ describe("openhermit plugin", () => {
 
     const first = toolBefore(a.name, "web_search", args);
     expect((await r.handlers["tool.before@v1"](first)).allow).to.equal(true);
-    // OpenHermit's ApprovalRequiredError, thrown inside the tool after it was paid for.
+    // Neuron Agent's ApprovalRequiredError, thrown inside the tool after it was paid for.
     await r.handlers["tool.after@v1"]({
       ...first,
       result: undefined,
@@ -369,22 +369,22 @@ describe("openhermit plugin", () => {
     expect(tools.map((t) => [t.ok, t.payment?.amount])).to.deep.equal([[false, "20000"], [true, "20000"]]);
   });
 
-  describe("through OpenHermit's real plugin loader and event bus", () => {
-    const openhermit = process.env.OPENHERMIT_DIR ?? join(homedir(), "OpenHermit");
-    const loaderPath = join(openhermit, "apps/gateway/dist/plugin-manifests.js");
-    const pluginsPath = join(openhermit, "apps/agent/dist/plugins.js");
-    const eventsPath = join(openhermit, "apps/agent/dist/events.js");
-    const pluginEntry = resolve(__dirname, "../plugins/openhermit/index.cjs");
+  describe("through Neuron Agent's real plugin loader and event bus", () => {
+    const runtimeDir = process.env.NEURON_AGENT_DIR ?? join(homedir(), "neuron-agent");
+    const loaderPath = join(runtimeDir, "apps/gateway/dist/plugin-manifests.js");
+    const pluginsPath = join(runtimeDir, "apps/agent/dist/plugins.js");
+    const eventsPath = join(runtimeDir, "apps/agent/dist/events.js");
+    const pluginEntry = resolve(__dirname, "../plugins/agent/index.cjs");
 
     before(function () {
       if (![loaderPath, pluginsPath, eventsPath].every(existsSync)) this.skip();
     });
 
     it("loads at gateway boot, pays, blocks, and posts verifiable receipts", async () => {
-      const a = await setupAssistant("hermit-agent");
-      const configPath = join(tmp, "openhermit.json");
+      const a = await setupAssistant("loader-agent");
+      const configPath = join(tmp, "network.json");
       writeFileSync(configPath, JSON.stringify(config, null, 2));
-      process.env.NEURON_OPENHERMIT_CONFIG = configPath;
+      process.env.NEURON_NETWORK_CONFIG = configPath;
 
       const { buildPluginManifestRegistry } = await esmImport(loaderPath);
       const { attachPlugins } = await esmImport(pluginsPath);

@@ -64,7 +64,7 @@ interface ReceiptBase {
   v: 1;
   /** Hex of the 32-byte agent_id shared with the allowance and receipt log. */
   agentId: string;
-  /** Runtime call id (OpenHermit's callId / toolCallId). */
+  /** Runtime call id (Neuron Agent's callId / toolCallId). */
   callId: string;
   /** Unix milliseconds. */
   startedAt: number;
@@ -270,7 +270,7 @@ export const checkReceiptProof = (p: ReceiptProof): boolean =>
  */
 export interface BatchFile {
   version: 1;
-  /** Runtime agent id (e.g. OpenHermit's). */
+  /** Runtime agent id (e.g. Neuron Agent's). */
   agent: string;
   /** Hex of the 32-byte agent_id. */
   agentId: string;

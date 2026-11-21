@@ -2,6 +2,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
+import { PAYMENT_RAILS, PaymentRailId } from "./rail";
 
 /** Price of one call to a tool, paid from the assistant's allowance. */
 export interface ToolPrice {
@@ -50,16 +51,21 @@ export interface NeuronPluginConfig {
   confirmTimeoutMs?: number;
   /** Shown in messages. Default "$" (for USDC). */
   currencySymbol?: string;
-  /** OpenHermit agent id -> Neuron accounts. Agents not listed are ignored. */
+  /** Agent id -> Neuron accounts. Agents not listed are ignored. */
   agents: Record<string, AgentConfig>;
   /** Tool name -> price. Unlisted tools are free (but still blocked while paused). */
   tools?: Record<string, ToolPrice>;
   /** Override program ids (defaults come from the bundled IDLs). */
   programs?: { allowance?: string; receipts?: string };
+  /**
+   * How priced tools are paid. "allowance" (the default and only rail today): a public
+   * USDC transfer from the neuron_allowance vault. A private rail is planned.
+   */
+  paymentRail?: PaymentRailId;
 }
 
-export const CONFIG_ENV = "NEURON_OPENHERMIT_CONFIG";
-export const DEFAULT_CONFIG_PATH = "~/.neuron/openhermit.json";
+export const CONFIG_ENV = "NEURON_NETWORK_CONFIG";
+export const DEFAULT_CONFIG_PATH = "~/.neuron/network.json";
 
 export const expandHome = (p: string): string =>
   p === "~" ? homedir() : p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
@@ -174,12 +180,15 @@ export function validateConfig(value: unknown): NeuronPluginConfig {
     if (c[k] !== undefined && !intIn(c[k], 0, 3_600_000)) errors.push(`${k} must be an integer 0..3600000`);
   }
   for (const [k, v] of Object.entries(c.programs ?? {})) if (v !== undefined && !isPubkey(v)) errors.push(`programs.${k} must be a public key`);
+  if (c.paymentRail !== undefined && !(PAYMENT_RAILS as readonly unknown[]).includes(c.paymentRail)) {
+    errors.push(`paymentRail must be one of: ${PAYMENT_RAILS.map((r) => `"${r}"`).join(", ")}`);
+  }
   if (errors.length) throw new Error(`Invalid Neuron config: ${errors.join("; ")}`);
   return c as NeuronPluginConfig;
 }
 
 /**
- * Load from an explicit path, else $NEURON_OPENHERMIT_CONFIG, else ~/.neuron/openhermit.json.
+ * Load from an explicit path, else $NEURON_NETWORK_CONFIG, else ~/.neuron/network.json.
  * Returns null only when no path was given and the default file doesn't exist.
  */
 export function loadConfig(path?: string): NeuronPluginConfig | null {

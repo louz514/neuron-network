@@ -58,7 +58,7 @@ SVM = Solana Virtual Machine, the engine that runs Solana programs and executes 
 - Fast agent actions and `sol_infer` inference calls
 
 **Off-chain, on purpose**
-- Assistants running in OpenHermit (speed, privacy)
+- Assistants running in Neuron Agent, our fork of OpenHermit (speed, privacy)
 - GPU/CPU servers running models
 - Private data (messages, files). Only hashes go on chain.
 - Card-to-dollars onramp via a payments partner

@@ -1,5 +1,5 @@
 /**
- * Failure-path tests for the OpenHermit plugin's guard and batcher, with fake
+ * Failure-path tests for the agent plugin's guard and batcher, with fake
  * chains (no validator). These are the cases from the plugin review: unknown
  * payment outcomes, lost replies, disk errors, bad receipts, backoff, overflow.
  */
@@ -10,13 +10,14 @@ import { expect } from "chai";
 import { mkdtempSync, readdirSync, readFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { Batch, BatchFile, ModelCallReceipt, Receipt, newSalt } from "../sdk/src";
-import { BatcherChain, ReceiptBatcher } from "../plugins/openhermit/src/batcher";
-import { SendOutcome, SettledOutcome } from "../plugins/openhermit/src/chain";
-import { GuardChain, Payment, SpendGuard } from "../plugins/openhermit/src/guard";
-import { BatchStore, PendingPayment } from "../plugins/openhermit/src/store";
-import { ToolBeforePayload } from "../plugins/openhermit/src/types";
-import { expandEnv, resolveRpc, rpcRedactor } from "../plugins/openhermit/src/config";
+import { Batch, BatchFile, ModelCallReceipt, PaymentReceipt, Receipt, newSalt, receiptLeaf } from "../sdk/src";
+import { BatcherChain, ReceiptBatcher } from "../plugins/agent/src/batcher";
+import { SendOutcome, SettledOutcome } from "../plugins/agent/src/chain";
+import { Payment, SpendGuard } from "../plugins/agent/src/guard";
+import { AllowanceRail, AllowanceRailChain, AllowanceView, PayRequest, PaymentRail } from "../plugins/agent/src/rail";
+import { BatchStore, PendingPayment } from "../plugins/agent/src/store";
+import { ToolBeforePayload } from "../plugins/agent/src/types";
+import { expandEnv, resolveRpc, rpcRedactor, validateConfig } from "../plugins/agent/src/config";
 
 const USDC = 1_000_000;
 const merchant = Keypair.generate().publicKey.toBase58();
@@ -28,9 +29,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+/** The on-chain account, as Anchor decodes it (for AllowanceRail). */
 const allowanceState = (over: Record<string, unknown> = {}) =>
   ({
     paused: false,
+    agent: PublicKey.default,
     mint: PublicKey.default,
     vault: PublicKey.default,
     approvalThreshold: new BN(10 * USDC),
@@ -42,45 +45,62 @@ const allowanceState = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as any;
 
-class FakeGuardChain implements GuardChain {
-  agentIdHex = "ab".repeat(32);
-  state: any = allowanceState();
+/** What a rail hands the guard. */
+const allowanceView = (over: Partial<AllowanceView> = {}): AllowanceView => ({
+  paused: false,
+  agent: PublicKey.default.toBase58(),
+  mint: PublicKey.default.toBase58(),
+  decimals: 6,
+  approvalThreshold: BigInt(10 * USDC),
+  periodLimit: BigInt(20 * USDC),
+  periodSeconds: BigInt(604_800),
+  periodStart: BigInt(Math.floor(Date.now() / 1000)),
+  spentInPeriod: BigInt(0),
+  raw: null,
+  ...over,
+});
+
+class FakeRail implements PaymentRail {
+  id = "fake";
+  state: AllowanceView | null = allowanceView();
   fetchCalls = 0;
   failFetch = false;
   fetchDelay?: Promise<void>;
   spends = 0;
+  requests: PayRequest[] = [];
   outcome: () => SendOutcome = () => ({ status: "confirmed", signature: `sig${this.spends}` });
 
-  async fetchAllowance() {
+  async read() {
     this.fetchCalls += 1;
     if (this.fetchDelay) await this.fetchDelay;
     if (this.failFetch) throw new Error("fetch failed");
     return this.state;
   }
-  async mintInfo() {
-    return { decimals: 6, tokenProgram: TOKEN_PROGRAM_ID };
+  async destinationFor(_view: AllowanceView, payTo: string) {
+    return `dest-of-${payTo}`;
   }
-  async destinationFor() {
-    return PublicKey.default;
-  }
-  async spend(_s: any, _a: bigint, _m: Buffer, _p: PublicKey, beforeSend?: (sig: string, h: number) => Promise<void>): Promise<SendOutcome> {
+  async pay(request: PayRequest): Promise<SendOutcome> {
     this.spends += 1;
+    this.requests.push(request);
     const signature = `sig${this.spends}`;
-    if (beforeSend) {
+    if (request.beforeSend) {
       try {
-        await beforeSend(signature, 100);
+        await request.beforeSend(signature, 100);
       } catch (error) {
         return { status: "failed", signature, error, code: "JournalFailed" };
       }
     }
     return this.outcome();
   }
+  async checkPayment(signature: string): Promise<SettledOutcome> {
+    return { status: "confirmed", signature };
+  }
 }
 
-function guardWith(chain: FakeGuardChain, over: Partial<ConstructorParameters<typeof SpendGuard>[2]> = {}) {
+function guardWith(rail: FakeRail, over: Partial<ConstructorParameters<typeof SpendGuard>[3]> = {}) {
   const journal: PendingPayment[] = [];
   const logs: string[] = [];
-  const guard = new SpendGuard(chain, { web_search: { price: "0.02", payTo: merchant } }, {
+  const guard = new SpendGuard(rail, "ab".repeat(32), { web_search: { price: "0.02", payTo: merchant } }, {
     cacheMs: 0,
     fetchTimeoutMs: 200,
     maxStalenessMs: 60_000,
@@ -103,10 +123,10 @@ const call = (toolName: string, args: Record<string, unknown> = { q: "x" }): Too
 
 describe("plugin guard (unit)", () => {
   it("an unconfirmed payment is never reported as failed, and if it lands the retry uses it", async () => {
-    const chain = new FakeGuardChain();
+    const rail = new FakeRail();
     const settle = deferred<SettledOutcome>();
-    chain.outcome = () => ({ status: "unknown", signature: "sig1", lastValidBlockHeight: 100, settle: settle.promise });
-    const { guard, journal } = guardWith(chain);
+    rail.outcome = () => ({ status: "unknown", signature: "sig1", lastValidBlockHeight: 100, settle: settle.promise });
+    const { guard, journal } = guardWith(rail);
 
     const first = await guard.check(call("web_search"));
     expect(first.decision.allow).to.equal(false);
@@ -121,20 +141,20 @@ describe("plugin guard (unit)", () => {
     const retry = await guard.check(call("web_search"));
     expect(retry.decision.allow).to.equal(true);
     expect(retry.credit?.signature).to.equal("sig1");
-    expect(chain.spends).to.equal(1, "not charged twice");
+    expect(rail.spends).to.equal(1, "not charged twice");
   });
 
   it("a definitely-failed payment says nothing was charged", async () => {
-    const chain = new FakeGuardChain();
-    chain.outcome = () => ({ status: "failed", error: new Error("fetch failed"), code: "Network" });
-    const { guard } = guardWith(chain);
+    const rail = new FakeRail();
+    rail.outcome = () => ({ status: "failed", error: new Error("fetch failed"), code: "Network" });
+    const { guard } = guardWith(rail);
     const r = await guard.check(call("web_search"));
     expect((r.decision as any).reason).to.include("Nothing was charged");
   });
 
   it("if the payment can't be journaled, it isn't sent", async () => {
-    const chain = new FakeGuardChain();
-    const { guard } = guardWith(chain, { journal: async () => Promise.reject(new Error("EACCES")) });
+    const rail = new FakeRail();
+    const { guard } = guardWith(rail, { journal: async () => Promise.reject(new Error("EACCES")) });
     const r = await guard.check(call("web_search"));
     expect(r.decision.allow).to.equal(false);
     expect((r.decision as any).reason).to.include("Couldn't record the payment receipt");
@@ -142,11 +162,11 @@ describe("plugin guard (unit)", () => {
 
   it("rides out a flaky RPC with recent state, then blocks every tool once it's too old", async () => {
     let now = 1_000_000;
-    const chain = new FakeGuardChain();
-    const { guard } = guardWith(chain, { maxStalenessMs: 10_000, now: () => now });
+    const rail = new FakeRail();
+    const { guard } = guardWith(rail, { maxStalenessMs: 10_000, now: () => now });
     expect((await guard.check(call("memory_get"))).decision.allow).to.equal(true);
 
-    chain.failFetch = true;
+    rail.failFetch = true;
     now += 5_000;
     expect((await guard.check(call("memory_get"))).decision.allow).to.equal(true, "recent state");
     now += 10_000;
@@ -156,33 +176,144 @@ describe("plugin guard (unit)", () => {
   });
 
   it("concurrent calls share one allowance fetch, and a hung fetch times out", async () => {
-    const chain = new FakeGuardChain();
+    const rail = new FakeRail();
     const gate = deferred<void>();
-    chain.fetchDelay = gate.promise;
-    const { guard } = guardWith(chain, { fetchTimeoutMs: 50 });
+    rail.fetchDelay = gate.promise;
+    const { guard } = guardWith(rail, { fetchTimeoutMs: 50 });
     const results = await Promise.all([1, 2, 3, 4, 5].map(() => guard.check(call("memory_get"))));
-    expect(chain.fetchCalls).to.equal(1);
+    expect(rail.fetchCalls).to.equal(1);
     // No state ever fetched and the fetch hung: fail closed.
     expect(results.every((r) => r.decision.allow === false)).to.equal(true);
     gate.resolve();
   });
 
   it("remembers a Paused rejection instead of forgetting it", async () => {
-    const chain = new FakeGuardChain();
-    chain.outcome = () => ({ status: "failed", signature: "s", error: new Error("paused"), code: "Paused" });
-    const { guard } = guardWith(chain, { cacheMs: 60_000 });
+    const rail = new FakeRail();
+    rail.outcome = () => ({ status: "failed", signature: "s", error: new Error("paused"), code: "Paused" });
+    const { guard } = guardWith(rail, { cacheMs: 60_000 });
     await guard.check(call("memory_get")); // fills the cache (not paused)
-    await guard.check(call("web_search")); // chain says Paused
+    await guard.check(call("web_search")); // the rail says Paused
     const free = await guard.check(call("memory_get"));
     expect(free.decision.allow).to.equal(false);
     expect((free.decision as any).reason).to.include("paused");
   });
 
   it("tool names like 'toString' aren't mistaken for priced tools", async () => {
-    const { guard } = guardWith(new FakeGuardChain());
+    const { guard } = guardWith(new FakeRail());
     for (const name of ["toString", "constructor", "__proto__"]) {
       expect((await guard.check(call(name))).decision.allow, name).to.equal(true);
     }
+  });
+
+  it("pays through whichever rail it's given, and builds the receipt from the rail's answers", async () => {
+    const rail = new FakeRail();
+    rail.state = allowanceView({ mint: "OtherMint1111111111111111111111111111111111", decimals: 2 });
+    const { guard, journal } = guardWith(rail);
+    const r = await guard.check(call("web_search"));
+    expect(r.decision.allow).to.equal(true);
+
+    const receipt = r.payment!.receipt as PaymentReceipt;
+    expect(receipt.amount).to.equal("2", "0.02 at the rail's 2 decimals");
+    expect(receipt.mint).to.equal("OtherMint1111111111111111111111111111111111");
+    expect(receipt.destination).to.equal(`dest-of-${merchant}`);
+
+    const [request] = rail.requests;
+    expect(request.payTo).to.equal(merchant);
+    expect(request.amount).to.equal(BigInt(2));
+    expect(request.view).to.equal(rail.state, "the view goes back to the rail untouched");
+    expect(request.memo.equals(receiptLeaf(receipt))).to.equal(true, "memo is the receipt's leaf");
+    expect(journal.map((j) => j.signature)).to.deep.equal(["sig1"], "journaled before the rail sent it");
+  });
+
+  it("the guard's own rules apply before any rail is asked to pay", async () => {
+    const rail = new FakeRail();
+    rail.state = allowanceView({ spentInPeriod: BigInt(20 * USDC) - BigInt(10_000) });
+    const { guard } = guardWith(rail);
+    const over = await guard.check(call("web_search"));
+    expect((over.decision as any).reason).to.include("only $0.01");
+    rail.state = allowanceView({ approvalThreshold: BigInt(10_000) });
+    const ask = await guard.check(call("web_search"));
+    expect((ask.decision as any).reason).to.include("ask-first limit");
+    rail.state = allowanceView({ paused: true });
+    expect(((await guard.check(call("memory_get"))).decision as any).reason).to.include("paused");
+    expect(rail.spends).to.equal(0);
+  });
+
+  it("rail failure codes turn into the same messages, whatever the rail", async () => {
+    const cases: [string, string][] = [
+      ["AgentKeyReplaced", "session key was replaced"],
+      ["PayeeNotAllowed", "hasn't allowed payments"],
+      ["InsufficientTokenFunds", "add funds"],
+      ["FeePayerOutOfSol", "out of SOL"],
+      ["Network", "Nothing was charged"],
+    ];
+    for (const [code, text] of cases) {
+      const rail = new FakeRail();
+      rail.outcome = () => ({ status: "failed", signature: "s", error: new Error(code), code });
+      const { guard } = guardWith(rail);
+      expect(((await guard.check(call("web_search"))).decision as any).reason, code).to.include(text);
+    }
+  });
+});
+
+describe("allowance rail (unit)", () => {
+  class FakeChain implements AllowanceRailChain {
+    state: any = allowanceState({ spentInPeriod: new BN(1_500_000) });
+    spent: { state: any; amount: bigint; payTo: PublicKey }[] = [];
+    code = "";
+    async fetchAllowance() {
+      return this.state;
+    }
+    async mintInfo() {
+      return { decimals: 6, tokenProgram: TOKEN_PROGRAM_ID };
+    }
+    async destinationFor(_s: any, payTo: PublicKey) {
+      return payTo; // stand-in for the ATA
+    }
+    async spend(state: any, amount: bigint, _m: Buffer, payTo: PublicKey): Promise<SendOutcome> {
+      this.spent.push({ state, amount, payTo });
+      return this.code ? { status: "failed", signature: "s", error: new Error(this.code), code: this.code } : { status: "confirmed", signature: "ok" };
+    }
+    async checkSignature(signature: string): Promise<SettledOutcome> {
+      return { status: "confirmed", signature };
+    }
+  }
+
+  it("reads the on-chain account into plain numbers and addresses", async () => {
+    const chain = new FakeChain();
+    const view = (await new AllowanceRail(chain).read())!;
+    expect(view.spentInPeriod).to.equal(BigInt(1_500_000));
+    expect(view.periodLimit).to.equal(BigInt(20 * USDC));
+    expect(view.periodSeconds).to.equal(BigInt(604_800));
+    expect(view.decimals).to.equal(6);
+    expect(view.agent).to.equal(PublicKey.default.toBase58());
+    expect(view.raw).to.equal(chain.state);
+    chain.state = null;
+    expect(await new AllowanceRail(chain).read()).to.equal(null);
+  });
+
+  it("spends with the account it read, and maps Anchor errors to rail codes", async () => {
+    const chain = new FakeChain();
+    const rail = new AllowanceRail(chain);
+    const view = (await rail.read())!;
+    expect(await rail.destinationFor(view, merchant)).to.equal(merchant);
+
+    expect((await rail.pay({ view, amount: BigInt(5), memo: Buffer.alloc(32), payTo: merchant })).status).to.equal("confirmed");
+    expect(chain.spent[0].state).to.equal(chain.state);
+    expect(chain.spent[0].payTo.toBase58()).to.equal(merchant);
+
+    for (const [anchor, code] of [["ConstraintHasOne", "AgentKeyReplaced"], ["AccountNotInitialized", "PayeeNotAllowed"], ["OverPeriodLimit", "OverPeriodLimit"]]) {
+      chain.code = anchor;
+      const out = await rail.pay({ view, amount: BigInt(5), memo: Buffer.alloc(32), payTo: merchant });
+      expect(out.status === "failed" && out.code, anchor).to.equal(code);
+    }
+  });
+
+  it("config accepts the allowance rail and refuses unknown ones", () => {
+    const base = { rpcUrl: "http://127.0.0.1:8899", feePayerKeypair: "fee.json", agents: {} };
+    expect(validateConfig({ ...base }).paymentRail).to.equal(undefined);
+    expect(validateConfig({ ...base, paymentRail: "allowance" }).paymentRail).to.equal("allowance");
+    expect(() => validateConfig({ ...base, paymentRail: "ring" })).to.throw(/paymentRail must be one of: "allowance"/);
   });
 });
 

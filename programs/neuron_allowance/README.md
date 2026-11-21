@@ -25,7 +25,7 @@ Covers base-layer items 3 (wallets and permissions) and 6 (payments) from [docs/
 | `PayeeEntry` | `["payee", allowance, payee_wallet]` | Exists only while the payee is allowlisted |
 | `SpendRequest` | `["request", allowance, id_le_u64]` | A pending ask-first payment |
 
-`agent_id` is a stable 32-byte id, for example `sha256("openhermit:" + agent_id)`. Because it's the PDA seed and not the session key, rotating the key (`set_agent`) keeps the same allowance and revokes the old key immediately.
+`agent_id` is a stable 32-byte id, for example `sha256("neuron:" + agent_id)`. Because it's the PDA seed and not the session key, rotating the key (`set_agent`) keeps the same allowance and revokes the old key immediately.
 
 ## Instructions
 

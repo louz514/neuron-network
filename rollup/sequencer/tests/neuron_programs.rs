@@ -74,7 +74,7 @@ fn neuron_allowance_runs_unchanged_with_spl_token() {
 
     // 2. create_allowance: "$20 a week, ask me before anything over $10". Anchor CPIs into
     //    the ATA program (which CPIs into System and Token) to create the vault.
-    let agent_id: [u8; 32] = Sha256::digest(b"openhermit:rollup-assistant").into();
+    let agent_id: [u8; 32] = Sha256::digest(b"neuron:rollup-assistant").into();
     let allowance = Pubkey::find_program_address(&[b"allowance", owner.pubkey().as_ref(), &agent_id], &ALLOWANCE).0;
     let vault = ata(&allowance, &mint.pubkey());
     let mut args = agent_id.to_vec();

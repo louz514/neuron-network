@@ -2,7 +2,7 @@
 
 The "Verified" checkmark. Every model call and tool call an assistant makes becomes a receipt. Receipts are batched into a Merkle tree, and only the root goes on chain. Anyone can later prove a single receipt was in a posted batch, and prove that no batch was dropped or edited.
 
-Covers the Phase 1 receipt hook from [docs/04-openhermit-integration.md](../../docs/04-openhermit-integration.md) and the receipts part of layer 7 in [docs/02-architecture.md](../../docs/02-architecture.md).
+Covers the Phase 1 receipt hook from [docs/04-agent-runtime.md](../../docs/04-agent-runtime.md) and the receipts part of layer 7 in [docs/02-architecture.md](../../docs/02-architecture.md).
 
 ## Why one account per assistant
 

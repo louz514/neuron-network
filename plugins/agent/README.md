@@ -1,8 +1,8 @@
-# Neuron plugin for OpenHermit
+# Neuron Network plugin for Neuron Agent
 
-Gives OpenHermit assistants an on-chain allowance and a receipt for everything they do.
+Gives Neuron Agent assistants an on-chain allowance and a receipt for everything they do.
 
-| OpenHermit event | What Neuron does |
+| Neuron Agent event | What Neuron does |
 |---|---|
 | `tool.before@v1` (veto, runs after every other plugin) | **Pause** blocks every tool. **Priced tools** are paid from the assistant's allowance before they run, or blocked with a reason the assistant can relay. |
 | `tool.after@v1` | Tool receipt (tool, hashes of args and result, ok, timing, payment) |
@@ -12,7 +12,7 @@ Receipts are posted as Merkle batches to the assistant's `neuron_receipts` log: 
 
 ## What the assistant sees when it's blocked
 
-OpenHermit returns the reason to the model as "Tool call … was blocked by a plugin: …":
+Neuron Agent returns the reason to the model as "Tool call … was blocked by a plugin: …":
 
 - `This assistant is paused by its owner.`
 - `"book_flight" costs $274.00, which is above the ask-first limit of $10.00. Ask the owner to approve it.`
@@ -22,11 +22,11 @@ OpenHermit returns the reason to the model as "Tool call … was blocked by a pl
 
 ## Turn it on
 
-Requires an OpenHermit build with the model events and plugin loader (branch `feat/model-events-and-plugin-loader`, not merged upstream yet).
+Requires Neuron Agent (`~/neuron-agent`, branch `neuron`), our renamed fork of OpenHermit, which ships the model events and the plugin loader.
 
 1. Build the plugin: `npm run build:plugin` (from the repo root).
-2. Per assistant, the owner creates its allowance and receipt log with the same `agent_id = sha256("openhermit:" + <OpenHermit agent id>)`, sets the session key as `agent` / `authority`, and funds the vault with USDC.
-3. Write `~/.neuron/openhermit.json` (or point `NEURON_OPENHERMIT_CONFIG` at a file):
+2. Per assistant, the owner creates its allowance and receipt log with the same `agent_id = sha256("neuron:" + <agent id>)`, sets the session key as `agent` / `authority`, and funds the vault with USDC.
+3. Write `~/.neuron/network.json` (or point `NEURON_NETWORK_CONFIG` at a file):
 
 ```json
 {
@@ -47,8 +47,8 @@ Requires an OpenHermit build with the model events and plugin loader (branch `fe
 4. Register the plugin with the gateway and restart it. Point at the **entry file**, because Node's ESM loader can't import a directory by path:
 
 ```bash
-hermit gateway config set pluginPackages '["/path/to/neuron-network/plugins/openhermit/index.cjs"]'
-# or: OPENHERMIT_PLUGIN_PACKAGES=/path/to/neuron-network/plugins/openhermit/index.cjs
+neuron gateway config set pluginPackages '["/path/to/neuron-network/plugins/agent/index.cjs"]'
+# or: NEURON_PLUGIN_PACKAGES=/path/to/neuron-network/plugins/agent/index.cjs
 ```
 
 ### Use a private RPC
@@ -57,10 +57,10 @@ Run against a private RPC endpoint (Helius, Triton, QuickNode, ...), not the pub
 
 - **Keep the key out of the file.** `${ENV_VAR}` is expanded in `rpcUrl` and in `rpcHeaders` values, so the config can be committed and the key lives in the environment (`export HELIUS_API_KEY=...`). A missing variable stops the assistant at startup with an error naming the variable, never a value.
 - **Header auth.** For providers that authenticate by header: `"rpcHeaders": { "Authorization": "Bearer ${RPC_TOKEN}" }`.
-- **Never leaked.** web3.js errors quote the full URL, so the plugin scrubs the key (URL credentials, query values, long path tokens, header values) from every log line and from every message shown to the assistant. `tests/openhermit_plugin.ts` checks this against a real connection failure.
+- **Never leaked.** web3.js errors quote the full URL, so the plugin scrubs the key (URL credentials, query values, long path tokens, header values) from every log line and from every message shown to the assistant. `tests/agent_plugin.ts` checks this against a real connection failure.
 - **No WebSocket needed.** Confirmation is by polling, so an HTTP-only private endpoint works.
 
-Optional settings: `rpcHeaders`, `receiptsDir`, `batch.maxReceipts`, `batch.maxDelayMs`, `allowanceCacheMs` (default 3000) and `programs` (override program ids). Agents not listed under `agents` are ignored.
+Optional settings: `rpcHeaders`, `receiptsDir`, `batch.maxReceipts`, `batch.maxDelayMs`, `allowanceCacheMs` (default 3000), `programs` (override program ids) and `paymentRail` (default and only value today: `"allowance"`, a public USDC transfer from the allowance vault; see `src/rail.ts` for the interface a private rail implements). Agents not listed under `agents` are ignored.
 
 ## Behaviour worth knowing
 
@@ -75,12 +75,12 @@ Optional settings: `rpcHeaders`, `receiptsDir`, `batch.maxReceipts`, `batch.maxD
 
 ## Not yet
 
-- Per-agent config inside OpenHermit (its loader has no per-agent plugin config yet), so session keys are files referenced by this config instead of OpenHermit's encrypted secret store
+- Per-agent config inside Neuron Agent (its loader has no per-agent plugin config yet), so session keys are files referenced by this config instead of Neuron Agent's encrypted secret store
 - Paying for model calls themselves (only priced tools are paid today)
 - A setup command that creates the allowance and receipt log for an agent
 - Durable receipt queue: receipts that can't be posted are saved to `pending-*.json` on shutdown but not re-posted automatically
-- Published OpenHermit plugin types (`src/types.ts` is a local copy)
+- Published Agent plugin types (`src/types.ts` is a local copy)
 
 ## Tests
 
-`tests/openhermit_plugin.ts` (8 tests, in `anchor test`): receipts, paying, ask-first, the weekly cap, Pause, failing closed offline, and a full run through OpenHermit's real gateway loader and `AgentEventBus` (`attachPlugins` → `veto`/`emit` → `detach`). The last one is skipped if `~/OpenHermit` (or `$OPENHERMIT_DIR`) isn't built.
+`tests/agent_plugin.ts` (8 tests, in `anchor test`): receipts, paying, ask-first, the weekly cap, Pause, failing closed offline, and a full run through Neuron Agent's real gateway loader and `AgentEventBus` (`attachPlugins` → `veto`/`emit` → `detach`). The last one is skipped if `~/neuron-agent` (or `$NEURON_AGENT_DIR`) isn't built.
