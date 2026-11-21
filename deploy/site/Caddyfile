@@ -1,0 +1,45 @@
+# neuralnetwork.dev: the static site in site/, served by Caddy on Railway.
+# Railway terminates TLS and routes the custom domains to $PORT.
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode zstd gzip
+
+	# One canonical host.
+	@www host www.neuralnetwork.dev
+	redir @www https://neuralnetwork.dev{uri} permanent
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+
+	# Pages always revalidate, so a deploy shows up at once; assets cache for an hour; the
+	# self-hosted font never changes.
+	@pages path / *.html */
+	header @pages Cache-Control "no-cache"
+	@assets path *.css *.js *.json *.png *.svg
+	header @assets Cache-Control "public, max-age=3600, must-revalidate"
+	header /fonts/* Cache-Control "public, max-age=31536000, immutable"
+
+	# Repo notes, not pages.
+	@notes path /README.md
+	respond @notes 404
+
+	file_server
+
+	handle_errors {
+		root * /srv
+		rewrite * /404.html
+		file_server
+	}
+}
