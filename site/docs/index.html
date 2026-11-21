@@ -3,25 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
   <title>Overview · Neuron docs</title>
-  <meta name="description" content="Neuron Network: an agentic layer on Solana. Allowances, verifiable receipts, an OpenHermit plugin and an SVM rollup with native inference.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <meta name="description" content="Neuron Network is building the first LLM that runs entirely on Solana. Docs for the SVM rollup with native inference, allowances, receipts and the agent plugin.">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Get started</p>
       <h1>Neuron Network docs</h1>
-      <p class="lead">Neuron Network is a layer on top of Solana for AI agents. It gives every assistant a wallet with enforceable spending rules and a verifiable record of everything it does, with Solana holding the money, the rules and the proof.</p>
+      <p class="lead">Neuron Network is building the first LLM that runs entirely on Solana: its weights stored in Solana accounts, every word it writes computed by Solana programs, so anyone can check exactly what answered.</p>
+      <p>To get there, we built an SVM rollup with <code>sol_infer</code>, native integer matrix math for running models on chain (<a href="rollup.html">Rollup &amp; sol_infer</a>). On top of it, assistants get a wallet with enforceable spending rules and a verifiable record of everything they do, with Solana holding the money, the rules and the proof.</p>
 
-      <div class="callout callout--warn"><p><strong>In development.</strong> Everything here runs on a local Solana validator and a local rollup node. Nothing is deployed to devnet or mainnet yet, and program IDs will change when it is.</p></div>
+      <div class="callout callout--warn"><p><strong>In development.</strong> The LLM program runs on Solana devnet (<a href="llm.html">Neuron LLM</a>). Everything else runs on a local Solana validator and a local rollup node. Nothing is on mainnet yet, and program IDs may change when it is.</p></div>
 
       <h2 id="layers">Two layers on Solana</h2>
-      <div class="diagram">  Agents (OpenHermit, any runtime)    SDK + plugin: pay, pause, receipts
+      <div class="diagram">  Agents (Neuron Agent, any runtime)  SDK + plugin: pay, pause, receipts
              │
   Neuron rollup (our SVM chain)       fast agent actions + sol_infer inference
              │  posts checkpoints
@@ -30,20 +37,23 @@
       <ul>
         <li><strong>Programs on Solana</strong> are the trust anchor. <code>neuron_allowance</code> holds an assistant's money and enforces its rules, <code>neuron_receipts</code> anchors its receipts, and <code>neuron_settlement</code> records the rollup's checkpoints. They work on their own, without the rollup.</li>
         <li><strong>The Neuron rollup</strong> is our own SVM chain, built on Anza's <code>solana-svm</code>. Solana programs run on it unchanged, and it adds <code>sol_infer</code>, native integer matrix math for on-chain inference. It settles back to Solana through <code>neuron_settlement</code>.</li>
-        <li><strong>The SDK and the OpenHermit plugin</strong> connect agents to both, so an assistant pays within its allowance, stops when paused and receipts every model and tool call.</li>
+        <li><strong>The SDK and the agent plugin</strong> connect agents to both, so an assistant pays within its allowance, stops when paused and receipts every model and tool call.</li>
       </ul>
 
       <h2 id="status">What's built</h2>
       <table>
         <thead><tr><th>Component</th><th>What it does</th><th>Status</th></tr></thead>
         <tbody>
+          <tr><td><a href="llm.html"><code>neuron_llm</code></a></td><td>The LLM: weights in a Solana account, every token computed by the program</td><td><span class="status status--built">On devnet · verified</span></td></tr>
           <tr><td><code>neuron_allowance</code></td><td>USDC vault per assistant, spend rules, ask-first requests, Pause</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><code>neuron_receipts</code></td><td>Batched receipt roots, hash chain, on-chain proof checks</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><code>neuron_settlement</code></td><td>Rollup checkpoints, challenge window, rewind</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td>TypeScript SDK</td><td>Program clients, receipts and proofs, money, events</td><td><span class="status status--built">Built · not published</span></td></tr>
-          <tr><td>OpenHermit plugin</td><td>Pause, pay-before-run and receipts for OpenHermit agents</td><td><span class="status status--local">Built · needs OpenHermit's plugin loader</span></td></tr>
+          <tr><td>Agent plugin</td><td>Pause, pay-before-run and receipts for Neuron Agent assistants</td><td><span class="status status--local">Built · local only</span></td></tr>
           <tr><td>Neuron rollup node</td><td>SVM sequencer, Solana-compatible RPC, replay, settlement poster</td><td><span class="status status--local">Built · local only</span></td></tr>
+          <tr><td><a href="../explorer/index.html">Neuron Explorer</a></td><td>Blocks, transactions and accounts, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td>Bridge</td><td>Move USDC between Solana and the rollup</td><td><span class="status status--planned">Planned</span></td></tr>
+          <tr><td><a href="security.html#private-payments">Private payments</a></td><td>Hide amounts and balances with Solana Privacy Rings, rules proven in a circuit</td><td><span class="status status--planned">Planned · rail in place</span></td></tr>
           <tr><td>Fraud proofs</td><td>Prove a checkpoint wrong by re-executing a block</td><td><span class="status status--planned">Planned</span></td></tr>
           <tr><td>Neuron app</td><td>The consumer app: sign up, add money, hire an assistant</td><td><span class="status status--planned">Planned</span></td></tr>
         </tbody>
@@ -53,7 +63,7 @@
       <div class="cards cards--docs cards--3">
         <a class="card" href="quickstart.html"><h3>Quickstart</h3><p>Build everything, run the tests and start a local rollup node.</p></a>
         <a class="card" href="concepts.html"><h3>How it works</h3><p>Allowances, ask-first requests, receipts and settlement, explained.</p></a>
-        <a class="card" href="openhermit.html"><h3>OpenHermit plugin</h3><p>Give an OpenHermit agent an allowance and receipts with one config file.</p></a>
+        <a class="card" href="agent.html"><h3>Agent plugin</h3><p>Give a Neuron Agent assistant an allowance and receipts with one config file.</p></a>
         <a class="card" href="sdk.html"><h3>TypeScript SDK</h3><p>Build receipts, verify proofs and read events from your own code.</p></a>
         <a class="card" href="programs.html"><h3>Programs reference</h3><p>Every instruction, account and error, generated from the IDLs.</p></a>
         <a class="card" href="security.html"><h3>Security &amp; trust model</h3><p>What's enforced, what's proven, and what isn't yet.</p></a>
@@ -61,6 +71,8 @@
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

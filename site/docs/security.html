@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
   <title>Security &amp; trust model · Neuron docs</title>
   <meta name="description" content="What Neuron Network enforces on chain, what receipts prove, what the rollup's trust model is, and what isn't proven yet.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
@@ -29,6 +35,28 @@
 
       <h2 id="proven">What receipts prove, and what they don't</h2>
       <p>A receipt proves what the runtime <em>reported</em> happened, and that the record hasn't changed since it was posted: the hash chain makes a dropped or edited batch detectable, and Merkle proofs show a receipt was in a posted batch. It does not yet prove a model really produced a given output. That's the job of the verification layer (staked operators, re-execution and slashing), which is planned.</p>
+
+      <h2 id="public">What's public</h2>
+      <p>Solana accounts and transactions are public. Anyone who knows (or finds) an allowance's address can read the following, today:</p>
+      <table>
+        <thead><tr><th>Data</th><th>Who can see it</th></tr></thead>
+        <tbody>
+          <tr><td>The allowance: owner, session key, budget, ask-first threshold, amount spent this period, payee list, paused or not</td><td>Everyone</td></tr>
+          <tr><td>Each payment: amount, payee, time, and the receipt fingerprint it carries</td><td>Everyone</td></tr>
+          <tr><td>Receipt batches: a Merkle root, a count, a time range and the file hash</td><td>Everyone, but they reveal nothing about what was said or done</td></tr>
+          <tr><td>Prompts, outputs, tool arguments and results</td><td>Only you, and anyone you give a receipt's salt to</td></tr>
+        </tbody>
+      </table>
+      <p>So conversations are private, but spending isn't: a payment shows who was paid, how much and when. Rollup blocks are public in the same way.</p>
+      <h3 id="private-payments">Private payments (planned)</h3>
+      <p>The plugin pays through a <em>payment rail</em> (<code>paymentRail</code>, default <code>"allowance"</code>), so a private rail can replace the public USDC transfer without changing the rules, the journal or the receipts. The candidate is <a href="https://www.helius.dev/docs/privacy">Solana Privacy Rings</a>, which went live on mainnet in November 2026. A devnet test showed:</p>
+      <ul>
+        <li>A private transfer hides the amount and the token; the sender and recipient wallets stay visible. Moving money into or out of a Ring shows the amount.</li>
+        <li>A program can own a Ring balance that nobody else can spend, which is the shape the allowance vault needs.</li>
+        <li>Ring policies don't include spending limits, so the budget, threshold and payee rules would have to be proven in our own zero-knowledge circuit, with the budget kept as a commitment (a plain running total would reveal each payment).</li>
+        <li>Proofs can be made locally (about 0.3 s each). Helius's hosted prover runs in an attested enclave but sees the amounts, so a private rail would prove locally.</li>
+      </ul>
+      <p>That's a significant build with its own audit, planned after the core is live on devnet.</p>
 
       <h2 id="rollup">Rollup trust today</h2>
       <ul>
@@ -64,6 +92,8 @@
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

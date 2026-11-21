@@ -3,25 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenHermit plugin · Neuron docs</title>
-  <meta name="description" content="Give OpenHermit agents an on-chain allowance, a Pause button and verifiable receipts.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
+  <title>Agent plugin · Neuron docs</title>
+  <meta name="description" content="Give Neuron Agent assistants an on-chain allowance, a Pause button and verifiable receipts.">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Build</p>
-      <h1>OpenHermit plugin</h1>
-      <p class="lead">The Neuron plugin gives OpenHermit assistants an on-chain allowance, a Pause button that stops every tool, and a verifiable receipt for every model call, tool call and payment.</p>
-      <div class="callout"><p><strong>Requires</strong> an OpenHermit build with the model events and plugin loader (branch <code>feat/model-events-and-plugin-loader</code>, not yet merged upstream).</p></div>
+      <h1>Agent plugin</h1>
+      <p class="lead">The Neuron plugin gives Neuron Agent assistants an on-chain allowance, a Pause button that stops every tool, and a verifiable receipt for every model call, tool call and payment.</p>
+      <div class="callout"><p><strong>Requires</strong> Neuron Agent, our renamed fork of OpenHermit, which ships the model events and the plugin loader.</p></div>
 
       <h2 id="what-it-does">What it does</h2>
       <table>
-        <thead><tr><th>OpenHermit event</th><th>Neuron</th></tr></thead>
+        <thead><tr><th>Neuron Agent event</th><th>Neuron</th></tr></thead>
         <tbody>
           <tr><td><code>tool.before@v1</code> (veto, runs last)</td><td>Pause blocks every tool. Priced tools are paid from the allowance right before they run, or blocked with a reason the assistant can relay.</td></tr>
           <tr><td><code>tool.after@v1</code></td><td>Tool receipt: tool, committed args and result, ok, timing, payment</td></tr>
@@ -33,8 +39,8 @@
       <h2 id="enable">Turn it on</h2>
       <ol>
         <li>Build the plugin: <code>npm run build:plugin</code>.</li>
-        <li>For each assistant, the owner creates its allowance and receipt log with <code>agent_id = sha256("openhermit:" + &lt;OpenHermit agent id&gt;)</code>, sets the session key as <code>agent</code> and <code>authority</code>, and funds the vault with USDC.</li>
-        <li>Write <code>~/.neuron/openhermit.json</code>, or point <code>NEURON_OPENHERMIT_CONFIG</code> at a file.</li>
+        <li>For each assistant, the owner creates its allowance and receipt log with <code>agent_id = sha256("neuron:" + &lt;agent id&gt;)</code>, sets the session key as <code>agent</code> and <code>authority</code>, and funds the vault with USDC.</li>
+        <li>Write <code>~/.neuron/network.json</code>, or point <code>NEURON_NETWORK_CONFIG</code> at a file.</li>
         <li>Register the plugin and restart the gateway. Point at the <strong>entry file</strong>, because Node's ESM loader can't import a directory by path.</li>
       </ol>
 <pre><code>{
@@ -47,8 +53,8 @@
     "web_search": { "price": "0.02", "payTo": "&lt;tool provider wallet&gt;" }
   }
 }</code></pre>
-<pre><code>hermit gateway config set pluginPackages '["/path/to/neuron-network/plugins/openhermit/index.cjs"]'
-# or: OPENHERMIT_PLUGIN_PACKAGES=/path/to/neuron-network/plugins/openhermit/index.cjs</code></pre>
+<pre><code>neuron gateway config set pluginPackages '["/path/to/neuron-network/plugins/agent/index.cjs"]'
+# or: NEURON_PLUGIN_PACKAGES=/path/to/neuron-network/plugins/agent/index.cjs</code></pre>
 
       <h2 id="config">Configuration</h2>
       <table>
@@ -57,7 +63,7 @@
           <tr><td><code>rpcUrl</code></td><td>required</td><td>Solana RPC; <code>${ENV_VAR}</code> is expanded</td></tr>
           <tr><td><code>rpcHeaders</code></td><td>none</td><td>Extra headers for header-auth providers; values expand <code>${ENV_VAR}</code></td></tr>
           <tr><td><code>feePayerKeypair</code></td><td>required</td><td>Relayer that pays fees, and rent for a payee's first token account</td></tr>
-          <tr><td><code>agents</code></td><td>required</td><td>OpenHermit agent id → <code>owner</code> and <code>sessionKeypair</code>. Unlisted agents are ignored.</td></tr>
+          <tr><td><code>agents</code></td><td>required</td><td>Agent id → <code>owner</code> and <code>sessionKeypair</code>. Unlisted agents are ignored.</td></tr>
           <tr><td><code>tools</code></td><td>none</td><td>Tool name → <code>price</code> (decimal string, &gt; 0) and <code>payTo</code>. Unlisted tools are free.</td></tr>
           <tr><td><code>receiptsDir</code></td><td><code>~/.neuron/receipts</code></td><td>Where batch files and the payment journal live</td></tr>
           <tr><td><code>batch.maxReceipts</code></td><td>32</td><td>Post when this many receipts are queued (1–1024)</td></tr>
@@ -68,6 +74,7 @@
           <tr><td><code>confirmTimeoutMs</code></td><td>30000</td><td>How long a tool call waits for its payment to confirm</td></tr>
           <tr><td><code>currencySymbol</code></td><td><code>$</code></td><td>Shown in messages</td></tr>
           <tr><td><code>programs</code></td><td>bundled IDLs</td><td>Override the allowance or receipts program id</td></tr>
+          <tr><td><code>paymentRail</code></td><td><code>"allowance"</code></td><td>How priced tools are paid. The only rail today is a public USDC transfer from the allowance vault; a private one is planned (<a href="security.html#private-payments">why</a>)</td></tr>
         </tbody>
       </table>
 
@@ -79,7 +86,7 @@
       </ul>
 
       <h2 id="messages">What the assistant sees</h2>
-      <p>OpenHermit returns the reason to the model as "Tool call … was blocked by a plugin: …":</p>
+      <p>Neuron Agent returns the reason to the model as "Tool call … was blocked by a plugin: …":</p>
       <ul>
         <li><code>This assistant is paused by its owner.</code></li>
         <li><code>"book_flight" costs $274.00, which is above the ask-first limit of $10.00. Ask the owner to approve it.</code></li>
@@ -92,7 +99,7 @@
       <ul>
         <li><strong>Fails closed for money.</strong> If anything goes wrong while paying, the paid tool doesn't run. Each payment is journaled to disk before it's sent, and reconciled at the next start if the process dies.</li>
         <li><strong>An unclear outcome isn't a failure.</strong> If a payment was sent but its confirmation timed out, the assistant is told not to retry. If it lands, its receipt is recorded and it becomes a credit the next identical call uses, so nobody is charged twice.</li>
-        <li><strong>Blocked after payment.</strong> If the tool then needs owner approval in OpenHermit (<code>BLOCKED: …</code>), the payment becomes a credit for the retry. Other tool failures keep the payment, like a paid API call that errors.</li>
+        <li><strong>Blocked after payment.</strong> If the tool then needs owner approval in Neuron Agent (<code>BLOCKED: …</code>), the payment becomes a credit for the retry. Other tool failures keep the payment, like a paid API call that errors.</li>
         <li><strong>Pause fails closed.</strong> If the allowance can't be read for <code>maxStalenessMs</code>, or ever, every tool is blocked.</li>
         <li><strong>A wrong setup refuses to start.</strong> A missing receipt log, or a log or allowance that belongs to a different key, stops the assistant from loading.</li>
       </ul>
@@ -110,6 +117,8 @@
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Architecture · Neuron Network</title>
+  <meta name="description" content="How Neuron runs a language model inside Solana: the system, one integer core in four places, a token's path, and the stock-Solana and rollup builds, with measured numbers.">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
+  <style>
+/* Layout: one reading column; figures run full width and scroll sideways on phones.
+   Brand values come from ../tokens.css; these names map them onto this page's figures.
+   Pink marks the parts that run natively, green what's done, orange what's still open. */
+:root {
+  --ink: var(--color-text-primary);
+  --line: var(--color-border);
+  --indigo: var(--color-primary);
+  --teal: var(--color-primary);
+  --teal-soft: var(--color-primary-soft);
+  --green: var(--color-accent);
+  --amber: var(--color-action);
+  --font-display: var(--font-sans);
+  --font-body: var(--font-sans);
+}
+body { background: var(--bg); color: var(--ink); font: 16px/1.6 var(--font-body); }
+.page { max-width: 1040px; margin: 0 auto; padding-block: 48px 72px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--font-display); font-weight: 700; line-height: 1.12; letter-spacing: -0.02em; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(2.1rem, 5vw, 3.1rem); font-weight: 700; }
+h2 { font-size: 1.55rem; font-weight: 600; }
+h3 { font-size: 1.05rem; font-weight: 600; }
+p { margin: 0; }
+code, .mono { font-family: var(--font-mono); font-size: 0.88em; }
+a { color: var(--indigo); }
+
+.eyebrow { font: 500 0.9rem var(--font-body); color: var(--muted); }
+.lead { font-size: 1.12rem; color: var(--muted); max-width: 62ch; }
+
+header.top { display: grid; gap: 16px; }
+.status { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.status span { font: 500 0.78rem var(--font-mono); padding: 4px 10px; border-radius: var(--radius-sm); border: 1px solid var(--line); color: var(--muted); background: var(--surface); }
+.status .done { color: var(--green); border-color: rgba(20, 241, 149, 0.4); }
+.status .now { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
+
+.spec { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; margin: 32px 0 8px; background: var(--line); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.spec div { background: var(--surface); padding: 14px 16px; min-width: 0; }
+.spec dt { font: 600 1.2rem var(--font-display); font-variant-numeric: tabular-nums; }
+.spec dd { margin: 2px 0 0; font-size: 0.82rem; color: var(--muted); }
+
+section { display: grid; gap: 14px; margin-top: 56px; }
+section > p, section > ul { max-width: 68ch; }
+section > p { color: var(--ink); }
+.muted { color: var(--muted); }
+
+figure { margin: 8px 0 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+.scroll { overflow-x: auto; }
+figure svg { display: block; width: 100%; min-width: 760px; height: auto; color: var(--ink); }
+figcaption { margin-top: 12px; font-size: 0.9rem; color: var(--muted); max-width: 70ch; }
+
+/* SVG parts, themed through the page tokens. */
+.box { fill: var(--surface); stroke: var(--line); stroke-width: 1.3; }
+.box--tint { fill: var(--tint); stroke: var(--line); stroke-width: 1.3; }
+.box--core { fill: var(--tint); stroke: var(--indigo); stroke-width: 1.6; }
+.box--accent { fill: var(--teal-soft); stroke: var(--teal); stroke-width: 1.4; }
+.region { fill: none; stroke: var(--muted); stroke-width: 1.1; stroke-dasharray: 5 4; }
+.region--native { fill: var(--teal-soft); stroke: var(--teal); stroke-width: 1.1; stroke-dasharray: 5 4; }
+.edge { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.edge--accent { stroke: var(--teal); stroke-width: 2; fill: none; }
+.edge--dash { stroke-dasharray: 6 5; }
+.mk { fill: var(--muted); }
+.mk--accent { fill: var(--teal); }
+.t { fill: var(--ink); font: 600 13.5px var(--font-body); }
+.ts { fill: var(--muted); font: 11.5px var(--font-mono); }
+.tl { fill: var(--muted); font: 600 10.5px var(--font-mono); letter-spacing: 0.12em; }
+.ta { fill: var(--teal); font: 600 11.5px var(--font-mono); }
+.ti { fill: var(--indigo); font: 600 13.5px var(--font-body); }
+.big { fill: var(--ink); font: 700 17px var(--font-display); }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.table { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font: 500 0.82rem var(--font-body); color: var(--muted); background: var(--tint); }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
+td .src { display: block; font: 0.78rem var(--font-mono); color: var(--muted); }
+
+.two { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: grid; gap: 10px; min-width: 0; }
+.panel ul { margin: 0; padding-left: 1.1em; display: grid; gap: 8px; }
+.panel li { color: var(--ink); }
+.panel h3 { display: flex; align-items: center; gap: 8px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.dot--ok { background: var(--green); }
+.dot--open { background: var(--amber); }
+
+ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68ch; }
+.page__note { margin-top: 56px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 0.85rem; color: var(--muted); }
+
+:focus-visible { outline: 2px solid var(--indigo); outline-offset: 3px; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <div class="site-header" data-site-header data-root="../" data-current="architecture"></div>
+
+
+<main class="page" id="main">
+  <header class="top">
+    <p class="eyebrow">Neuron Network · architecture</p>
+    <h1>A language model that runs inside Solana</h1>
+    <p class="lead">The model's weights live in a Solana account, and a Solana program computes every token with whole-number math, so any machine that replays it gets the same bytes. One integer core powers everything: the program, the rollup's native shortcut, and the off-chain reference that checks them.</p>
+    <div class="status" aria-label="Status">
+      <span class="done">Neuron rollup: live locally</span>
+      <span class="done">Stock Solana validator: verified</span>
+      <span class="done">Devnet: first story verified</span>
+      <span>Mainnet: next</span>
+    </div>
+  </header>
+
+  <dl class="spec">
+    <div><dt>260K</dt><dd>weights, Llama architecture</dd></div>
+    <div><dt>313,751 B</dt><dd>model account, SHA-256 locked</dd></div>
+    <div><dt>2.85</dt><dd>tx per token on stock Solana</dd></div>
+    <div><dt>0.27</dt><dd>tx per token on the rollup</dd></div>
+    <div><dt>369 tok/s</dt><dd>streamed from a live rollup node</dd></div>
+  </dl>
+
+  <section aria-labelledby="s-system">
+    <p class="eyebrow">01 · The system</p>
+    <h2 id="s-system">From a client to the chain and back</h2>
+    <p>Clients never run the model. They upload it once, start a session, and send <code>Step</code> transactions; the program does the rest, and the clients read the result straight out of the session account. The same program runs on stock Solana and, faster, on the Neuron rollup, which settles back to Solana.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 560" role="img" aria-label="System overview: clients send Step transactions to the neuron_llm program, which keeps a model account and session accounts; the program runs on stock Solana and on the Neuron rollup, and the rollup posts checkpoints to Solana.">
+          <defs>
+            <marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="f1b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk--accent" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+          <!-- band labels -->
+          <text class="tl" x="16" y="62">CLIENTS</text>
+          <text class="tl" x="16" y="246">PROGRAM</text>
+          <text class="tl" x="16" y="414">RUNTIME</text>
+          <text class="tl" x="16" y="526">CORE</text>
+
+          <!-- clients -->
+          <rect class="box" x="110" y="24" width="230" height="64" rx="10"/>
+          <text class="t" x="126" y="50">Website</text>
+          <text class="ts" x="126" y="70">hero replay · terminal page</text>
+          <rect class="box" x="410" y="24" width="230" height="64" rx="10"/>
+          <text class="t" x="426" y="50">Agent terminal</text>
+          <text class="ts" x="426" y="70">terminal.cjs · 4 sessions</text>
+          <rect class="box" x="710" y="24" width="230" height="64" rx="10"/>
+          <text class="t" x="726" y="50">Story runners</text>
+          <text class="ts" x="726" y="70">live.cjs · run-chain.cjs</text>
+          <line class="edge" x1="525" y1="88" x2="525" y2="100"/>
+          <line class="edge" x1="825" y1="88" x2="825" y2="100"/>
+          <rect class="box--tint" x="410" y="100" width="530" height="34" rx="8"/>
+          <text class="ts" x="426" y="122">chain.cjs · tokenizer · upload · sessions · Step batches</text>
+          <line class="edge" x1="410" y1="56" x2="344" y2="56" marker-end="url(#f1a)"/>
+          <text class="ts" x="375" y="46" text-anchor="middle">live feed</text>
+
+          <!-- client ↔ program -->
+          <line class="edge" x1="560" y1="134" x2="560" y2="176" marker-end="url(#f1a)"/>
+          <text class="ts" x="568" y="160">upload · start · Step txs</text>
+          <line class="edge" x1="900" y1="178" x2="900" y2="138" marker-end="url(#f1a)"/>
+          <text class="ts" x="892" y="160" text-anchor="end">reads session</text>
+
+          <!-- program -->
+          <rect class="box--tint" x="110" y="180" width="830" height="120" rx="12"/>
+          <text class="t" x="126" y="202">neuron_llm program</text>
+          <text class="ts" x="276" y="202">Init · Write · Finalize · Start · Step</text>
+          <rect class="box" x="140" y="214" width="330" height="72" rx="10"/>
+          <text class="t" x="156" y="238">Model account</text>
+          <text class="ts" x="156" y="257">313,751 B: int8 weights + scales</text>
+          <text class="ts" x="156" y="274">SHA-256 locked at Finalize</text>
+          <rect class="box" x="580" y="214" width="330" height="72" rx="10"/>
+          <text class="t" x="596" y="238">Session accounts</text>
+          <text class="ts" x="596" y="257">one per story or character</text>
+          <text class="ts" x="596" y="274">tokens · residual · KV cache</text>
+
+          <!-- program → runtimes -->
+          <line class="edge" x1="275" y1="300" x2="275" y2="356" marker-end="url(#f1a)"/>
+          <text class="ts" x="283" y="333">bytecode build</text>
+          <line class="edge" x1="775" y1="300" x2="775" y2="356" marker-end="url(#f1a)"/>
+          <text class="ts" x="783" y="333">sol-infer build</text>
+
+          <!-- runtimes -->
+          <rect class="box" x="110" y="360" width="330" height="100" rx="10"/>
+          <text class="t" x="126" y="384">Solana (stock validator)</text>
+          <text class="ts" x="126" y="404">devnet → mainnet</text>
+          <text class="ts" x="126" y="422">packed int8 kernel inside the VM</text>
+          <text class="ts" x="126" y="440">~4 tokens per block per story</text>
+          <rect class="box--accent" x="610" y="360" width="330" height="100" rx="10"/>
+          <text class="t" x="626" y="384">Neuron rollup (solana-svm)</text>
+          <text class="ts" x="626" y="404">one sequencer, 400 ms blocks</text>
+          <text class="ts" x="626" y="422">matmul + attention as syscalls</text>
+          <text class="ts" x="626" y="440">~125 tokens per block</text>
+          <line class="edge--accent" x1="610" y1="420" x2="444" y2="420" marker-end="url(#f1b)"/>
+          <text class="ta" x="527" y="410" text-anchor="middle">checkpoints</text>
+          <text class="ts" x="527" y="438" text-anchor="middle">neuron_settlement</text>
+
+          <!-- core -->
+          <rect class="box--core" x="110" y="500" width="830" height="44" rx="10"/>
+          <text class="ti" x="126" y="527">neuron-llm-core</text>
+          <text class="ts" x="252" y="527">one integer-only forward pass, compiled into the program, the sequencer and the host</text>
+        </svg>
+      </div>
+      <figcaption>Clients only send transactions and read accounts. The program owns the model and the sessions; the rollup runs the same program with two hot paths moved into native code, and posts state-root checkpoints to Solana.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="s-core">
+    <p class="eyebrow">02 · One core, four places</p>
+    <h2 id="s-core">The same code everywhere, checked to the byte</h2>
+    <p>The forward pass is written once, in a <code>no_std</code> Rust crate with no floating point. It is compiled into both builds of the program, linked into the rollup's sequencer as a syscall, and linked into the host tools as the reference. Because every copy is the same integer code, their results can be compared exactly, and the tests do: they compare the entire session account with the host after every single layer.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 372" role="img" aria-label="neuron-llm-core is compiled into the host reference, the plain-bytecode program, the rollup program build and the sequencer's attention syscall; a lockstep test checks the session bytes match after every layer, and the rollup build calls the syscall.">
+          <defs>
+            <marker id="f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="f2b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk--accent" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+          <!-- core -->
+          <rect class="box--core" x="330" y="138" width="300" height="96" rx="12"/>
+          <text class="ti" x="350" y="164">neuron-llm-core</text>
+          <text class="ts" x="350" y="184">no_std Rust · Q16 fixed point</text>
+          <text class="ts" x="350" y="201">forward pass · attend_head</text>
+          <text class="ts" x="350" y="218">Reference + Packed kernels</text>
+
+          <!-- targets -->
+          <rect class="box" x="40" y="20" width="250" height="64" rx="10"/>
+          <text class="t" x="56" y="46">Host CLI + tests</text>
+          <text class="ts" x="56" y="66">Reference kernel · the oracle</text>
+          <rect class="box" x="670" y="20" width="250" height="64" rx="10"/>
+          <text class="t" x="686" y="46">neuron_llm.so</text>
+          <text class="ts" x="686" y="66">Packed kernel · stock Solana</text>
+          <rect class="box" x="40" y="288" width="250" height="64" rx="10"/>
+          <text class="t" x="56" y="314">Sequencer syscall</text>
+          <text class="ts" x="56" y="334">runs attend_head natively</text>
+          <rect class="box--accent" x="670" y="288" width="250" height="64" rx="10"/>
+          <text class="t" x="686" y="314">neuron_llm_rollup.so</text>
+          <text class="ts" x="686" y="334">attention + matmul via syscalls</text>
+
+          <!-- core → targets -->
+          <line class="edge" x1="330" y1="162" x2="250" y2="88" marker-end="url(#f2a)"/>
+          <text class="ts" x="262" y="136" text-anchor="end">linked in</text>
+          <line class="edge" x1="630" y1="162" x2="710" y2="88" marker-end="url(#f2a)"/>
+          <text class="ts" x="698" y="136">compiled in</text>
+          <line class="edge" x1="330" y1="212" x2="250" y2="284" marker-end="url(#f2a)"/>
+          <text class="ts" x="262" y="254" text-anchor="end">linked in</text>
+          <line class="edge" x1="630" y1="212" x2="710" y2="284" marker-end="url(#f2a)"/>
+          <text class="ts" x="698" y="254">compiled in</text>
+
+          <!-- verification and delegation -->
+          <line class="edge--accent edge--dash" x1="294" y1="44" x2="666" y2="44" marker-start="url(#f2b)" marker-end="url(#f2b)"/>
+          <text class="ta" x="480" y="34" text-anchor="middle">same session bytes after every layer</text>
+          <line class="edge--accent" x1="670" y1="338" x2="294" y2="338" marker-end="url(#f2b)"/>
+          <text class="ta" x="480" y="328" text-anchor="middle">calls sol_infer_attn_i8(args)</text>
+        </svg>
+      </div>
+      <figcaption>Four copies of one function. The dashed edge is the lockstep test (the same check runs against the rollup build); the solid teal edge is the rollup build handing attention to the sequencer, which runs the identical core code natively.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="s-token">
+    <p class="eyebrow">03 · One token</p>
+    <h2 id="s-token">What a Step transaction does</h2>
+    <p>A <code>Step</code> transaction doesn't name a position. It loads the session, runs the next <em>unit</em> (one layer, or the final classifier) as many times as its compute budget allows, and saves the session again. Any Step continues from wherever the last one stopped, so a client can fire dozens at once and the chain simply runs them back to back.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 300" role="img" aria-label="A Step transaction loads the session, embeds the token, runs five layers and the classifier, samples the next token, appends it to the session and loops to the next position.">
+          <defs>
+            <marker id="f3a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="f3b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk--accent" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+          <text class="ts" x="20" y="34">any Step continues from where the last one stopped</text>
+          <!-- unit bracket -->
+          <path class="edge" d="M430 92 V82 H790 V92"/>
+          <text class="ts" x="610" y="72" text-anchor="middle">a unit: one layer or the classifier</text>
+
+          <rect class="box" x="20" y="110" width="100" height="70" rx="10"/>
+          <text class="t" x="70" y="150" text-anchor="middle">Step tx</text>
+          <rect class="box--tint" x="150" y="110" width="130" height="70" rx="10"/>
+          <text class="t" x="166" y="134">Session</text>
+          <text class="ts" x="166" y="153">pos · layer</text>
+          <text class="ts" x="166" y="169">x · KV cache</text>
+          <rect class="box" x="310" y="110" width="90" height="70" rx="10"/>
+          <text class="t" x="326" y="138">Embed</text>
+          <text class="ts" x="326" y="158">token row</text>
+          <rect class="box--core" x="430" y="102" width="230" height="86" rx="10"/>
+          <text class="ti" x="446" y="126">Layer × 5</text>
+          <text class="ts" x="446" y="146">RMSNorm → qkv → RoPE</text>
+          <text class="ts" x="446" y="163">KV write → attention</text>
+          <text class="ts" x="446" y="180">out → SwiGLU FFN</text>
+          <rect class="box" x="690" y="110" width="100" height="70" rx="10"/>
+          <text class="t" x="706" y="138">Classifier</text>
+          <text class="ts" x="706" y="158">512 logits</text>
+          <rect class="box" x="820" y="110" width="126" height="70" rx="10"/>
+          <text class="t" x="836" y="138">Sample</text>
+          <text class="ts" x="836" y="158">greedy / seeded</text>
+
+          <line class="edge" x1="120" y1="145" x2="146" y2="145" marker-end="url(#f3a)"/>
+          <line class="edge" x1="280" y1="145" x2="306" y2="145" marker-end="url(#f3a)"/>
+          <line class="edge" x1="400" y1="145" x2="426" y2="145" marker-end="url(#f3a)"/>
+          <line class="edge" x1="660" y1="145" x2="686" y2="145" marker-end="url(#f3a)"/>
+          <line class="edge" x1="790" y1="145" x2="816" y2="145" marker-end="url(#f3a)"/>
+          <path class="edge--accent" d="M880 180 V240 H215 V184" marker-end="url(#f3b)"/>
+          <text class="ta" x="548" y="262" text-anchor="middle">token appended + logged · next position</text>
+        </svg>
+      </div>
+      <figcaption>Everything a token needs between transactions lives in the session account: position, which layer is next, the residual vector, and the int8 key/value cache. That is what lets one token span transactions, and many Step transactions share a block.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="s-builds">
+    <p class="eyebrow">04 · Two builds</p>
+    <h2 id="s-builds">Stock Solana and the Neuron rollup</h2>
+    <p>Both builds run the same program and produce the same tokens. The difference is where the two heaviest jobs run. On stock Solana, matrix math and attention execute as metered bytecode inside the VM. On the Neuron rollup, they leave the VM through two syscalls and run as native code.</p>
+    <figure>
+      <div class="scroll">
+        <svg viewBox="0 0 960 330" role="img" aria-label="On stock Solana, layer glue, matmul and attention all run inside the metered VM: 2.85 transactions per token. On the Neuron rollup, matmul and attention are syscalls run natively: 0.27 transactions per token.">
+          <defs>
+            <marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0 L10 5 L0 10 z"/></marker>
+            <marker id="f4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk--accent" d="M0 0 L10 5 L0 10 z"/></marker>
+          </defs>
+          <!-- lane A -->
+          <text class="tl" x="20" y="82">STOCK</text>
+          <text class="tl" x="20" y="98">SOLANA</text>
+          <rect class="box" x="140" y="60" width="100" height="50" rx="10"/>
+          <text class="t" x="190" y="90" text-anchor="middle">Step tx</text>
+          <rect class="region" x="270" y="36" width="450" height="98" rx="12"/>
+          <text class="ts" x="286" y="54">SBF VM · metered, 1.4M CU per tx</text>
+          <rect class="box" x="286" y="66" width="128" height="52" rx="8"/>
+          <text class="t" x="300" y="88">layer glue</text>
+          <text class="ts" x="300" y="106">norms, RoPE</text>
+          <rect class="box" x="430" y="66" width="128" height="52" rx="8"/>
+          <text class="t" x="444" y="88">matmul</text>
+          <text class="ts" x="444" y="106">packed kernel</text>
+          <rect class="box" x="574" y="66" width="128" height="52" rx="8"/>
+          <text class="t" x="588" y="88">attention</text>
+          <text class="ts" x="588" y="106">in bytecode</text>
+          <line class="edge" x1="240" y1="85" x2="282" y2="85" marker-end="url(#f4a)"/>
+          <line class="edge" x1="720" y1="85" x2="756" y2="85" marker-end="url(#f4a)"/>
+          <text class="big" x="760" y="82">2.85 tx per token</text>
+          <text class="ts" x="760" y="102">~4 tokens per block per story</text>
+
+          <!-- lane B -->
+          <text class="tl" x="20" y="246">NEURON</text>
+          <text class="tl" x="20" y="262">ROLLUP</text>
+          <rect class="box" x="140" y="224" width="100" height="50" rx="10"/>
+          <text class="t" x="190" y="254" text-anchor="middle">Step tx</text>
+          <rect class="region" x="270" y="196" width="210" height="110" rx="12"/>
+          <text class="ts" x="286" y="214">SBF VM</text>
+          <rect class="box" x="286" y="226" width="178" height="58" rx="8"/>
+          <text class="t" x="300" y="250">layer glue</text>
+          <text class="ts" x="300" y="268">norms, RoPE, sampling</text>
+          <rect class="region--native" x="520" y="196" width="200" height="110" rx="12"/>
+          <text class="ta" x="536" y="214">native syscalls</text>
+          <rect class="box--accent" x="536" y="226" width="168" height="28" rx="6"/>
+          <text class="ts" x="548" y="245">sol_infer_matmul_i8</text>
+          <rect class="box--accent" x="536" y="264" width="168" height="28" rx="6"/>
+          <text class="ts" x="548" y="283">sol_infer_attn_i8</text>
+          <line class="edge" x1="240" y1="249" x2="282" y2="249" marker-end="url(#f4a)"/>
+          <line class="edge--accent" x1="464" y1="242" x2="532" y2="240" marker-end="url(#f4b)"/>
+          <line class="edge--accent" x1="464" y1="266" x2="532" y2="277" marker-end="url(#f4b)"/>
+          <line class="edge" x1="720" y1="250" x2="756" y2="250" marker-end="url(#f4a)"/>
+          <text class="big" x="760" y="247">0.27 tx per token</text>
+          <text class="ts" x="760" y="267">~125 tokens per block</text>
+        </svg>
+      </div>
+      <figcaption>The two teal hops are the whole difference. Stock Solana is capped by its 12M compute units per writable account per block, which is why one story gets about four tokens per block there; separate stories run in parallel.</figcaption>
+    </figure>
+  </section>
+
+  <section aria-labelledby="s-measured">
+    <p class="eyebrow">Measured</p>
+    <h2 id="s-measured">The numbers so far</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th>What</th><th>Result</th><th>How it was measured</th></tr></thead>
+        <tbody>
+          <tr><td>Model on chain</td><td class="num">313,751 bytes</td><td>Uploaded in 329 transactions, each under the 1,232-byte packet limit, then locked by its SHA-256<span class="src">rollup + stock validator</span></td></tr>
+          <tr><td>Stock Solana build</td><td class="num">2.85 tx / token</td><td>A full 255-token story, 2.43M compute units per token, no transaction over its limit<span class="src">sequencer test, plain bytecode</span></td></tr>
+          <tr><td>Stock Solana validator</td><td class="num">≈4 tokens / block</td><td>123-token story on <code>solana-test-validator</code>, identical to the off-chain reference<span class="src">run-chain.cjs, Agave 3.0.13</span></td></tr>
+          <tr><td>Neuron rollup build</td><td class="num">0.27 tx / token</td><td>0.36M compute units per token with native matmul and attention<span class="src">sequencer test, sol-infer build</span></td></tr>
+          <tr><td>Live rollup node</td><td class="num">369 tokens / s</td><td>251 tokens in 0.68 s across 2 blocks, over RPC, byte-identical to the reference<span class="src">npm run llm:live -- --greedy</span></td></tr>
+          <tr><td>Integer vs float</td><td class="num">114 of 255</td><td>Tokens identical to the float model before the first divergence on the reference story; the text stays coherent after<span class="src">neuron-llm compare</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="s-trust">
+    <p class="eyebrow">Trust</p>
+    <h2 id="s-trust">What you can check today, and what's still open</h2>
+    <div class="two">
+      <div class="panel">
+        <h3><span class="dot dot--ok" aria-hidden="true"></span>Checkable now</h3>
+        <ul>
+          <li>The weights are pinned by SHA-256 and can't be written after <code>Finalize</code>.</li>
+          <li>Every step is integer math, so any machine that replays a session gets identical bytes.</li>
+          <li>Sampling is seeded and the seed is stored in the session, so even creative stories replay exactly.</li>
+          <li>The rollup's native attention runs the same function as the in-VM path; tests compare them after every layer.</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3><span class="dot dot--open" aria-hidden="true"></span>Still open</h3>
+        <ul>
+          <li>The program is upgradeable until it's made immutable, so the deployer key could still change the code.</li>
+          <li>The rollup is a single sequencer: it posts checkpoints to Solana, but fraud proofs aren't built yet.</li>
+          <li>The model is tiny (260K weights): coherent short stories, not a chatbot.</li>
+          <li>Model and session deposits can't be reclaimed until a close instruction is added.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="s-new">
+    <p class="eyebrow">What's new</p>
+    <h2 id="s-new">Why this is different</h2>
+    <p>Most AI on blockchains is a model on a server with a wallet attached; the chain sees payments, never the thinking. Here the thinking is the transaction: a complete transformer (RMSNorm, rotary positions, grouped-query attention, SwiGLU) executes inside Solana's own runtime, every token is reproducible by anyone, and the fast path on the rollup is provably the same computation as the slow path on stock Solana. The pieces that make that work are general: an integer core that compiles to SBF and native code alike, sessions that let one token span transactions, and Step transactions that can be fired in parallel because they never name a position.</p>
+  </section>
+
+  <section aria-labelledby="s-next">
+    <p class="eyebrow">Next</p>
+    <h2 id="s-next">Order of work</h2>
+    <ol class="next">
+      <li>Devnet is done: the model is locked on devnet and a first story there matched the reference token for token.</li>
+      <li>Tighten the stock-Solana cost estimate across more stories (about 2.35 tx per token instead of 2.85).</li>
+      <li>Add a close instruction, then deploy to mainnet and decide whether to make the program immutable.</li>
+      <li>Train a bigger model of our own for the rollup, where compute is cheap enough for it.</li>
+    </ol>
+  </section>
+
+  <p class="fine page__note">Neuron Network · figures measured 2026-11-20 to 2026-11-21 on an Apple M4 Pro (local rollup node and <code>solana-test-validator</code>) · program address <span class="mono">BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</span> on devnet and mainnet</p>
+</main>
+<div data-site-footer data-root="../"></div>
+<script src="../chrome.js"></script>
+
+</body>
+</html>

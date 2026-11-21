@@ -1,6 +1,33 @@
-# Neuron landing page
+# Neuron Network site
 
-A static, dependency-free site: `index.html`, `styles.css`, `main.js` and `favicon.svg`. It uses no framework, no build step, no web fonts, no trackers and no third-party requests.
+A static site with no framework, no build step and no trackers.
+
+## Design system
+
+Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`](../docs/brand/neuron-brand-guidelines-v1.png), and the 12 laws of UX. Both are written out as rules in [`docs/brand/README.md`](../docs/brand/README.md). Check new work against that page before it ships.
+
+| File | Holds |
+|---|---|
+| `tokens.css` | Every brand value: palette (with each color's role), Satoshi and JetBrains Mono, the 4px spacing scale, radii, motion and the 44px touch target. Change brand values here only. |
+| `site.css` | What all pages share: base type, the site header and footer, buttons, cards, the copy button. |
+| `chrome.js` | Renders the shared header and footer on the subpages. The landing page has the same markup inline (keep the two in step). |
+| `brand/neuron-mark.png` | The neuron mark, lifted from the brand board as-is (never redrawn). Also the source of `favicon.png` and `apple-touch-icon.png`. |
+| `shader.js` | The page background: the board's Graphic System (purple-to-pink silk in the hero, contour lines below it), WebGL2. |
+
+## Pages
+
+| Path | What it is |
+|---|---|
+| `index.html`, `home.css`, `home.js` | The landing page |
+| `architecture/` | How the system fits together, with diagrams and measured numbers |
+| `terminal/` | Neuron Terminal: the agents, live from `npm run terminal`, or a recorded session. A CRT take on the brand palette. |
+| `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
+| `explorer/` | The block explorer for the rollup or a local validator |
+| `fonts/` | JetBrains Mono, self-hosted (OFL) |
+
+**Fonts and requests:** Satoshi, the brand typeface, loads from Fontshare (its foundry's CDN), so pages make requests to `api.fontshare.com` and `cdn.fontshare.com`. Self-hosting it would need a license check for redistributing the files. Everything else is local, apart from the proof links to Solana Explorer.
+
+**Logo:** the mark is a raster lifted from the brand board (215×202, plenty for the 24–30px it's shown at). If a vector master exists, drop it in as `brand/neuron-mark.svg` and point the `<img class="brand__mark">` tags and `chrome.js` at it.
 
 ## Preview
 
@@ -20,19 +47,22 @@ Any static host works. Point it at the `site/` folder:
 
 ## Connect the waitlist
 
-The form POSTs JSON `{ email, role, source }` to the URL in `data-endpoint` on the `<form data-waitlist>` element in `index.html`. Any form service that accepts JSON works: Formspree, Basin, Getform, or your own endpoint.
+The "Follow the build" form (`#follow`) POSTs JSON `{ email, role, source }` to the URL in `data-endpoint` on the `<form data-waitlist>` element in `index.html`. Any form service that accepts JSON works: Formspree, Basin, Getform, or your own endpoint.
 
 ```html
 <form class="form" data-waitlist data-endpoint="https://formspree.io/f/your-id" novalidate>
 ```
 
-Until `data-endpoint` is set, the form says sign-ups open soon. It never pretends a sign-up worked.
+Until `data-endpoint` is set, the form says sign-ups open soon and points to the live terminal. It never pretends a sign-up worked.
 
 ## Content notes
 
-- The page is framed as **early access**. The consumer app, the card onramp and cash-out are planned, not built, and the footer says so.
-- **Developer section claims** come from what's built and measured in this repo:
-  - **0 SOL in agent keys:** the session key only signs.
-  - **Under 1¢ per receipt batch:** one transaction, no new accounts.
-  - **94× cheaper int8 matmul:** `rollup/sequencer/tests/sol_infer.rs`.
+- **The page leads with the mission:** the first LLM that runs entirely on Solana. Its weights are in a Solana account, a Solana program computes every token, and anyone can replay it.
+- **"First" is a claim people will check.** `chatslm-io/solana-language-model` reported a tiny model run on a local validator (see `docs/03`). The defensible version is a complete model with nothing off chain, on mainnet.
+- **Where it runs:** the plain-bytecode build is on Solana devnet (program `BfH35VV5…3yMt`, model `CutfHeMx…JQs7S`, first story session `4pRrT19F…SK1`, all linked from the proof strip). Mainnet is next.
+- **Numbers and where they come from:**
+  - **2.85 transactions per token** on stock Solana: the deployed build over a full 255-token story. It budgets each step with an estimate because devnet and mainnet don't expose the remaining-compute syscall.
+  - **0.27 transactions per token** on the rollup, with the `sol_infer` matrix and attention syscalls: `rollup/sequencer/tests/llm.rs`.
+  - **The hero console** replays two measured runs at real speed. Rollup: `npm run llm:live -- --greedy` wrote 251 tokens in 0.68 s across 2 blocks. Stock Solana: `run-chain.cjs --greedy` on `solana-test-validator` wrote 123 tokens in 14.1 s across 31 blocks. The text is the model's real output. If a speed changes, re-measure and update `RUNS` in `home.js`.
+- **Progress section:** "Done" means built, tested and (for devnet) verified on chain. Update it as milestones land.
 - The $NEURO token isn't mentioned. Its ticker and trademark checks are still open in `docs/10-open-questions.md`.

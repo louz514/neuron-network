@@ -1,0 +1,83 @@
+/* Neuron Network design tokens: the single source of brand values for every page.
+   Source of truth: the brand board, docs/brand/neuron-brand-guidelines-v1.png (rules in
+   docs/brand/README.md). Change a brand value here, never in a page stylesheet.
+   Satoshi loads from Fontshare via a <link> in each page; JetBrains Mono is self-hosted. */
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+:root {
+  /* Palette (board v1.0), each with its role */
+  --color-primary: #e88ccb;        /* Neuron Pink, primary: brand, primary buttons, the rollup */
+  --color-secondary: #9945ff;      /* Solana Purple, secondary */
+  --color-accent: #14f195;         /* Solana Green, accent: stock Solana, done / verified / success */
+  --color-action: #ff5a3c;         /* Launch Orange, action: what's happening now, errors */
+  --color-text-primary: #faf7f2;   /* Bone, neutral */
+  --color-background: #0b0a0f;     /* Deep Black, background */
+  --gradient-core: linear-gradient(90deg, #9945ff 0%, #e88ccb 38%, #ff5a3c 66%, #14f195 100%); /* digital / marketing: at most once per page */
+
+  /* Derived from the palette: a lifted card surface, the board's thin mauve card border, and
+     Bone stepped down for secondary and faint text (both pass WCAG AA on Deep Black). */
+  --color-surface: #121016;
+  --color-surface-2: #18151d;
+  --color-border: #2a2230;
+  --color-text-secondary: #aba5ad;
+  --color-text-faint: #78717b;
+  --color-primary-hover: #f0a8d9;
+  --color-primary-soft: rgba(232, 140, 203, 0.12);
+  --color-accent-soft: rgba(20, 241, 149, 0.10);
+  --color-action-soft: rgba(255, 90, 60, 0.12);
+  --color-solana-green: var(--color-accent);
+  --color-solana-purple: var(--color-secondary);
+
+  /* Type: Satoshi Bold / Medium / Regular / Light, JetBrains Mono for code and numbers */
+  --font-sans: "Satoshi", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Spacing (4px scale), radii (buttons 8-12px), motion */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-24: 96px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --ease: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --fast: 160ms;                   /* feedback well inside the 400ms Doherty threshold */
+  --target: 44px;                  /* minimum touch target (Fitts's law) */
+
+  /* Short names used by the docs and explorer stylesheets */
+  --bg: var(--color-background);
+  --surface: var(--color-surface);
+  --tint: var(--color-surface-2);
+  --text: var(--color-text-primary);
+  --muted: var(--color-text-secondary);
+  --faint: var(--color-text-faint);
+  --border: var(--color-border);
+  --brand: var(--color-primary);
+  --brand-strong: var(--color-primary-hover);
+  --brand-ink: var(--color-background);
+  --brand-soft: var(--color-primary-soft);
+  --accent: var(--color-accent);
+  --accent-soft: var(--color-accent-soft);
+  --danger: var(--color-action);
+  --danger-soft: var(--color-action-soft);
+  --code-bg: #070609;
+  --shadow: none;                  /* flat surfaces: the board allows no shadows or glows */
+  --radius: var(--radius-lg);
+  --font: var(--font-sans);
+  --mono: var(--font-mono);
+
+  color-scheme: dark;
+}

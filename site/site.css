@@ -1,0 +1,125 @@
+/* Shared layer for every Neuron Network page: base type, the site header and footer, buttons,
+   cards and the copy button. Values come from tokens.css (link it first); page stylesheets
+   (home.css, docs/docs.css, explorer/explorer.css, ...) add only what their page needs.
+   The UX rules each part follows are in docs/brand/README.md; the law is noted where it
+   decides a value. */
+
+*,
+*::before,
+*::after { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; scroll-padding-top: 80px; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+body {
+  margin: 0;
+  background: var(--color-background);
+  color: var(--color-text-primary);
+  font: 400 17px/1.6 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+h1, h2, h3 { margin: 0; line-height: 1.1; text-wrap: balance; }
+h1 { font-size: clamp(38px, 6.2vw, 68px); font-weight: 700; letter-spacing: -0.025em; }
+h2 { font-size: clamp(30px, 4vw, 44px); font-weight: 700; letter-spacing: -0.02em; }
+h3 { font-size: 24px; font-weight: 500; letter-spacing: -0.01em; }
+p { margin: 0; }
+a { color: var(--color-primary); text-underline-offset: 3px; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+b, strong { font-weight: 700; }
+
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; border-radius: var(--radius-sm); }
+
+.wrap {
+  max-width: 1160px;
+  margin: 0 auto;
+  padding-left: max(var(--space-4), env(safe-area-inset-left, 0px));
+  padding-right: max(var(--space-4), env(safe-area-inset-right, 0px));
+}
+@media (min-width: 720px) {
+  .wrap { padding-left: max(var(--space-8), env(safe-area-inset-left, 0px)); padding-right: max(var(--space-8), env(safe-area-inset-right, 0px)); }
+}
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.skip { position: absolute; left: -9999px; top: var(--space-2); z-index: 100; padding: var(--space-2) var(--space-3); background: var(--color-surface); color: var(--color-text-primary); border-radius: var(--radius-sm); }
+.skip:focus { left: var(--space-2); }
+
+.kicker, .eyebrow { display: inline-flex; align-items: center; gap: var(--space-2); font-size: 14px; font-weight: 500; color: var(--color-text-secondary); }
+.lead { font-size: 19px; color: var(--color-text-secondary); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); }
+.fine { font-size: 13px; color: var(--color-text-secondary); }
+
+/* Buttons. Von Restorff: one filled pink button per view marks the main action; everything
+   else is secondary or outlined. Doherty: hover and press respond within --fast. */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--target); padding: var(--space-3) var(--space-5);
+  border-radius: var(--radius-md); border: 1px solid transparent;
+  font: 500 16px/1 var(--font-sans); text-decoration: none; cursor: pointer;
+  background: var(--color-background); color: var(--color-text-primary); border-color: var(--color-border);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.btn:hover { border-color: var(--color-secondary); }
+.btn:active { transform: translateY(1px); }
+.btn--primary { background: var(--color-primary); color: var(--color-background); border-color: var(--color-primary); }
+.btn--primary:hover { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
+.btn--secondary { background: var(--color-background); border-color: var(--color-border); color: var(--color-text-primary); }
+.btn--secondary:hover { border-color: var(--color-secondary); }
+.btn--outline { background: transparent; border-color: var(--color-primary); color: var(--color-primary); }
+.btn--outline:hover { background: var(--color-primary-soft); border-color: var(--color-primary); }
+.btn--small { min-height: 36px; padding: var(--space-2) var(--space-4); font-size: 15px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Cards: one surface, one border, one radius (Prägnanz). */
+.card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-6); }
+@media (min-width: 720px) { .card { padding: var(--space-8); } }
+
+/* Site header: the same on every page (Jakob). Logo top-left goes home; the main links run
+   in order of importance with the one action last (serial position); five links and one
+   action (Hick); a menu button under 900px. */
+.site-header { display: block; min-height: 65px; } /* chrome.js placeholder: same height, no layout shift */
+.nav { position: sticky; top: 0; z-index: 50; background: var(--color-background); border-bottom: 1px solid var(--color-border); }
+.nav__in { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 64px; }
+.brand { display: inline-flex; align-items: center; gap: var(--space-3); min-height: var(--target); color: var(--color-text-primary); text-decoration: none; font-weight: 700; font-size: 19px; letter-spacing: -0.01em; }
+/* The board's minimum digital size is 24px; the header mark sits a little above it. */
+.brand__mark { display: block; width: auto; height: 30px; flex: none; }
+.brand__sub { font-weight: 500; color: var(--color-text-secondary); padding-left: var(--space-3); border-left: 1px solid var(--color-border); }
+.brand--small { font-size: 16px; gap: var(--space-2); }
+.brand--small .brand__mark { height: 24px; }
+.nav__toggle { display: none; width: var(--target); height: var(--target); align-items: center; justify-content: center; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: transparent; color: var(--color-text-primary); cursor: pointer; }
+.nav__toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.nav__menu { display: flex; align-items: center; gap: var(--space-6); }
+.nav__menu a:not(.btn) { display: inline-flex; align-items: center; min-height: var(--target); color: var(--color-text-secondary); text-decoration: none; font-weight: 500; font-size: 15px; border-bottom: 2px solid transparent; transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.nav__menu a:not(.btn):hover { color: var(--color-text-primary); }
+.nav__menu a[aria-current] { color: var(--color-text-primary); border-bottom-color: var(--color-primary); }
+@media (max-width: 900px) {
+  .nav__toggle { display: inline-flex; }
+  .nav__menu { display: none; position: absolute; left: 0; right: 0; top: 100%; flex-direction: column; align-items: stretch; gap: 0;
+    padding: var(--space-2) max(var(--space-4), env(safe-area-inset-right, 0px)) var(--space-4) max(var(--space-4), env(safe-area-inset-left, 0px));
+    background: var(--color-background); border-bottom: 1px solid var(--color-border); }
+  .nav.is-open .nav__menu { display: flex; }
+  .nav__menu a:not(.btn) { min-height: 52px; border-bottom: 1px solid var(--color-border); font-size: 17px; }
+  .nav__menu a[aria-current] { border-bottom-color: var(--color-border); box-shadow: inset 3px 0 0 var(--color-primary); padding-left: var(--space-3); }
+  .nav__menu .btn { margin-top: var(--space-4); min-height: var(--target); }
+}
+
+/* Site footer: the same on every page, ending on the same few links (serial position). */
+.foot { position: relative; padding-block: var(--space-8); border-top: 1px solid var(--color-border); font-size: 14px; color: var(--color-text-secondary); }
+.foot__in { display: grid; gap: var(--space-4); align-items: center; }
+@media (min-width: 820px) { .foot__in { grid-template-columns: auto 1fr auto; gap: var(--space-8); } }
+.foot__links { display: flex; flex-wrap: wrap; gap: 0 var(--space-5); }
+.foot__links a { display: inline-flex; align-items: center; min-height: var(--target); color: var(--color-text-secondary); text-decoration: none; }
+.foot__links a:hover { color: var(--color-text-primary); }
+
+/* Copy button for code (Tesler: the page does the selecting, not the reader). */
+.copy { display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-text-secondary); font: 500 13px var(--font-sans); cursor: pointer; transition: color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.copy:hover { color: var(--color-text-primary); border-color: var(--color-secondary); }
+
+/* Touch screens (Fitts): every control at least 44px tall. */
+@media (pointer: coarse) {
+  .btn--small, .copy { min-height: var(--target); }
+}

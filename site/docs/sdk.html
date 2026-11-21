@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
   <title>TypeScript SDK · Neuron docs</title>
   <meta name="description" content="Neuron Network TypeScript SDK: program clients and addresses, receipts and Merkle proofs, money, settlement and CPI events.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
@@ -43,7 +49,7 @@ await receiptsProgram(provider).methods
         <tbody>
           <tr><td><code>ALLOWANCE_PROGRAM_ID</code>, <code>RECEIPTS_PROGRAM_ID</code>, <code>SETTLEMENT_PROGRAM_ID</code></td><td>Program ids from the bundled IDLs</td></tr>
           <tr><td><code>allowanceProgram(provider, id?)</code>, <code>receiptsProgram(…)</code>, <code>settlementProgram(…)</code></td><td>Typed Anchor clients</td></tr>
-          <tr><td><code>agentIdFor(openhermitId)</code></td><td>The 32-byte <code>agent_id</code>: <code>sha256("openhermit:" + id)</code></td></tr>
+          <tr><td><code>agentIdFor(runtimeAgentId)</code></td><td>The 32-byte <code>agent_id</code>: <code>sha256("neuron:" + id)</code></td></tr>
           <tr><td><code>allowancePda(owner, agentId)</code></td><td><code>["allowance", owner, agent_id]</code></td></tr>
           <tr><td><code>payeePda(allowance, payee)</code>, <code>requestPda(allowance, id)</code></td><td>Allowlist entry and spend request addresses</td></tr>
           <tr><td><code>vaultAddress(mint, allowance)</code></td><td>The allowance's vault (its ATA)</td></tr>
@@ -95,6 +101,8 @@ await receiptsProgram(provider).methods
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

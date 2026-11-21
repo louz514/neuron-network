@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
   <title>Quickstart · Neuron docs</title>
   <meta name="description" content="Build Neuron Network, run its tests and start a local rollup node.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
@@ -34,7 +40,7 @@
 <pre><code>npm install
 anchor build        # programs, IDLs and TypeScript types
 anchor test         # local validator: programs, SDK and plugin tests</code></pre>
-      <p><code>anchor test</code> starts a validator, loads the three programs as upgradeable (the provider wallet is their upgrade authority, like a real deploy), refreshes the IDLs in <code>sdk/idl</code>, builds the OpenHermit plugin and runs every suite.</p>
+      <p><code>anchor test</code> starts a validator, loads the three programs as upgradeable (the provider wallet is their upgrade authority, like a real deploy), refreshes the IDLs in <code>sdk/idl</code>, builds the agent plugin and runs every suite.</p>
       <div class="callout"><p><strong>Why the Rust 1.84 pin?</strong> Solana's SBF compiler ships Cargo 1.84, which can't build edition-2024 crates, so the program crates declare <code>rust-version = "1.84"</code> and the lockfile is resolved for it. If you refresh it, run <code>CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update</code>, then <code>cargo update -p blake3 --precise 1.8.2</code>.</p></div>
 
       <h2 id="rollup-tests">Test the rollup</h2>
@@ -61,6 +67,8 @@ console.log(await connection.getSlot());</code></pre>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

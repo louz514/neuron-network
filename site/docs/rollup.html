@@ -3,14 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
   <title>Rollup &amp; sol_infer · Neuron docs</title>
   <meta name="description" content="The Neuron rollup: an SVM chain where Solana programs run unchanged, plus sol_infer for on-chain inference.">
-  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="../styles.css">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="docs.css">
 </head>
 <body class="docs">
-  <div data-docs-header></div>
+  <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
@@ -66,9 +72,19 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
         <li><strong>Chain:</strong> getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid, getMinimumBalanceForRentExemption, getFeeForMessage, getRecentPrioritizationFees, getTransactionCount, getBlockTime, getFirstAvailableBlock, minimumLedgerSlot, getIdentity</li>
         <li><strong>Accounts:</strong> getBalance, getAccountInfo, getMultipleAccounts, getProgramAccounts, getTokenAccountBalance, getTokenSupply, getTokenAccountsByOwner</li>
         <li><strong>Transactions:</strong> sendTransaction, simulateTransaction, getSignatureStatuses, getTransaction, requestAirdrop</li>
+        <li><strong>Blocks and history:</strong> getBlock, getBlocks, getBlocksWithLimit, getSignaturesForAddress</li>
         <li><strong>WebSocket:</strong> signatureSubscribe, slotSubscribe, logsSubscribe (and unsubscribes)</li>
       </ul>
-      <p>All commitments resolve to the sequencer's view, and an included transaction reports <code>finalized</code>. Block height equals slot, and <code>lastValidBlockHeight</code> is slot + 150. Not implemented yet: getBlock, getSignaturesForAddress, accountSubscribe, programSubscribe.</p>
+      <p>All commitments resolve to the sequencer's view, and an included transaction reports <code>finalized</code>. Block height equals slot, and <code>lastValidBlockHeight</code> is slot + 150. The chain never skips a slot: an empty heartbeat block is a real block with no transactions, and a slot past the tip returns <code>-32004</code>. Not implemented yet: accountSubscribe, programSubscribe, versioned (v0) transactions, memo parsing and token balances in transaction meta.</p>
+
+      <h3 id="verify-blocks">Checking a block yourself</h3>
+      <p><code>getBlock</code> adds a <code>neuron</code> field with the block's state root (a Merkle root over every account after the block) and transactions root (all zeros for an empty block), both as hex. With them, anyone can recompute the blockhash without trusting the node:</p>
+<pre><code>blockhash = sha256("neuron-block-v2" ‖ previousBlockhash ‖ slot (u64 LE)
+                   ‖ blockTime (i64 LE) ‖ stateRoot ‖ txRoot)</code></pre>
+      <p>Standard Solana clients ignore the extra field, so web3.js <code>getBlock</code> and <code>getParsedBlock</code> work unchanged. A <code>full</code> block larger than 16 MiB returns <code>-32012</code>; ask for <code>signatures</code> and fetch the transactions one by one.</p>
+
+      <h3 id="explorer">Neuron Explorer</h3>
+      <p>The website includes <a href="../explorer/index.html">Neuron Explorer</a>, a block explorer that reads straight from any Solana-compatible RPC: recent blocks, blocks, transactions (legacy, v0 with lookup tables, and v1) and account history, with Neuron allowances, receipt logs, settlement state, instructions and events decoded from the program IDLs. Point it at a local node (<code>127.0.0.1:8999</code> by default) or a private RPC; a URL that carries an API key is kept for the browser tab only. A browser can only reach a node that lists the explorer's origin in <code>rpc_cors_origins</code>; <code>dev.toml</code> already allows the local site (<code>http://localhost:4173</code> and <code>http://127.0.0.1:4173</code>).</p>
 
       <h2 id="limits">Limits</h2>
       <table>
@@ -106,6 +122,8 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
   <script src="docs.js" defer></script>
 </body>
 </html>

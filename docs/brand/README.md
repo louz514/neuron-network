@@ -1,0 +1,125 @@
+# Neuron Network design rules
+
+Two sources decide how every page of the site looks and behaves:
+
+1. **The brand board**, [`neuron-brand-guidelines-v1.png`](neuron-brand-guidelines-v1.png): logo, palette, type, graphics, icons.
+2. **The 12 laws of UX**, written below as concrete rules for this site.
+
+Every page follows both: landing, architecture, terminal, docs and explorer. Brand values live in one file, [`site/tokens.css`](../../site/tokens.css). Shared parts (header, footer, buttons, cards) live in [`site/site.css`](../../site/site.css) and [`site/chrome.js`](../../site/chrome.js). Run through the checklist at the end before shipping a change.
+
+## Brand board, as implemented
+
+**Logo**
+- The neuron mark in Neuron Pink, beside "Neuron Network" in Satoshi Bold (the horizontal lockup).
+- The mark is [`site/brand/neuron-mark.png`](../../site/brand/neuron-mark.png), lifted from the board without redrawing.
+- Never change its shape or proportions, recolor it outside the approved variations, add glow, shadow or 3D, or put it on a low-contrast background.
+- Keep clear space around it. Minimum digital size: 24px.
+
+**Palette.** Every color has one job.
+
+| Color | Hex | Role on the site |
+|---|---|---|
+| Neuron Pink | `#E88CCB` | Primary: the brand, the one filled button per view, links, focus, the rollup |
+| Solana Purple | `#9945FF` | Secondary: hover borders, shading in the background graphic |
+| Solana Green | `#14F195` | Accent: stock Solana, done, verified, live, success |
+| Launch Orange | `#FF5A3C` | Action: what's happening now, errors |
+| Bone | `#FAF7F2` | Text |
+| Deep Black | `#0B0A0F` | Background |
+| Core Gradient | purple → pink → orange → green | Marketing only, at most once per page (the landing console's top rule) |
+
+Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA5AD`, faint text `#78717B`) come from Bone and Deep Black. They're the only other colors.
+
+**Type**
+- Satoshi in Bold, Medium, Regular and Light.
+- JetBrains Mono for code, addresses and measured numbers.
+
+**Graphic system**
+- The organic pink-and-purple forms and the thin contour lines.
+- `site/shader.js` draws both: silk in the hero, contour lines behind the reading sections.
+
+**Icons**
+- Lucide-style line icons: 24px grid, 1.75–2px stroke, round caps.
+- Each icon sits in a bordered 44px tile.
+
+**Surfaces**
+- Flat cards on Deep Black, one thin border, radii of 8, 12 or 16px. Buttons use 12px.
+- No drop shadows or glows.
+
+## The 12 laws of UX, as rules for this site
+
+### 1. Hick's law: more choices, slower decisions
+- The main nav has five links and one action, the same on every page.
+- Each screen has one main action. Everything else is secondary.
+- Long content is disclosed progressively: FAQ accordions, the docs menu folded on phones, the explorer's endpoint panel hidden until asked for.
+- Forms ask only for what they need. The follow form is one email plus an optional role.
+
+### 2. Fitts's law: big, close targets are faster to hit
+- Every control is at least 44px tall on touch screens (`--target`).
+- Small buttons, the copy button and segmented controls grow under `@media (pointer: coarse)`.
+- Lists of links are full-row targets: docs sidebar, mobile menu, footer links.
+- The primary action sits next to the thing it acts on. For example, "Watch it write" sits beside the console.
+
+### 3. Jakob's law: people expect your site to work like the sites they know
+- The logo sits top-left and goes home, with the nav top-right and a menu button under 900px.
+- The header is sticky and the same on every page (`chrome.js`). So is the footer.
+- Docs use the familiar layout: sections on the left, "on this page" on the right, previous and next at the end, copy buttons on code.
+- Accordions use +/− and external links show ↗.
+
+### 4. Miller's law: people hold about seven chunks at once
+- Groups stay at seven or fewer: 4 proof items, 4 stats, 3 steps, 5 FAQs, 7 roadmap stages split by state, docs sidebar groups of 1–3.
+- Long values are chunked: addresses and hashes show their first and last characters (`BfH35VV5…3yMt`), with the full value one click away.
+
+### 5. Law of Prägnanz: people read the simplest form
+- One card style, one border, one radius scale, one icon style.
+- Diagrams are boxes and labeled arrows only.
+- Decoration that carries no meaning is removed.
+
+### 6. Von Restorff effect: the thing that differs is remembered
+- Only one filled pink button per view. The header's "Follow the build" is outlined everywhere, so the page's own main action stands out.
+- Orange is reserved for "now" and for errors, and the Core Gradient appears once.
+- If everything is highlighted, nothing is.
+
+### 7. Tesler's law: complexity has to live somewhere, so the site carries it
+- The console plays by itself, so no setup is needed to see the model write.
+- Code blocks have copy buttons.
+- The explorer defaults to the local rollup and works out whether input is a slot, a signature or an address.
+- Chain jargon is explained in plain words where it first appears.
+
+### 8. Peak-end rule: people judge an experience by its peak and its end
+- The peak is watching the model write (the console and the terminal). It must start at once and run smoothly.
+- Every page ends on a clear next step: the follow form on the landing page, previous and next in the docs, the shared footer everywhere.
+- No page ends on an error. If sign-ups aren't connected, the form says so plainly and offers the live terminal.
+
+### 9. Serial position effect: first and last are remembered best
+- Nav order is "How it works" first and "Follow the build" last.
+- Sections open with the claim and close with the action.
+- The FAQ opens with "Is it live?". The proof strip opens with the model hash and closes with the devnet verification.
+
+### 10. Doherty threshold: responses under 400ms keep people engaged
+- Hover and press feedback lands within `--fast` (160ms).
+- Anything that waits on the network shows its state at once: the explorer's "Loading…", the terminal's "connecting", the form's "Joining…".
+- No layout shift: images carry width and height, the header placeholder reserves its height, and fonts use `font-display: swap`.
+- The background shader steps its resolution down instead of dropping frames.
+
+### 11. Aesthetic-usability effect: people trust and forgive what looks good
+- One brand on every page, from `tokens.css`.
+- The real logo only, Satoshi plus JetBrains Mono, and the board palette.
+- No page is left on an older style.
+
+### 12. Postel's law: be liberal in what you accept, strict in what you give back
+- Inputs forgive: emails are trimmed, with no autocapitalize or spellcheck.
+- The explorer search accepts a pasted Solana Explorer or Solscan link, a slot with separators, or a value in quotes.
+- Output is strict: measured numbers are the same on every page, with one format for addresses and one for times.
+
+## Checklist for any change
+
+- [ ] Colors, sizes and radii come from `tokens.css`. There are no new hex values in page stylesheets.
+- [ ] One filled pink button per view. Orange only for "now" or errors. The Core Gradient appears at most once.
+- [ ] Controls are 44px on touch, and link lists are full-row targets.
+- [ ] Header and footer come from the shared markup (`chrome.js`, or the landing page's inline copy kept in step).
+- [ ] Groups have seven items or fewer, and long values are shortened with ….
+- [ ] Network-bound parts show a state immediately, and nothing shifts as it loads.
+- [ ] The page ends on a next step, not a dead end or an error.
+- [ ] Inputs trim and accept common pasted forms.
+- [ ] Numbers match the other pages (the source of truth is the measured runs listed in `site/README.md`).
+- [ ] The logo is the approved mark, at 24px or more, with clear space and no effects.

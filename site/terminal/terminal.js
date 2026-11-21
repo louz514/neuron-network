@@ -1,0 +1,230 @@
+// Neuron Terminal: renders the story feed from llm/terminal.cjs.
+// Live: the driver's Server-Sent Events feed on this machine (npm run terminal).
+// Otherwise: a recorded real session (recorded.json), replayed with its original pacing.
+(() => {
+  const $ = (s, r = document) => r.querySelector(s);
+  const FEED = "http://127.0.0.1:4174/feed";
+  const log = $("[data-log]");
+  const castEl = $("[data-cast]");
+  const status = $("[data-status]");
+  const statusLabel = $("[data-status-label]");
+  const footModel = $("[data-foot-model]");
+  const footStats = $("[data-foot-stats]");
+
+  const cast = new Map();
+  const turns = new Map();
+  let totals = { lines: 0, tokens: 0, slots: new Set() };
+
+  const short = (s) => (s ? `${s.slice(0, 4)}…${s.slice(-4)}` : "");
+  const pad = (n) => String(n).padStart(4, "0");
+  const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const keepScrolled = (fn) => {
+    const stick = nearBottom();
+    fn();
+    if (stick) log.scrollTop = log.scrollHeight;
+  };
+
+  function sys(text, cls = "l--sys") {
+    keepScrolled(() => {
+      const p = document.createElement("p");
+      p.className = `l ${cls}`;
+      p.textContent = text;
+      log.append(p);
+    });
+  }
+
+  function renderCast() {
+    castEl.textContent = "";
+    for (const c of cast.values()) {
+      const d = document.createElement("div");
+      d.className = "who" + (c.speaking ? " is-speaking" : "");
+      d.innerHTML = `
+        <div class="who__top"><span class="who__name c-${c.color}"></span><span class="who__state"></span></div>
+        <p class="who__persona"></p>
+        <div class="who__traits"></div>
+        <div class="who__meta"></div>`;
+      $(".who__name", d).textContent = c.id === "narrator" ? "story" : c.handle;
+      $(".who__state", d).textContent = c.speaking ? "writing…" : `${c.lines} line${c.lines === 1 ? "" : "s"}`;
+      $(".who__persona", d).textContent = c.persona || "Continues the story between lines.";
+      for (const t of c.traits || []) {
+        const s = document.createElement("span");
+        s.textContent = t;
+        $(".who__traits", d).append(s);
+      }
+      $(".who__meta", d).textContent = `session ${short(c.session)} · ${c.tokens} tokens computed`;
+      castEl.append(d);
+    }
+  }
+
+  function updateFoot() {
+    footStats.textContent = `${totals.lines} lines · ${totals.tokens.toLocaleString("en-US")} tokens computed on chain · ${totals.slots.size} blocks`;
+  }
+
+  // Same cuts the driver applies, so a line in progress reads cleanly.
+  function cutDisplay(raw, kind) {
+    const t = raw.replace(/^\s+/, "");
+    if (kind === "speech") return t.split('"')[0].split("\n")[0];
+    const m = t.match(/^[^\n]*?[.!?](?=\s|"|$)/);
+    return m ? m[0] : t.split("\n")[0];
+  }
+
+  function handle(ev) {
+    switch (ev.type) {
+      case "hello": {
+        cast.clear();
+        for (const c of ev.cast) cast.set(c.id, { ...c, speaking: false });
+        renderCast();
+        footModel.textContent = `model ${ev.model.sha256.slice(0, 12)}… · ${ev.model.bytes.toLocaleString("en-US")} bytes · program ${short(ev.model.program)}`;
+        sys(`model ${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes)`);
+        sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`);
+        break;
+      }
+      case "turn": {
+        const c = cast.get(ev.who);
+        const p = document.createElement("p");
+        const story = ev.kind === "narration";
+        p.className = `l${story ? " l--story" : ""}`;
+        p.innerHTML = `<span class="l__n"></span><span class="l__who"></span><span class="l__body thinking"></span>`;
+        $(".l__n", p).textContent = `[${pad(ev.n)}]`;
+        const who = $(".l__who", p);
+        who.textContent = story ? "story ·" : `${c ? c.handle : ev.who} ›`;
+        who.className = `l__who c-${c ? c.color : "dim"}`;
+        keepScrolled(() => log.append(p));
+        turns.set(ev.n, { el: p, raw: "", kind: ev.kind, who: ev.who });
+        if (c) {
+          c.speaking = true;
+          renderCast();
+        }
+        break;
+      }
+      case "text": {
+        const t = turns.get(ev.n);
+        if (!t) break;
+        t.raw += ev.text;
+        keepScrolled(() => ($(".l__body", t.el).textContent = cutDisplay(t.raw, t.kind)));
+        break;
+      }
+      case "end": {
+        const t = turns.get(ev.n);
+        if (!t) break;
+        const body = $(".l__body", t.el);
+        body.classList.remove("thinking");
+        body.textContent = t.kind === "speech" ? `"${ev.line}"` : ev.line;
+        const meta = document.createElement("span");
+        meta.className = "l__meta";
+        const blocks = ev.slots[1] - ev.slots[0] + 1;
+        meta.textContent = `↳ ${ev.tokens} tokens computed · ${blocks} block${blocks === 1 ? "" : "s"} · ${ev.stepTxs} step txs · session ${short(ev.session)}`;
+        keepScrolled(() => t.el.append(meta));
+        const c = cast.get(ev.who);
+        if (c) {
+          c.speaking = false;
+          c.lines += 1;
+          c.tokens += ev.tokens;
+          renderCast();
+        }
+        totals.lines += 1;
+        totals.tokens += ev.tokens;
+        for (let s = ev.slots[0]; s <= ev.slots[1]; s++) totals.slots.add(s);
+        updateFoot();
+        break;
+      }
+      case "cast": {
+        const notes = [];
+        for (const c of ev.cast) {
+          const cur = cast.get(c.id);
+          if (!cur) continue;
+          const before = (cur.traits || []).join(", ");
+          const after = (c.traits || []).join(", ");
+          if (after && after !== before) notes.push(`${cur.handle} now talks about ${after}`);
+          Object.assign(cur, { persona: c.persona, traits: c.traits });
+        }
+        renderCast();
+        if (notes.length) sys(`personas grow: ${notes.join("; ")}`);
+        break;
+      }
+      case "chapter":
+        sys(`chapter ${ev.chapter}`, "l--chapter");
+        break;
+    }
+  }
+
+  function setMode(mode, label) {
+    status.classList.toggle("is-live", mode === "live");
+    status.classList.toggle("is-replay", mode === "replay");
+    statusLabel.textContent = label;
+  }
+
+  function reset() {
+    log.textContent = "";
+    turns.clear();
+    totals = { lines: 0, tokens: 0, slots: new Set() };
+  }
+
+  async function replay() {
+    let data;
+    try {
+      data = await (await fetch("recorded.json", { cache: "no-cache" })).json();
+    } catch (_) {
+      setMode(null, "offline");
+      sys("no live feed and no recording found (run npm run terminal)");
+      return;
+    }
+    const day = new Date(data.recorded).toISOString().slice(0, 10);
+    setMode("replay", `replay · ${day}`);
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (;;) {
+      reset();
+      sys(`replaying a recorded live session from ${day} (start npm run terminal for live)`);
+      let prev = null;
+      for (const ev of data.events) {
+        if (prev !== null && !reduce) {
+          // Original pacing, with long idle gaps (startup, model upload) shortened.
+          await new Promise((r) => setTimeout(r, Math.min(ev.t - prev, 2500)));
+        }
+        prev = ev.t;
+        handle(ev);
+      }
+      if (reduce) return;
+      sys("end of recording · replaying in 10 s");
+      await new Promise((r) => setTimeout(r, 10000));
+    }
+  }
+
+  function connect() {
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    if (!local || typeof EventSource === "undefined") return replay();
+    let opened = false;
+    const es = new EventSource(FEED);
+    const giveUp = setTimeout(() => {
+      if (!opened) {
+        es.close();
+        replay();
+      }
+    }, 1500);
+    es.onmessage = (m) => {
+      if (!opened) {
+        opened = true;
+        clearTimeout(giveUp);
+        reset();
+        setMode("live", "live · local rollup");
+      }
+      const ev = JSON.parse(m.data);
+      // After a reconnect the feed resends its hello and backlog: start over cleanly.
+      if (ev.type === "hello" && turns.size) reset();
+      setMode("live", "live · local rollup");
+      handle(ev);
+    };
+    es.onerror = () => {
+      if (!opened) {
+        clearTimeout(giveUp);
+        es.close();
+        replay();
+      } else {
+        setMode(null, "reconnecting");
+      }
+    };
+  }
+
+  sys("neuron terminal");
+  connect();
+})();
