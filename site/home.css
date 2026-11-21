@@ -30,22 +30,25 @@ main, .foot { position: relative; z-index: 1; }
 .seg__btn { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: 500 14px var(--font-sans); cursor: pointer; transition: background-color 180ms var(--ease), color 180ms var(--ease); }
 .seg__btn:hover { color: var(--color-text-primary); }
 .seg__btn[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text-primary); box-shadow: inset 0 0 0 1px var(--color-border); }
+/* Each runtime's color, used wherever the page compares the two: green for the Neuron rollup,
+   pink for Solana. */
+:root { --run-rollup: var(--color-solana-green); --run-solana: var(--color-primary); }
 .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
-.sw--rollup { background: var(--color-primary); }
-.sw--stock { background: var(--color-solana-green); }
+.sw--rollup { background: var(--run-rollup); }
+.sw--stock { background: var(--run-solana); }
 .console__replay { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: transparent; color: var(--color-text-primary); font: 500 14px var(--font-sans); cursor: pointer; }
 .console__replay:hover { border-color: var(--color-text-secondary); }
 .console__replay svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .console__text { height: 11.2em; overflow: hidden; padding: var(--space-4); border-radius: var(--radius-md); background: var(--color-background); border: 1px solid var(--color-border); white-space: pre-wrap; font-size: 15px; line-height: 1.6; }
 .console__prompt { color: var(--color-text-secondary); }
-.caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--color-primary); opacity: 0; }
+.caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--run-rollup); opacity: 0; }
 .console.is-running .caret { opacity: 1; }
-.console[data-mode="stock"] .caret { background: var(--color-solana-green); }
+.console[data-mode="stock"] .caret { background: var(--run-solana); }
 .blocks { display: grid; gap: var(--space-2); }
 .blocks__row { display: flex; align-items: flex-end; gap: 3px; height: 44px; }
 .blocks__cell { position: relative; flex: 1 1 0; max-width: 22px; height: 100%; border-radius: 3px; background: var(--color-background); border: 1px solid var(--color-border); overflow: hidden; }
-.blocks__cell i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--color-primary); }
-.console[data-mode="stock"] .blocks__cell i { background: var(--color-solana-green); }
+.blocks__cell i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--run-rollup); }
+.console[data-mode="stock"] .blocks__cell i { background: var(--run-solana); }
 .blocks__key { font-size: 12px; color: var(--color-text-faint); }
 .console__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); margin: 0; }
 .console__stats div { padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-background); border: 1px solid var(--color-border); min-width: 0; }
@@ -96,7 +99,7 @@ main, .foot { position: relative; z-index: 1; }
 .versus { display: grid; gap: var(--space-4); }
 @media (min-width: 900px) { .versus { grid-template-columns: 1fr 1fr; } }
 .rt { display: grid; gap: var(--space-4); align-content: start; }
-.rt--rollup { border-color: var(--color-primary); }
+.rt--rollup { border-color: var(--run-rollup); }
 .rt__head { display: flex; align-items: center; gap: var(--space-3); }
 .rt__where { font-size: 14px; color: var(--color-text-secondary); margin-top: calc(-1 * var(--space-2)); }
 .rt__big { display: flex; align-items: baseline; gap: var(--space-3); color: var(--color-text-secondary); }
@@ -104,7 +107,7 @@ main, .foot { position: relative; z-index: 1; }
 .rt__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-4); }
 .rt__list li { position: relative; padding-left: var(--space-6); color: var(--color-text-secondary); }
 .rt__list li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--color-text-faint); }
-.rt--rollup .rt__list li::before { border-color: var(--color-primary); }
+.rt--rollup .rt__list li::before { border-color: var(--run-rollup); }
 .rt__list b { color: var(--color-text-primary); }
 .versus + .fine { margin-top: var(--space-6); }
 
