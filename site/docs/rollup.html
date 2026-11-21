@@ -112,10 +112,18 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <h2 id="settlement-poster">Settlement</h2>
       <p>With a <code>[settlement]</code> section, the node posts a checkpoint every <code>every_blocks</code> blocks to <code>neuron_settlement</code> on Solana. It runs off the block path, so a slow or unreachable Solana never stalls the rollup. It resyncs from the on-chain state after restarts or rejections, backs off between retries, and scrubs RPC credentials from its logs. Set it up once with <code>neuron-node init-settlement</code>, signed by the program's upgrade authority. Use separate keys for the faucet, genesis funds and the sequencer.</p>
 
+      <h2 id="bridge">Bridge</h2>
+      <p><code>neuron_bridge</code> moves SPL tokens (USDC, and SOL as wrapped SOL) between Solana and the rollup. It is one program, deployed on both chains.</p>
+      <ul>
+        <li><strong>Deposit:</strong> lock tokens in the bridge's vault on Solana. The node's relayer reads deposits once they're finalized and mints the same amount of a wrapped token on the rollup, in order. Both chains keep the same hash chain over every deposit.</li>
+        <li><strong>Withdraw:</strong> burn the wrapped tokens on the rollup, which writes a permanent withdrawal record. Once a checkpoint containing it is past the challenge window, anyone can pay it out on Solana. The payout needs a Merkle proof of the record against that checkpoint's state root (from the node's <code>getAccountProof</code>), checked by the bridge program and <code>neuron_settlement</code>. Each withdrawal pays out once, to its recipient.</li>
+        <li><strong>Limits today:</strong> per-asset deposit caps, a pause switch, and the challenge window. The rollup's native lamports can't be withdrawn. Withdrawals are only as safe as the sequencer until fraud proofs exist. It runs locally (solana-test-validator plus a node) and is not deployed.</li>
+      </ul>
+
       <h2 id="not-yet">Not yet</h2>
       <ul>
-        <li>The bridge (deposits and withdrawals between Solana and the rollup)</li>
         <li>Fraud proofs against posted checkpoints</li>
+        <li>Deploying the bridge to devnet</li>
         <li>More <code>sol_infer</code> operations (activations, attention), weights in accounts, a real small model</li>
         <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
       </ul>

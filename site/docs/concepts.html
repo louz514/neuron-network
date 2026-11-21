@@ -71,7 +71,7 @@
       <ul>
         <li>Each checkpoint must move forward and name the previous checkpoint's blockhash, so the posted history is one unbroken line, folded into a hash chain.</li>
         <li>Recent state roots become verifiable after a <strong>challenge window</strong>. During it, the admin can invalidate a bad root, or pause and <strong>rewind</strong> to a known-good checkpoint; the rewind is recorded in the chain too.</li>
-        <li>A checkpoint is still the sequencer's claim. Proving it wrong (fraud proofs) and moving funds between the layers (the bridge) are the next steps. See <a href="security.html">Security &amp; trust model</a>.</li>
+        <li>The <a href="rollup.html#bridge">bridge</a> pays rollup withdrawals on Solana against these settled roots. A checkpoint is still the sequencer's claim, though: proving it wrong (fraud proofs) is the next step. See <a href="security.html">Security &amp; trust model</a>.</li>
       </ul>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
