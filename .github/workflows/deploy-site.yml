@@ -1,0 +1,37 @@
+# Deploys site/ to Railway (project neuron-network, service "site", neuralnetwork.dev) whenever
+# the site changes on main. Needs a Railway project token for the production environment in
+# the repo secret RAILWAY_TOKEN; until that secret exists the job skips instead of failing.
+name: Deploy site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "deploy/site/**"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+    steps:
+      - name: Skip without a deploy token
+        if: env.RAILWAY_TOKEN == ''
+        run: echo "::notice::RAILWAY_TOKEN is not set, so nothing was deployed. Add a Railway project token as a repo secret to enable deploys."
+      - uses: actions/checkout@v4
+        if: env.RAILWAY_TOKEN != ''
+      - name: Deploy to Railway
+        if: env.RAILWAY_TOKEN != ''
+        run: |
+          npm install --global @railway/cli@5.71.0
+          railway up --ci --service site
