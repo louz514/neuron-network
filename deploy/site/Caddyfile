@@ -1,4 +1,4 @@
-# neuralnetwork.dev: the static site in site/, served by Caddy on Railway.
+# neuronnetwork.dev: the static site in site/, served by Caddy on Railway.
 # Railway terminates TLS and routes the custom domains to $PORT.
 {
 	admin off
@@ -11,8 +11,8 @@
 	encode zstd gzip
 
 	# One canonical host.
-	@www host www.neuralnetwork.dev
-	redir @www https://neuralnetwork.dev{uri} permanent
+	@www host www.neuronnetwork.dev
+	redir @www https://neuronnetwork.dev{uri} permanent
 
 	header {
 		Strict-Transport-Security "max-age=31536000"

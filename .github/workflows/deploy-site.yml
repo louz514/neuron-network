@@ -1,4 +1,4 @@
-# Deploys site/ to Railway (project neuron-network, service "site", neuralnetwork.dev) whenever
+# Deploys site/ to Railway (project neuron-network, service "site", neuronnetwork.dev) whenever
 # the site changes on main. Needs a Railway project token for the production environment in
 # the repo secret RAILWAY_TOKEN; until that secret exists the job skips instead of failing.
 name: Deploy site
