@@ -1,0 +1,125 @@
+//! llama2.c checkpoint + tokenizer → the `NLM1` blob that gets uploaded on chain.
+//!
+//! Each matrix is transposed to `in × out` and quantized per output column:
+//! `q[t][j] = round(w[j][t] / amax_j · 127)`, `m[j] = round(amax_j / 127² · 2³²)`,
+//! `s[j] = Σ_t q[t][j]`. Norm weights become Q16, RoPE tables Q30.
+
+use super::{llama2c::Checkpoint, tokenizer::Tokenizer};
+use crate::{
+    fixed::{wr_i32, wr_u32, Q8_SQ},
+    layout::{Config, Layout, Mat, MODEL_HEADER},
+};
+use std::vec::Vec;
+
+fn q16(v: f32) -> i32 {
+    (v as f64 * 65536.0).round() as i32
+}
+
+/// Writes W (out × in, row-major f32) as a quantized `in × out` matrix at `base`.
+fn put_mat(blob: &mut [u8], base: usize, m: Mat, w: &[f32]) {
+    let (k, n) = (m.k, m.n); // k = in, n = out
+    assert_eq!(w.len(), k * n);
+    for j in 0..n {
+        let row = &w[j * k..(j + 1) * k];
+        let amax = row.iter().fold(0.0f32, |a, &v| a.max(v.abs()));
+        let mut sum: i32 = 0;
+        for (t, &v) in row.iter().enumerate() {
+            let q = if amax == 0.0 { 0 } else { (v / amax * 127.0).round().clamp(-127.0, 127.0) as i8 };
+            blob[base + m.w + t * n + j] = q as u8;
+            sum += q as i32;
+        }
+        let mult = (amax as f64 / Q8_SQ as f64 * 4294967296.0).round();
+        assert!(mult < i32::MAX as f64, "column scale too large");
+        wr_i32(&mut blob[base + m.m..], j, mult as i32);
+        wr_i32(&mut blob[base + m.s..], j, sum);
+    }
+}
+
+/// The feed-forward width rounded up to a multiple of 8, so the packed kernel never falls
+/// back to its one-column-at-a-time tail. The extra units have zero weights in and out
+/// (silu(0)·0 = 0), so the model computes exactly the same function.
+pub fn padded_hidden(hidden: usize) -> usize {
+    (hidden + 7) / 8 * 8
+}
+
+pub fn config_of(ck: &Checkpoint) -> Config {
+    let s = ck.shape;
+    let hs = s.head_size() as f64;
+    Config {
+        dim: s.dim,
+        hidden: padded_hidden(s.hidden),
+        n_layers: s.n_layers,
+        n_heads: s.n_heads,
+        n_kv_heads: s.n_kv_heads,
+        vocab: s.vocab,
+        seq_len: s.seq_len,
+        attn_mult: (4294967296.0 / (Q8_SQ as f64 * hs.sqrt())).round() as i32,
+        bos: super::tokenizer::BOS,
+    }
+}
+
+pub fn convert(ck: &Checkpoint, tok: &Tokenizer) -> Vec<u8> {
+    let cfg = config_of(ck);
+    cfg.validate().expect("checkpoint shape fits the on-chain format");
+    assert!(ck.wcls == ck.token_embedding, "only checkpoints whose classifier shares the token embedding are supported");
+    let lay = Layout::new(&cfg);
+    let pieces: Vec<Vec<u8>> = (0..cfg.vocab as u32).map(|t| tok.decoded_piece(t)).collect();
+    let text_len: usize = pieces.iter().map(|p| p.len()).sum();
+    let mut blob = std::vec![0u8; lay.vocab_bytes + text_len];
+    cfg.write(&mut blob[..MODEL_HEADER]);
+
+    let (d, h, hp, kv) = (cfg.dim, ck.shape.hidden, cfg.hidden, cfg.kv_dim());
+    // w1, w3: (hidden, dim) row-major → append zero rows; w2: (dim, hidden) → zero-pad each row.
+    let pad_rows = |w: &[f32]| {
+        let mut v = w.to_vec();
+        v.resize(hp * d, 0.0);
+        v
+    };
+    let pad_cols = |w: &[f32]| {
+        let mut v = std::vec![0.0f32; d * hp];
+        for r in 0..d {
+            v[r * hp..r * hp + h].copy_from_slice(&w[r * h..(r + 1) * h]);
+        }
+        v
+    };
+    let ll = lay.layer;
+    for l in 0..cfg.n_layers {
+        let base = lay.layer_base(l);
+        for i in 0..d {
+            wr_i32(&mut blob[base + ll.rms_att..], i, q16(ck.rms_att[l * d + i]));
+            wr_i32(&mut blob[base + ll.rms_ffn..], i, q16(ck.rms_ffn[l * d + i]));
+        }
+        put_mat(&mut blob, base, ll.wq, &ck.wq[l * d * d..(l + 1) * d * d]);
+        put_mat(&mut blob, base, ll.wk, &ck.wk[l * d * kv..(l + 1) * d * kv]);
+        put_mat(&mut blob, base, ll.wv, &ck.wv[l * d * kv..(l + 1) * d * kv]);
+        put_mat(&mut blob, base, ll.wo, &ck.wo[l * d * d..(l + 1) * d * d]);
+        put_mat(&mut blob, base, ll.w1, &pad_rows(&ck.w1[l * d * h..(l + 1) * d * h]));
+        put_mat(&mut blob, base, ll.w3, &pad_rows(&ck.w3[l * d * h..(l + 1) * d * h]));
+        put_mat(&mut blob, base, ll.w2, &pad_cols(&ck.w2[l * h * d..(l + 1) * h * d]));
+    }
+    for i in 0..d {
+        wr_i32(&mut blob[lay.rms_final..], i, q16(ck.rms_final[i]));
+    }
+    put_mat(&mut blob, 0, lay.emb, &ck.token_embedding);
+
+    // RoPE (cos, sin) per position and frequency, as run.c computes the angle.
+    let hs = cfg.head_size();
+    for pos in 0..cfg.seq_len {
+        for f in 0..hs / 2 {
+            let freq = 1.0f64 / 10000f64.powf((2 * f) as f64 / hs as f64);
+            let val = pos as f64 * freq;
+            let i = (pos * (hs / 2) + f) * 2;
+            wr_i32(&mut blob[lay.rope..], i, (val.cos() * 1073741824.0).round() as i32);
+            wr_i32(&mut blob[lay.rope..], i + 1, (val.sin() * 1073741824.0).round() as i32);
+        }
+    }
+
+    let mut off = 0usize;
+    for (t, p) in pieces.iter().enumerate() {
+        wr_u32(&mut blob, lay.vocab_off + t * 4, off as u32);
+        blob[lay.vocab_bytes + off..lay.vocab_bytes + off + p.len()].copy_from_slice(p);
+        off += p.len();
+    }
+    wr_u32(&mut blob, lay.vocab_off + cfg.vocab * 4, off as u32);
+    blob
+}

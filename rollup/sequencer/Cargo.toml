@@ -44,6 +44,10 @@ solana-sysvar = "3.0.0"
 solana-sysvar-id = "3.0.0"
 solana-transaction = { version = "3.0.0", features = ["blake3", "verify"] }
 
+# The Neuron LLM core: sol_infer_attn_i8 runs its attention natively (bit-identical to the
+# bytecode the program would otherwise run).
+neuron-llm-core = { path = "../../llm/core" }
+
 bincode = "1.3"
 serde = "1"
 sha2 = "0.10"
@@ -51,3 +55,5 @@ thiserror = "2"
 
 [dev-dependencies]
 solana-compute-budget-interface = "3.0.0"
+# The Neuron LLM core (host features: checkpoint conversion and the integer reference).
+neuron-llm-core = { path = "../../llm/core", features = ["host"] }

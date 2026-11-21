@@ -1,0 +1,435 @@
+//! Integer-only Llama forward pass (llama2.c architecture: RMSNorm, RoPE, grouped-query
+//! attention, SwiGLU), one *unit* at a time so a token can span several transactions:
+//! a unit is one layer, or the final classifier for a position.
+
+use crate::{
+    fixed::{as_i8, as_i8_mut, div0, exp2_neg_q16, exp_q16, mul_div_q16, quantize, rd_i32, rescale, rmsnorm, sat32, silu, wr_i32, LOG2E_Q16},
+    layout::{MatView, Model, Session, DONE_EOS, DONE_FULL, MAX_HEAD_SIZE},
+    matmul::MatMul,
+};
+
+/// Working memory for one unit. Nothing in it survives between units: everything that
+/// must (the residual vector, the KV cache) lives in the session.
+pub struct Scratch<'a> {
+    pub x: &'a mut [i32],
+    pub xb: &'a mut [i32],
+    pub xb2: &'a mut [i32],
+    pub q: &'a mut [i32],
+    pub k: &'a mut [i32],
+    pub v: &'a mut [i32],
+    pub hb: &'a mut [i32],
+    pub hb2: &'a mut [i32],
+    pub att: &'a mut [i32],
+    pub acc: &'a mut [i32],
+    pub qa: &'a mut [i8],
+}
+
+impl<'a> Scratch<'a> {
+    /// (i32 elements, i8 elements) needed for `cfg` and sessions up to `max_seq`.
+    pub fn sizes(cfg: &crate::layout::Config, max_seq: usize) -> (usize, usize) {
+        let acc = cfg.vocab.max(cfg.hidden).max(cfg.dim).max(max_seq);
+        let i32s = 4 * cfg.dim + 2 * cfg.kv_dim() + 2 * cfg.hidden + max_seq + acc;
+        let i8s = cfg.dim.max(cfg.hidden).max(max_seq);
+        (i32s, i8s)
+    }
+
+    pub fn new(cfg: &crate::layout::Config, max_seq: usize, i32s: &'a mut [i32], i8s: &'a mut [i8]) -> Scratch<'a> {
+        let (d, kv, hd) = (cfg.dim, cfg.kv_dim(), cfg.hidden);
+        let (x, r) = i32s.split_at_mut(d);
+        let (xb, r) = r.split_at_mut(d);
+        let (xb2, r) = r.split_at_mut(d);
+        let (q, r) = r.split_at_mut(d);
+        let (k, r) = r.split_at_mut(kv);
+        let (v, r) = r.split_at_mut(kv);
+        let (hb, r) = r.split_at_mut(hd);
+        let (hb2, r) = r.split_at_mut(hd);
+        let (att, acc) = r.split_at_mut(max_seq);
+        Scratch { x, xb, xb2, q, k, v, hb, hb2, att, acc, qa: i8s }
+    }
+}
+
+/// Profiling hook: `mark(label)` is called after each stage of a unit, so an implementation
+/// can attribute the cost since the previous mark to `label`. `()` does nothing and
+/// compiles away; the program's `profile` build reads the compute meter.
+pub trait Probe {
+    #[inline(always)]
+    fn mark(&mut self, _label: &'static str) {}
+}
+
+impl Probe for () {}
+
+/// What one call to [`step`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Ran one transformer layer.
+    Layer,
+    /// Finished a prompt position (its next token is already known).
+    Prompt,
+    /// Generated a token.
+    Token(u32),
+    /// The session is finished (end of story, or the session is full).
+    Done,
+}
+
+/// Runs the next unit of work for the session.
+pub fn step<M: MatMul>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M) -> Step {
+    step_probed(model, ss, s, mm, &mut ())
+}
+
+/// [`step`], reporting the cost of each stage to `p`.
+pub fn step_probed<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> Step {
+    let cfg = model.cfg;
+    if ss.done() != 0 {
+        return Step::Done;
+    }
+    let pos = ss.pos();
+    let layer = ss.layer();
+    if layer < cfg.n_layers {
+        if layer == 0 {
+            embed(model, ss.token(pos), s.x);
+        } else {
+            ss.load_x(s.x);
+        }
+        p.mark("load x");
+        run_layer(model, ss, layer, pos, s, mm, p);
+        ss.store_x(s.x);
+        p.mark("store x");
+        ss.set_layer(layer + 1);
+        return Step::Layer;
+    }
+
+    let result = if pos + 1 < ss.n_prompt() {
+        // Prompt position: the next token is given, so the classifier is skipped.
+        Step::Prompt
+    } else {
+        ss.load_x(s.x);
+        p.mark("load x");
+        let next = classify(model, ss, s, mm, p);
+        if next == cfg.bos {
+            // BOS marks the end of a story.
+            ss.set_done(DONE_EOS);
+            return Step::Done;
+        }
+        if pos + 1 >= ss.max_seq() {
+            ss.set_done(DONE_FULL);
+            return Step::Done;
+        }
+        ss.set_token(pos + 1, next);
+        ss.set_n_tokens(pos + 2);
+        Step::Token(next)
+    };
+    ss.set_pos(pos + 1);
+    ss.set_layer(0);
+    result
+}
+
+/// x = embedding row of `tok`, dequantized to Q16.
+fn embed(model: &Model, tok: u32, x: &mut [i32]) {
+    let e = model.mat(0, model.lay.emb);
+    let t = tok as usize;
+    let m = rd_i32(e.m, t) as i64;
+    for (i, xi) in x.iter_mut().enumerate() {
+        *xi = sat32((e.w[i * e.n + t] as i64 * m * 127) >> 16);
+    }
+}
+
+/// out = W · x, for x already quantized to int8 with scale `amax`.
+fn matvec<M: MatMul>(mm: &mut M, xq: &[i8], amax: i32, w: &MatView, out: &mut [i32], acc: &mut [i32]) {
+    mm.matmul(&xq[..w.k], w.w, 1, w.k, w.n, &mut acc[..w.n], Some(w.s));
+    for j in 0..w.n {
+        out[j] = rescale(acc[j], rd_i32(w.m, j), amax);
+    }
+}
+
+fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos: usize, s: &mut Scratch, mm: &mut M, p: &mut P) {
+    let c = model.cfg;
+    let (dim, hs, kv_dim) = (c.dim, c.head_size(), c.kv_dim());
+    let base = model.lay.layer_base(l);
+    let ll = model.lay.layer;
+
+    // Attention: q, k, v from the normalized input.
+    rmsnorm(s.xb, s.x, model.bytes(base + ll.rms_att, dim * 4));
+    let amax = quantize(s.xb, &mut s.qa[..dim]);
+    p.mark("norm + quantize");
+    matvec(mm, s.qa, amax, &model.mat(base, ll.wq), s.q, s.acc);
+    matvec(mm, s.qa, amax, &model.mat(base, ll.wk), s.k, s.acc);
+    matvec(mm, s.qa, amax, &model.mat(base, ll.wv), s.v, s.acc);
+    p.mark("q k v matmuls");
+
+    // RoPE: rotate pairs of q (all heads) and k (kv heads) by position.
+    for i in (0..dim).step_by(2) {
+        let (cs, sn) = model.rope(pos, (i % hs) / 2);
+        let (cs, sn) = (cs as i64, sn as i64);
+        let (q0, q1) = (s.q[i] as i64, s.q[i + 1] as i64);
+        s.q[i] = sat32((q0 * cs - q1 * sn) >> 30);
+        s.q[i + 1] = sat32((q0 * sn + q1 * cs) >> 30);
+        if i < kv_dim {
+            let (k0, k1) = (s.k[i] as i64, s.k[i + 1] as i64);
+            s.k[i] = sat32((k0 * cs - k1 * sn) >> 30);
+            s.k[i + 1] = sat32((k0 * sn + k1 * cs) >> 30);
+        }
+    }
+    p.mark("rope");
+
+    // Append this position's k and v to the cache (int8, one scale per head vector). Keys go
+    // in transposed, with their sum and their scale pre-multiplied by the attention scale and
+    // log2(e), so scoring a position below is one multiply.
+    let attn2 = (c.attn_mult as i64 * LOG2E_Q16) >> 16;
+    let ms = ss.lay.max_seq;
+    for kvh in 0..c.n_kv_heads {
+        let base = ss.slot(l, kvh);
+        let lay = ss.lay;
+        let ka = quantize(&s.k[kvh * hs..(kvh + 1) * hs], &mut s.qa[..hs]);
+        let mut ksum: i32 = 0;
+        for d in 0..hs {
+            ss.buf[lay.kt + base * hs + d * ms + pos] = s.qa[d] as u8;
+            ksum += s.qa[d] as i32;
+        }
+        wr_i32(&mut ss.buf[lay.ks..], base + pos, ksum);
+        wr_i32(&mut ss.buf[lay.kam..], base + pos, sat32((ka as i64 * attn2) >> 16));
+        let va = quantize(&s.v[kvh * hs..(kvh + 1) * hs], as_i8_mut(&mut ss.buf[lay.vc + (base + pos) * hs..lay.vc + (base + pos + 1) * hs]));
+        wr_i32(&mut ss.buf[lay.va..], base + pos, va);
+    }
+    p.mark("kv cache write");
+
+    // Attention over positions 0..=pos, one head at a time (see `attend_head`).
+    let t_len = pos + 1;
+    for h in 0..c.n_heads {
+        let base = ss.slot(l, h / c.kv_mul());
+        let lay = ss.lay;
+        let aq = quantize(&s.q[h * hs..(h + 1) * hs], &mut s.qa[..hs]) as i64;
+        let head = Head {
+            q: &s.qa[..hs],
+            aq,
+            keys_t: as_i8(&ss.buf[lay.kt + base * hs..lay.kt + (base + ms) * hs]),
+            ksums: &ss.buf[lay.ks + base * 4..lay.ks + (base + ms) * 4],
+            kam: &ss.buf[lay.kam + base * 4..lay.kam + (base + t_len) * 4],
+            vals: &ss.buf[lay.vc + base * hs..lay.vc + (base + t_len) * hs],
+            vscale: &ss.buf[lay.va + base * 4..lay.va + (base + t_len) * 4],
+            hs,
+            ms,
+            t_len,
+        };
+        mm.attend(&head, s.acc, s.att, &mut s.xb[h * hs..(h + 1) * hs]);
+        p.mark("attention");
+    }
+
+    // Output projection and residual.
+    let amax = quantize(s.xb, &mut s.qa[..dim]);
+    matvec(mm, s.qa, amax, &model.mat(base, ll.wo), s.xb2, s.acc);
+    for i in 0..dim {
+        s.x[i] = sat32(s.x[i] as i64 + s.xb2[i] as i64);
+    }
+    p.mark("wo matmul");
+
+    // Feed-forward (SwiGLU) and residual.
+    rmsnorm(s.xb, s.x, model.bytes(base + ll.rms_ffn, dim * 4));
+    let amax = quantize(s.xb, &mut s.qa[..dim]);
+    p.mark("norm + quantize");
+    matvec(mm, s.qa, amax, &model.mat(base, ll.w1), s.hb, s.acc);
+    matvec(mm, s.qa, amax, &model.mat(base, ll.w3), s.hb2, s.acc);
+    p.mark("w1 w3 matmuls");
+    for i in 0..c.hidden {
+        s.hb[i] = sat32((silu(s.hb[i]) as i64 * s.hb2[i] as i64) >> 16);
+    }
+    let amax = quantize(s.hb, &mut s.qa[..c.hidden]);
+    p.mark("silu + quantize");
+    matvec(mm, s.qa, amax, &model.mat(base, ll.w2), s.xb, s.acc);
+    for i in 0..dim {
+        s.x[i] = sat32(s.x[i] as i64 + s.xb[i] as i64);
+    }
+    p.mark("w2 matmul");
+}
+
+/// One attention head over positions `0..t_len`, as stored in a session (see
+/// [`crate::layout::SessionLayout`]).
+pub struct Head<'a> {
+    /// The query, quantized to int8 (`hs` values), and its scale (Q16).
+    pub q: &'a [i8],
+    pub aq: i64,
+    /// Keys, transposed: `hs` rows of `ms` positions.
+    pub keys_t: &'a [i8],
+    /// Per-position key sums (`ms` LE i32); only the packed kernel reads them.
+    pub ksums: &'a [u8],
+    /// Per-position key scale × attention scale × log2(e) (`t_len` LE i32).
+    pub kam: &'a [u8],
+    /// Values, one int8 row of `hs` per position, and their scales (`t_len` LE i32).
+    pub vals: &'a [u8],
+    pub vscale: &'a [u8],
+    pub hs: usize,
+    pub ms: usize,
+    pub t_len: usize,
+}
+
+/// Attention for one head, flash style: scores in the base-2 exponent domain, unnormalized
+/// weights 2^(score − max), values summed in 64 bits, one division per output at the end.
+/// Writes `out[..hs]` (Q16). `dots` needs room for `ms` values, `att` for `t_len`.
+///
+/// This is the single definition of attention: the bytecode build runs it in the program,
+/// and the Neuron rollup's `sol_infer_attn_i8` syscall runs it natively.
+pub fn attend_head<M: MatMul>(mm: &mut M, h: &Head, dots: &mut [i32], att: &mut [i32], out: &mut [i32]) {
+    let (hs, t_len) = (h.hs, h.t_len);
+    assert!(hs <= MAX_HEAD_SIZE && t_len >= 1 && t_len <= h.ms && out.len() >= hs);
+    mm.matmul_cols(h.q, h.keys_t, hs, h.ms, t_len, &mut dots[..h.ms], Some(h.ksums));
+    let max = scores(&dots[..t_len], h.aq, h.kam, &mut att[..t_len]);
+    let mut acc = [0i64; MAX_HEAD_SIZE];
+    let total = if hs == 8 {
+        weighted_values_8(&att[..t_len], max, h.vals, h.vscale, &mut acc)
+    } else {
+        let mut total: i64 = 0;
+        for t in 0..t_len {
+            let e = exp2_neg_q16(max - att[t] as i64);
+            total += e;
+            let w = (e * rd_i32(h.vscale, t) as i64) >> 16;
+            for (a, &v) in acc[..hs].iter_mut().zip(&h.vals[t * hs..(t + 1) * hs]) {
+                *a += w * (v as i8) as i64;
+            }
+        }
+        total
+    };
+    // total >= 1.0 (the top position contributes 2^0), so the divisor is positive.
+    let den = 127 * total as u64;
+    for j in 0..hs {
+        out[j] = sat32(mul_div_q16(acc[j], den));
+    }
+}
+
+/// `att[t] = sat32(((dot[t]·aq >> 16) · kam[t]) >> 16)` (scores in the base-2 exponent
+/// domain), returning their maximum. Bounds are checked once, not per position.
+#[inline(never)]
+fn scores(dot: &[i32], aq: i64, kam: &[u8], att: &mut [i32]) -> i64 {
+    let n = dot.len();
+    assert!(att.len() >= n && kam.len() >= n * 4);
+    let mut max = i64::MIN;
+    for t in 0..n {
+        // SAFETY: t < n, checked above for all three slices.
+        unsafe {
+            let k = i32::from_le(core::ptr::read_unaligned(kam.as_ptr().add(t * 4) as *const i32)) as i64;
+            let sc = sat32((((*dot.get_unchecked(t) as i64 * aq) >> 16) * k) >> 16) as i64;
+            *att.get_unchecked_mut(t) = sc as i32;
+            if sc > max {
+                max = sc;
+            }
+        }
+    }
+    max
+}
+
+/// The attention value sum for 8-wide heads: `acc[j] = Σ_t w_t · v[t][j]` with
+/// `w_t = 2^(score_t − max) · vscale_t`. Same result as the generic loop, but each value row
+/// is one 8-byte load, the eight accumulators stay in registers, and positions whose weight
+/// rounds to zero are skipped (they would add exactly zero). Returns `Σ_t 2^(score_t − max)`.
+#[inline(never)]
+fn weighted_values_8(scores: &[i32], max: i64, vals: &[u8], vscale: &[u8], acc: &mut [i64; MAX_HEAD_SIZE]) -> i64 {
+    let n = scores.len();
+    assert!(vals.len() >= n * 8 && vscale.len() >= n * 4);
+    let (mut a0, mut a1, mut a2, mut a3, mut a4, mut a5, mut a6, mut a7) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
+    let mut total: i64 = 0;
+    for (t, &sc) in scores.iter().enumerate() {
+        let e = exp2_neg_q16(max - sc as i64);
+        if e == 0 {
+            continue;
+        }
+        total += e;
+        // SAFETY: t < n, and both slices were checked to hold n entries above.
+        let (vs, r) = unsafe {
+            (
+                i32::from_le(core::ptr::read_unaligned(vscale.as_ptr().add(t * 4) as *const i32)) as i64,
+                i64::from_le(core::ptr::read_unaligned(vals.as_ptr().add(t * 8) as *const i64)),
+            )
+        };
+        let w = (e * vs) >> 16;
+        // Byte j of the little-endian row, sign-extended: (r << (56 − 8j)) >> 56.
+        a0 += w * ((r << 56) >> 56);
+        a1 += w * ((r << 48) >> 56);
+        a2 += w * ((r << 40) >> 56);
+        a3 += w * ((r << 32) >> 56);
+        a4 += w * ((r << 24) >> 56);
+        a5 += w * ((r << 16) >> 56);
+        a6 += w * ((r << 8) >> 56);
+        a7 += w * (r >> 56);
+    }
+    acc[..8].copy_from_slice(&[a0, a1, a2, a3, a4, a5, a6, a7]);
+    total
+}
+
+/// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
+fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
+    let c = model.cfg;
+    rmsnorm(s.xb, s.x, model.bytes(model.lay.rms_final, c.dim * 4));
+    let amax = quantize(s.xb, &mut s.qa[..c.dim]);
+    let e = model.mat(0, model.lay.emb);
+    mm.matmul(&s.qa[..c.dim], e.w, 1, e.k, e.n, &mut s.acc[..e.n], Some(e.s));
+    p.mark("classifier matmul");
+    // Logits in Q16; the first maximum wins ties, as in llama2.c.
+    let mut best = 0;
+    let mut best_v = i32::MIN;
+    for j in 0..e.n {
+        let v = rescale(s.acc[j], rd_i32(e.m, j), amax);
+        s.acc[j] = v;
+        if v > best_v {
+            best_v = v;
+            best = j;
+        }
+    }
+    let (temp, min_p) = ss.sampling();
+    p.mark("logits + pick");
+    if temp == 0 {
+        return best as u32;
+    }
+    // Weights exp((l - max) / temp) in Q16 (the top token gets 1.0); drop those below min_p.
+    let mut total: u64 = 0;
+    for j in 0..e.n {
+        let z = div0((s.acc[j] as i64 - best_v as i64) << 16, temp as i64);
+        let w = exp_q16(z);
+        let w = if w < min_p as i64 { 0 } else { w };
+        s.acc[j] = w as i32;
+        total += w as u64;
+    }
+    // total >= 1.0 (the top token), so this is well defined.
+    let mut r = ss.next_random() % total;
+    for j in 0..e.n {
+        let w = s.acc[j] as u64;
+        if r < w {
+            return j as u32;
+        }
+        r -= w;
+    }
+    best as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::vec::Vec;
+
+    #[test]
+    fn weighted_values_8_matches_the_generic_loop() {
+        let mut x: u64 = 3;
+        let mut rnd = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x >> 33
+        };
+        for n in [1usize, 2, 7, 64, 255] {
+            // Scores spread over ~40 binary orders of magnitude, so many weights round to 0.
+            let scores: Vec<i32> = (0..n).map(|_| (rnd() % (40 << 16)) as i32 - (20 << 16)).collect();
+            let max = *scores.iter().max().unwrap() as i64;
+            let vals: Vec<u8> = (0..n * 8).map(|_| rnd() as u8).collect();
+            let vscale: Vec<u8> = (0..n).flat_map(|_| ((rnd() % (1 << 22)) as i32).to_le_bytes()).collect();
+
+            let mut want = [0i64; MAX_HEAD_SIZE];
+            let mut want_total = 0;
+            for t in 0..n {
+                let e = exp2_neg_q16(max - scores[t] as i64);
+                want_total += e;
+                let w = (e * rd_i32(&vscale, t) as i64) >> 16;
+                for j in 0..8 {
+                    want[j] += w * (vals[t * 8 + j] as i8) as i64;
+                }
+            }
+            let mut got = [0i64; MAX_HEAD_SIZE];
+            let total = weighted_values_8(&scores, max, &vals, &vscale, &mut got);
+            assert_eq!((total, &got[..8]), (want_total, &want[..8]), "n={n}");
+        }
+    }
+}

@@ -1,0 +1,562 @@
+//! The Neuron LLM end to end on the real SVM: upload the weights to an account, finalize
+//! (SHA-256 pinned on chain), then generate a story where every token is computed by the
+//! program. The on-chain tokens must equal the host's integer reference exactly.
+//!
+//! Two builds of the same program:
+//! - `neuron_llm.so`: plain bytecode, runs on stock Solana (mainnet).
+//! - `neuron_llm_rollup.so`: matmuls via `sol_infer` on the Neuron rollup.
+//!
+//! Needs `llm/fetch.sh` (weights) and `npm run llm:build-programs`. Run with
+//! `--nocapture` to see the story and the cost per token.
+
+mod common;
+
+use {
+    common::*,
+    neuron_llm_core::{
+        host::{convert::convert, generate_int, llama2c::Checkpoint, tokenizer::Tokenizer},
+        layout::{Model, Sampling, SessionLayout},
+        matmul::Reference,
+    },
+    neuron_sequencer::{Block, Rollup},
+    sha2::{Digest, Sha256},
+    solana_account::ReadableAccount,
+    solana_compute_budget_interface::ComputeBudgetInstruction,
+    solana_instruction::{AccountMeta, Instruction},
+    solana_keypair::Keypair,
+    solana_pubkey::Pubkey,
+    solana_rent::Rent,
+    solana_signer::Signer,
+    solana_system_interface::instruction::create_account,
+};
+
+const MODEL_HEADER: usize = 96;
+const SESSION_PREFIX: usize = 32;
+/// Keeps every write transaction under Solana's 1,232-byte packet limit.
+const CHUNK: usize = 960;
+const TX_CU_LIMIT: u32 = 1_400_000;
+
+fn model_blob() -> Vec<u8> {
+    let ck = Checkpoint::parse(&read_program("llm/weights/stories260K.bin")).expect("checkpoint");
+    let tok = Tokenizer::parse(&read_program("llm/weights/tok512.bin"), ck.shape.vocab).expect("tokenizer");
+    convert(&ck, &tok)
+}
+
+struct Env {
+    rollup: Rollup,
+    payer: Keypair,
+    program: Pubkey,
+    model: Keypair,
+}
+
+fn ix(program: Pubkey, tag: u8, body: &[u8], accounts: Vec<AccountMeta>) -> Instruction {
+    let mut data = vec![tag];
+    data.extend_from_slice(body);
+    Instruction::new_with_bytes(program, &data, accounts)
+}
+
+fn one(ixs: &[Instruction], extra: &[&Keypair], e: &mut Env) -> Block {
+    let t = tx(&e.rollup, &e.payer, ixs, extra);
+    e.rollup.produce_block(vec![t])
+}
+
+/// Deploys `so` and uploads + finalizes the model. Returns the env and the write tx count.
+fn setup(so: &str, blob: &[u8]) -> (Env, usize) {
+    let mut rollup = Rollup::new(GENESIS);
+    let payer = keypair(9);
+    rollup.airdrop(&payer.pubkey(), 10_000 * SOL);
+    let program = Pubkey::new_from_array([77; 32]);
+    rollup.deploy_program(program, &read_program(so));
+    let model = keypair(10);
+    let mut e = Env { rollup, payer, program, model };
+
+    let space = MODEL_HEADER + blob.len();
+    let (model_key, payer_key) = (e.model.pubkey(), e.payer.pubkey());
+    let accts = move || vec![AccountMeta::new(model_key, false), AccountMeta::new_readonly(payer_key, true)];
+    let init = [
+        create_account(&e.payer.pubkey(), &e.model.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(e.program, 0, &(blob.len() as u32).to_le_bytes(), accts()),
+    ];
+    let model_kp = keypair(10);
+    let b = one(&init, &[&model_kp], &mut e);
+    assert_ok(&b, 0);
+
+    // Upload in packet-sized writes, many per block.
+    let writes: Vec<_> = blob
+        .chunks(CHUNK)
+        .enumerate()
+        .map(|(i, c)| {
+            let mut body = ((i * CHUNK) as u32).to_le_bytes().to_vec();
+            body.extend_from_slice(c);
+            let t = tx(&e.rollup, &e.payer, &[ix(e.program, 1, &body, accts())], &[]);
+            assert!(bincode_len(&t) <= 1232, "write tx is {} bytes", bincode_len(&t));
+            t
+        })
+        .collect();
+    let n_writes = writes.len();
+    // Each write requests the default 200K CU, and a block holds 48M.
+    for batch in writes.chunks(200) {
+        let b = e.rollup.produce_block(batch.to_vec());
+        for i in 0..b.transactions.len() {
+            assert_ok(&b, i);
+        }
+    }
+    let b = one(&[ix(e.program, 2, &[], accts())], &[], &mut e);
+    assert_ok(&b, 0);
+    assert!(b.transactions[0].logs.iter().any(|l| l.contains("Neuron LLM model: dim 64 hidden 176 layers 5")));
+
+    // The account holds exactly the blob, locked with its SHA-256.
+    let acct = e.rollup.get_account(&e.model.pubkey()).unwrap();
+    let data = acct.data();
+    assert_eq!(&data[MODEL_HEADER..], blob);
+    assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 1, "finalized");
+    assert_eq!(&data[48..80], Sha256::digest(blob).as_slice());
+    (e, n_writes)
+}
+
+fn bincode_len(t: &solana_transaction::Transaction) -> usize {
+    bincode::serialize(t).unwrap().len()
+}
+
+fn start_body(max_seq: u16, s: Sampling, prompt: &[u16]) -> Vec<u8> {
+    let mut b = max_seq.to_le_bytes().to_vec();
+    b.extend_from_slice(&s.temp_q16.to_le_bytes());
+    b.extend_from_slice(&s.min_p_q16.to_le_bytes());
+    b.extend_from_slice(&s.seed.to_le_bytes());
+    for t in prompt {
+        b.extend_from_slice(&t.to_le_bytes());
+    }
+    b
+}
+
+struct Run {
+    tokens: Vec<u32>,
+    text: String,
+    step_txs: usize,
+    total_cu: u64,
+    max_tx_cu: u64,
+}
+
+/// Starts a session and sends Step transactions until it's done.
+fn generate(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, prompt: &[u16]) -> Run {
+    let cfg = Model::parse(blob).unwrap().cfg;
+    let session = keypair(11);
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, sampling, prompt),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    let b = one(&start, &[&session], e);
+    assert_ok(&b, 0);
+
+    let mut run = Run { tokens: vec![], text: String::new(), step_txs: 0, total_cu: 0, max_tx_cu: 0 };
+    let step = [
+        ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+        ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
+    ];
+    let trace = std::env::var("LLM_TRACE").is_ok();
+    loop {
+        let b = one(&step, &[], e);
+        if trace {
+            let t = &b.transactions[0];
+            let summary = t.logs.iter().find(|l| l.contains("Program log: units ")).cloned().unwrap_or_else(|| format!("{:?}", t.status));
+            println!("step tx {}: {} CU, {}", run.step_txs, t.compute_units, summary);
+        }
+        assert_ok(&b, 0);
+        let t = &b.transactions[0];
+        run.step_txs += 1;
+        run.total_cu += t.compute_units;
+        run.max_tx_cu = run.max_tx_cu.max(t.compute_units);
+        for l in &t.logs {
+            if let Some(piece) = l.strip_prefix("Program log: ") {
+                if !piece.starts_with("units ") {
+                    run.text.push_str(piece);
+                }
+            }
+        }
+        let summary = t.logs.iter().find(|l| l.contains("Program log: units ")).expect("summary log");
+        if summary.ends_with("done 1") || summary.ends_with("done 2") {
+            break;
+        }
+        assert!(run.step_txs < 10_000, "runaway");
+    }
+
+    let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+    let body = &acct.data()[SESSION_PREFIX..];
+    let lay = SessionLayout::new(&cfg, max_seq).unwrap();
+    let n_tokens = u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize;
+    run.tokens = (prompt.len()..n_tokens).map(|i| u16::from_le_bytes([body[lay.tokens + 2 * i], body[lay.tokens + 2 * i + 1]]) as u32).collect();
+    run.text = run.text.replace("\\n", "\n");
+    run
+}
+
+fn report(label: &str, n_writes: usize, blob: &[u8], r: &Run) {
+    let n = r.tokens.len().max(1) as f64;
+    println!(
+        "\n[{label}] model {} bytes in {n_writes} write txs; {} tokens in {} step txs\n  \
+         {:.0} CU per token, {:.2} txs per token, max {} CU in one tx\n  story: {}\n",
+        blob.len(),
+        r.tokens.len(),
+        r.step_txs,
+        r.total_cu as f64 / n,
+        r.step_txs as f64 / n,
+        r.max_tx_cu,
+        r.text.trim().replace('\n', " / ")
+    );
+}
+
+#[test]
+fn llm_on_the_rollup_matches_the_host_reference() {
+    let blob = model_blob();
+    let (mut e, n_writes) = setup("rollup/target/deploy/neuron_llm_rollup.so", &blob);
+    let prompt = [1u16]; // BOS: the model writes a story from nothing, like llama2.c's `run -t 0`.
+    let max_seq = 256;
+    let r = generate(&mut e, &blob, max_seq, Sampling::GREEDY, &prompt);
+    let want = generate_int(&blob, &prompt, max_seq, Sampling::GREEDY, &mut Reference);
+    assert_eq!(r.tokens, want.tokens, "on-chain tokens differ from the host reference");
+    assert!(r.text.starts_with("Once upon a time, there was a little girl named Lily."), "{}", r.text);
+    report("rollup, sol_infer", n_writes, &blob, &r);
+}
+
+#[test]
+fn llm_in_plain_bytecode_matches_the_host_reference() {
+    // Exactly what stock Solana would run: no sol_infer, 1.4M CU per transaction.
+    let blob = model_blob();
+    let (mut e, n_writes) = setup("rollup/target/deploy/neuron_llm.so", &blob);
+    let prompt = [1u16];
+    // The full context: the latest positions are the costliest, so this exercises the
+    // program's per-unit cost estimate where its margin is smallest.
+    let max_seq = 256;
+    let r = generate(&mut e, &blob, max_seq, Sampling::GREEDY, &prompt);
+    let want = generate_int(&blob, &prompt, max_seq, Sampling::GREEDY, &mut Reference);
+    assert_eq!(r.tokens, want.tokens, "on-chain tokens differ from the host reference");
+    report("plain bytecode (mainnet-compatible)", n_writes, &blob, &r);
+}
+
+#[test]
+fn llm_sampling_is_reproducible_on_chain() {
+    let blob = model_blob();
+    let (mut e, _) = setup("rollup/target/deploy/neuron_llm_rollup.so", &blob);
+    let tok = Tokenizer::parse(&read_program("llm/weights/tok512.bin"), 512).unwrap();
+    let prompt: Vec<u16> = tok.encode("Once upon a time, there was a robot", true).iter().map(|&t| t as u16).collect();
+    let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 7 }; // temp 0.8, min-p 0.1
+    let r = generate(&mut e, &blob, 160, sampling, &prompt);
+    let want = generate_int(&blob, &prompt, 160, sampling, &mut Reference);
+    assert_eq!(r.tokens, want.tokens);
+    println!("\n[sampled, seed 7] {}\n", r.text.trim().replace('\n', " / "));
+}
+
+#[test]
+fn llm_model_is_locked_and_authority_checked() {
+    let blob = model_blob();
+    let (mut e, _) = setup("rollup/target/deploy/neuron_llm_rollup.so", &blob);
+    let model_key = e.model.pubkey();
+    let accts = move |who: Pubkey| vec![AccountMeta::new(model_key, false), AccountMeta::new_readonly(who, true)];
+
+    // No writes after finalize, even by the authority.
+    let mut body = 0u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0xFF; 8]);
+    let b = one(&[ix(e.program, 1, &body, accts(e.payer.pubkey()))], &[], &mut e);
+    assert!(b.transactions[0].status.is_err(), "write after finalize must fail");
+    let b = one(&[ix(e.program, 2, &[], accts(e.payer.pubkey()))], &[], &mut e);
+    assert!(b.transactions[0].status.is_err(), "finalize twice must fail");
+
+    // A second model, still loading: a stranger can't write to it.
+    let other = keypair(12);
+    let stranger = keypair(13);
+    e.rollup.airdrop(&stranger.pubkey(), 10 * SOL);
+    let space = MODEL_HEADER + 64;
+    let init = [
+        create_account(&e.payer.pubkey(), &other.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(e.program, 0, &64u32.to_le_bytes(), vec![AccountMeta::new(other.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)]),
+    ];
+    let b = one(&init, &[&other], &mut e);
+    assert_ok(&b, 0);
+    let mut body = 0u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&[1; 8]);
+    let w = ix(e.program, 1, &body, vec![AccountMeta::new(other.pubkey(), false), AccountMeta::new_readonly(stranger.pubkey(), true)]);
+    let b = one(&[w], &[&stranger], &mut e);
+    assert!(b.transactions[0].status.is_err(), "stranger write must fail");
+
+    // A session can't be started against a model that isn't finalized.
+    let session = keypair(14);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, 16).unwrap().len;
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(16, Sampling::GREEDY, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(other.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    let b = one(&start, &[&session], &mut e);
+    assert!(b.transactions[0].status.is_err(), "session on an unfinalized model must fail");
+}
+
+/// Runs one unit per transaction and compares the whole session account with the host
+/// after every unit, so any divergence is caught at the exact layer where it happens.
+fn lockstep<M: neuron_llm_core::matmul::MatMul>(so: &str, mm: &mut M, units: usize) -> Vec<u64> {
+    use neuron_llm_core::{
+        forward::{step, Scratch},
+        layout::Session,
+    };
+    let blob = model_blob();
+    let (mut e, _) = setup(so, &blob);
+    let model = Model::parse(&blob).unwrap();
+    let max_seq = 32;
+    let session = keypair(11);
+    let lay = SessionLayout::new(&model.cfg, max_seq).unwrap();
+    let space = SESSION_PREFIX + lay.len;
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, Sampling::GREEDY, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+
+    let mut host = vec![0u8; lay.len];
+    let mut ss = Session::init(model.cfg, &mut host, max_seq, &[1], Sampling::GREEDY, &e.model.pubkey().to_bytes()).unwrap();
+    let (ni, nb) = Scratch::sizes(&model.cfg, max_seq);
+    let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
+    let mut s = Scratch::new(&model.cfg, max_seq, &mut i32s, &mut i8s);
+    let step_ix = [
+        ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+        ix(e.program, 4, &[&1u16.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
+    ];
+    let mut costs = vec![];
+    for u in 0..units {
+        step(&model, &mut ss, &mut s, mm);
+        let b = one(&step_ix, &[], &mut e);
+        assert_ok(&b, 0);
+        costs.push(b.transactions[0].compute_units);
+        let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+        let chain = &acct.data()[SESSION_PREFIX..];
+        if let Some(i) = (0..lay.len).find(|&i| chain[i] != ss.buf[i]) {
+            let region = [("header", 0), ("x", lay.x), ("tokens", lay.tokens), ("keys (transposed)", lay.kt), ("values", lay.vc), ("key sums", lay.ks), ("key scales", lay.kam), ("value scales", lay.va)]
+                .iter()
+                .rev()
+                .find(|(_, at)| i >= *at)
+                .unwrap()
+                .0;
+            panic!("unit {u}: session differs from the host first at byte {i} ({region}); CU per unit so far {costs:?}");
+        }
+    }
+    costs
+}
+
+#[test]
+fn llm_every_unit_matches_the_host_on_the_rollup() {
+    let costs = lockstep("rollup/target/deploy/neuron_llm_rollup.so", &mut Reference, 14);
+    println!("\n[rollup] CU per unit (5 layers + classifier per token): {costs:?}\n");
+}
+
+#[test]
+fn llm_every_unit_matches_the_host_in_bytecode() {
+    let costs = lockstep("rollup/target/deploy/neuron_llm.so", &mut neuron_llm_core::matmul::Packed, 14);
+    println!("\n[bytecode] CU per unit (5 layers + classifier per token): {costs:?}\n");
+}
+
+/// Per-stage compute for one full token (5 layers + classifier) at a given position, from the
+/// `profile` builds. `cargo test --release --test llm profile -- --ignored --nocapture`.
+fn profile_token(so: &str, at: usize) -> (Vec<(String, u64, u64)>, u64) {
+    let blob = model_blob();
+    let (mut e, _) = setup(so, &blob);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let max_seq = 256;
+    let session = keypair(11);
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, Sampling::GREEDY, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+    let step = |units: u16, e: &Env| {
+        [
+            ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+            ix(e.program, 4, &[&units.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
+        ]
+    };
+    let state = |e: &Env| {
+        let a = e.rollup.get_account(&session.pubkey()).unwrap();
+        let b = &a.data()[SESSION_PREFIX..];
+        (u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize, u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize)
+    };
+    // Advance to `at` (fast), then to a token boundary (one unit at a time).
+    while state(&e).0 < at {
+        let ixs = step(u16::MAX, &e);
+        assert_ok(&one(&ixs, &[], &mut e), 0);
+    }
+    while state(&e).1 != 0 {
+        let ixs = step(1, &e);
+        assert_ok(&one(&ixs, &[], &mut e), 0);
+    }
+    let mut stages: Vec<(String, u64, u64)> = vec![];
+    let mut total = 0;
+    for _ in 0..=cfg.n_layers {
+        let ixs = step(1, &e);
+        let b = one(&ixs, &[], &mut e);
+        assert_ok(&b, 0);
+        total += b.transactions[0].compute_units;
+        for l in &b.transactions[0].logs {
+            if let Some(rest) = l.strip_prefix("Program log: prof|") {
+                let f: Vec<&str> = rest.split('|').collect();
+                let (cu, marks): (u64, u64) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+                match stages.iter_mut().find(|s| s.0 == f[0]) {
+                    Some(s) => {
+                        s.1 += cu;
+                        s.2 += marks;
+                    }
+                    None => stages.push((f[0].to_string(), cu, marks)),
+                }
+            }
+        }
+    }
+    stages.sort_by(|a, b| b.1.cmp(&a.1));
+    (stages, total)
+}
+
+#[test]
+#[ignore]
+fn llm_profile() {
+    for (label, so) in [("plain bytecode", "rollup/target/deploy/neuron_llm_profile.so"), ("rollup sol_infer", "rollup/target/deploy/neuron_llm_rollup_profile.so")] {
+        for at in [2, 200] {
+            let (stages, total) = profile_token(so, at);
+            println!("\n[{label}] one token at position ~{at}: {total} CU in 6 single-unit txs");
+            let sum: u64 = stages.iter().map(|s| s.1).sum();
+            for (name, cu, marks) in &stages {
+                println!("  {:>9} CU {:>5.1}%  {name} ({marks} marks)", cu, *cu as f64 * 100.0 / sum as f64);
+            }
+        }
+    }
+}
+
+/// Step transactions don't name a position, so many can run back to back in one block: each
+/// continues where the previous one stopped. A trailing nonce (ignored by the program) keeps
+/// them distinct. The story must still match the host exactly.
+#[test]
+fn llm_many_steps_per_block() {
+    let blob = model_blob();
+    let (mut e, _) = setup("rollup/target/deploy/neuron_llm_rollup.so", &blob);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let max_seq = 256;
+    let session = keypair(11);
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, Sampling::GREEDY, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+
+    let per_block: u32 = std::env::var("LLM_PER_BLOCK").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    let mut nonce = 0u32;
+    let mut exec = std::time::Duration::ZERO;
+    let mut blocks = 0;
+    let mut per_block_tokens = vec![];
+    loop {
+        let txs: Vec<_> = (0..per_block)
+            .map(|_| {
+                nonce += 1;
+                let body = [&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes(), &nonce.to_le_bytes()].concat();
+                let ixs = [
+                    ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+                    ix(e.program, 4, &body, vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
+                ];
+                tx(&e.rollup, &e.payer, &ixs, &[])
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let b = e.rollup.produce_block(txs);
+        exec += t0.elapsed();
+        blocks += 1;
+        let mut toks = 0;
+        for i in 0..b.transactions.len() {
+            assert_ok(&b, i);
+            let s = b.transactions[i].logs.iter().find(|l| l.contains("Program log: units ")).unwrap();
+            toks += s.split_whitespace().nth(5).unwrap().parse::<usize>().unwrap();
+        }
+        per_block_tokens.push(toks);
+        let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+        if u32::from_le_bytes(acct.data()[SESSION_PREFIX + 24..SESSION_PREFIX + 28].try_into().unwrap()) != 0 {
+            break;
+        }
+        assert!(blocks < 1000);
+    }
+    let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+    let body = &acct.data()[SESSION_PREFIX..];
+    let lay = SessionLayout::new(&cfg, max_seq).unwrap();
+    let n = u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize;
+    let tokens: Vec<u32> = (1..n).map(|i| u16::from_le_bytes([body[lay.tokens + 2 * i], body[lay.tokens + 2 * i + 1]]) as u32).collect();
+    let want = generate_int(&blob, &[1], max_seq, Sampling::GREEDY, &mut Reference);
+    assert_eq!(tokens, want.tokens);
+    let full: Vec<_> = per_block_tokens.iter().take(per_block_tokens.len() - 1).collect();
+    println!(
+        "\n[{per_block} step txs per block] {} tokens in {blocks} blocks; tokens per block (full blocks): min {} max {}; \
+         block production {:.0} ms total, {:.0} tokens/s of sequencer time\n",
+        tokens.len(),
+        full.iter().copied().min().unwrap_or(&0),
+        full.iter().copied().max().unwrap_or(&0),
+        exec.as_secs_f64() * 1e3,
+        tokens.len() as f64 / exec.as_secs_f64()
+    );
+}
+
+/// Compute per unit (one per transaction) across a whole story in the bytecode build, to
+/// calibrate the program's cost estimate. `--ignored --nocapture`; prints CSV.
+#[test]
+#[ignore]
+fn llm_bytecode_unit_costs() {
+    let blob = model_blob();
+    let (mut e, _) = setup("rollup/target/deploy/neuron_llm.so", &blob);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let max_seq: usize = std::env::var("LLM_MAX_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
+    let session = keypair(11);
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 3 };
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, sampling, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+    println!("pos,unit,cu");
+    for i in 0u32.. {
+        let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+        let b = &acct.data()[SESSION_PREFIX..];
+        let (pos, layer, done) = (u32::from_le_bytes(b[8..12].try_into().unwrap()), u32::from_le_bytes(b[12..16].try_into().unwrap()), u32::from_le_bytes(b[24..28].try_into().unwrap()));
+        if done != 0 {
+            break;
+        }
+        let ixs = [
+            ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+            ix(e.program, 4, &[&1u16.to_le_bytes()[..], &0u32.to_le_bytes(), &i.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
+        ];
+        let blk = one(&ixs, &[], &mut e);
+        assert_ok(&blk, 0);
+        println!("{pos},{layer},{}", blk.transactions[0].compute_units);
+    }
+}

@@ -21,6 +21,10 @@
 
 use {
     agave_syscalls::create_program_runtime_environment_v1,
+    neuron_llm_core::{
+        forward::{attend_head, Head},
+        matmul::Reference,
+    },
     solana_program_runtime::{execution_budget::SVMTransactionExecutionBudget, invoke_context::InvokeContext},
     solana_sbpf::{
         declare_builtin_function,
@@ -31,6 +35,7 @@ use {
 };
 
 pub const SOL_INFER_MATMUL_I8: &str = "sol_infer_matmul_i8";
+pub const SOL_INFER_ATTN_I8: &str = "sol_infer_attn_i8";
 
 /// Fixed cost per call (argument checks, memory translation).
 pub const INFER_BASE_CU: u64 = 100;
@@ -57,6 +62,8 @@ pub enum InferError {
     OutputTooLarge(u128),
     #[error("sol_infer: unsupported flags {0:#x} (must be 0)")]
     UnsupportedFlags(u64),
+    #[error("sol_infer_attn: head size {hs}, {ms} cache positions, {t_len} attended: need 1 <= hs <= 64, 1 <= t_len <= ms <= 4096")]
+    BadAttention { hs: u32, ms: u32, t_len: u32 },
 }
 
 /// Validate dims; returns the number of multiply-adds. Exact for any u32 inputs
@@ -122,6 +129,76 @@ pub fn matmul_i8_into(a: &[i8], b: &[i8], m: usize, k: usize, n: usize, out: &mu
     }
 }
 
+// ---- sol_infer_attn_i8 -------------------------------------------------------------
+//
+// One attention head of the Neuron LLM (`neuron_llm_core::forward::attend_head`), run
+// natively. The program's bytecode build runs the same function in the VM, so both give
+// identical results. Arguments are a 72-byte struct in VM memory (all little-endian):
+//
+//   q, keys_t, kam, vals, vscale, out   six u64 VM addresses
+//   aq                                  i64, the query's scale (Q16)
+//   hs, ms, t_len, flags                u32: head size, cache positions, attended positions, 0
+//
+//   q      hs int8                  keys_t  hs rows of ms int8 (only the first t_len read)
+//   kam    t_len i32                vals    t_len × hs int8         vscale  t_len i32
+//   out    hs i32 (written, Q16)
+
+pub const ATTN_ARGS_LEN: u64 = 72;
+/// Per attended position: 2·hs multiply-adds (scores and values) plus the equivalent of 16
+/// for the exponent and normalization, charged at `MACS_PER_CU`.
+pub const ATTN_EXP_MACS: u64 = 16;
+pub const MAX_ATTN_HEAD: u32 = 64;
+pub const MAX_ATTN_POSITIONS: u32 = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttnArgs {
+    pub q: u64,
+    pub keys_t: u64,
+    pub kam: u64,
+    pub vals: u64,
+    pub vscale: u64,
+    pub out: u64,
+    pub aq: i64,
+    pub hs: u32,
+    pub ms: u32,
+    pub t_len: u32,
+    pub flags: u32,
+}
+
+impl AttnArgs {
+    pub fn parse(b: &[u8]) -> AttnArgs {
+        let u64_at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        AttnArgs {
+            q: u64_at(0),
+            keys_t: u64_at(8),
+            kam: u64_at(16),
+            vals: u64_at(24),
+            vscale: u64_at(32),
+            out: u64_at(40),
+            aq: u64_at(48) as i64,
+            hs: u32_at(56),
+            ms: u32_at(60),
+            t_len: u32_at(64),
+            flags: u32_at(68),
+        }
+    }
+
+    pub fn check(&self) -> Result<(), InferError> {
+        check_flags(self.flags as u64)?;
+        let ok = (1..=MAX_ATTN_HEAD).contains(&self.hs) && (1..=MAX_ATTN_POSITIONS).contains(&self.ms) && (1..=self.ms).contains(&self.t_len);
+        if ok {
+            Ok(())
+        } else {
+            Err(InferError::BadAttention { hs: self.hs, ms: self.ms, t_len: self.t_len })
+        }
+    }
+}
+
+pub fn attn_cost(hs: u32, t_len: u32) -> u64 {
+    INFER_BASE_CU + (t_len as u64 * (2 * hs as u64 + ATTN_EXP_MACS)).div_ceil(MACS_PER_CU)
+}
+
 type SyscallError = Box<dyn std::error::Error>;
 
 /// Copy `len` bytes out of VM memory.
@@ -173,6 +250,55 @@ declare_builtin_function!(
     }
 );
 
+fn vm_add(base: u64, off: u64) -> Result<u64, SyscallError> {
+    base.checked_add(off).ok_or_else(|| "sol_infer_attn: address overflow".into())
+}
+
+declare_builtin_function!(
+    /// One attention head of the Neuron LLM; see the argument layout above.
+    SyscallInferAttnI8,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        args_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        let a = AttnArgs::parse(&read_vm(memory_mapping, args_addr, ATTN_ARGS_LEN)?);
+        a.check()?;
+        // Charge before doing the work.
+        invoke_context.consume_checked(attn_cost(a.hs, a.t_len))?;
+
+        let (hs, ms, t) = (a.hs as u64, a.ms as u64, a.t_len as u64);
+        // Map the output first: a call whose output isn't writable VM memory fails here.
+        let out_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Store, a.out, hs * 4))?;
+        // Inputs are copied out, so overlapping buffers stay well defined. Of the keys, only
+        // the first t_len positions of each row are read (a compact hs × t_len copy).
+        let q: Vec<i8> = read_vm(memory_mapping, a.q, hs)?.into_iter().map(|x| x as i8).collect();
+        let mut keys = Vec::with_capacity((hs * t) as usize);
+        for d in 0..hs {
+            keys.extend(read_vm(memory_mapping, vm_add(a.keys_t, d * ms)?, t)?.into_iter().map(|x| x as i8));
+        }
+        let kam = read_vm(memory_mapping, a.kam, t * 4)?;
+        let vals = read_vm(memory_mapping, a.vals, t * hs)?;
+        let vscale = read_vm(memory_mapping, a.vscale, t * 4)?;
+
+        let head = Head { q: &q, aq: a.aq, keys_t: &keys, ksums: &[], kam: &kam, vals: &vals, vscale: &vscale, hs: hs as usize, ms: t as usize, t_len: t as usize };
+        let (mut dots, mut att) = (vec![0i32; t as usize], vec![0i32; t as usize]);
+        let mut out = [0i32; MAX_ATTN_HEAD as usize];
+        attend_head(&mut Reference, &head, &mut dots, &mut att, &mut out[..hs as usize]);
+        // SAFETY: `map` checked that [out, out + hs·4) is a writable VM region; nothing else
+        // touches VM memory while the syscall runs, and the inputs were copied above.
+        let dst = unsafe { std::slice::from_raw_parts_mut(out_host as *mut u8, (hs * 4) as usize) };
+        for (d, v) in dst.chunks_exact_mut(4).zip(&out) {
+            d.copy_from_slice(&v.to_le_bytes());
+        }
+        Ok(0)
+    }
+);
+
 /// The standard Solana syscall set for this feature set, plus Neuron's `sol_infer` syscalls.
 pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<InvokeContext<'static>> {
     let budget = SVMTransactionExecutionBudget::new_with_defaults(feature_set.raise_cpi_nesting_limit_to_8);
@@ -180,6 +306,8 @@ pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<Invoke
         .expect("standard syscalls register");
     env.register_function(SOL_INFER_MATMUL_I8, SyscallInferMatmulI8::vm)
         .expect("sol_infer_matmul_i8 registers");
+    env.register_function(SOL_INFER_ATTN_I8, SyscallInferAttnI8::vm)
+        .expect("sol_infer_attn_i8 registers");
     env
 }
 
@@ -237,6 +365,34 @@ mod tests {
         assert_eq!(check_flags(0), Ok(()));
         assert_eq!(check_flags(1), Err(InferError::UnsupportedFlags(1)));
         assert_eq!(check_flags(u64::MAX), Err(InferError::UnsupportedFlags(u64::MAX)));
+    }
+
+    #[test]
+    fn attention_args_are_checked() {
+        let ok = AttnArgs { q: 0, keys_t: 0, kam: 0, vals: 0, vscale: 0, out: 0, aq: 1, hs: 8, ms: 256, t_len: 1, flags: 0 };
+        assert_eq!(ok.check(), Ok(()));
+        assert_eq!(AttnArgs { t_len: 256, ..ok }.check(), Ok(()));
+        for bad in [AttnArgs { hs: 0, ..ok }, AttnArgs { hs: 65, ..ok }, AttnArgs { ms: 0, t_len: 0, ..ok }, AttnArgs { ms: 4097, ..ok }, AttnArgs { t_len: 0, ..ok }, AttnArgs { t_len: 257, ..ok }] {
+            assert!(matches!(bad.check(), Err(InferError::BadAttention { .. })), "{bad:?}");
+        }
+        assert_eq!(AttnArgs { flags: 1, ..ok }.check(), Err(InferError::UnsupportedFlags(1)));
+        // Round trip through the byte layout.
+        let mut b = vec![];
+        for v in [1u64, 2, 3, 4, 5, 6, (-7i64) as u64] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [8u32, 256, 9, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(b.len() as u64, ATTN_ARGS_LEN);
+        assert_eq!(AttnArgs::parse(&b), AttnArgs { q: 1, keys_t: 2, kam: 3, vals: 4, vscale: 5, out: 6, aq: -7, hs: 8, ms: 256, t_len: 9, flags: 0 });
+    }
+
+    #[test]
+    fn attention_cost_scales_with_positions() {
+        assert_eq!(attn_cost(8, 1), INFER_BASE_CU + 1);
+        assert_eq!(attn_cost(8, 200), INFER_BASE_CU + 100);
+        assert_eq!(attn_cost(64, 4096), INFER_BASE_CU + 4096 * 144 / 64);
     }
 
     #[test]

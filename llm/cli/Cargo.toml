@@ -1,0 +1,10 @@
+[package]
+name = "neuron-llm"
+version = "0.1.0"
+description = "Host tools for the Neuron LLM: convert a checkpoint, run the float and integer references"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+neuron-llm-core = { path = "../core", features = ["host"] }

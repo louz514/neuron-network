@@ -1,0 +1,42 @@
+[package]
+name = "neuron_llm"
+version = "0.1.0"
+description = "The Neuron LLM: a language model whose weights live in a Solana account and whose every token is computed by this program"
+edition = "2021"
+# Solana platform-tools v1.51 ships rustc/cargo 1.84.
+rust-version = "1.84"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# Use the Neuron rollup's sol_infer_matmul_i8 syscall for matmuls. Without it the program
+# uses plain bytecode (the packed kernel) and runs on stock Solana, mainnet included.
+sol-infer = []
+# Log the compute spent in each stage of a layer (for optimization work, not deployment).
+profile = []
+# Checked by the entrypoint! macro.
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+neuron-llm-core = { path = "../../../llm/core" }
+solana-account-info = "2.3"
+solana-define-syscall = "2.3"
+solana-msg = "2.2"
+solana-program-entrypoint = "2.3"
+solana-program-error = "2.2"
+solana-pubkey = "2.4"
+solana-sha256-hasher = "2.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+overflow-checks = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
+
+# Standalone: not part of the rollup (host) workspace.
+[workspace]

@@ -1,0 +1,488 @@
+//! Byte layouts shared by the converter, the host reference and the on-chain program:
+//!
+//! - **Model blob** (`NLM1`): config header, then int8 weights with per-column scales,
+//!   RoPE tables and the vocabulary. This is exactly what gets uploaded to a model account.
+//! - **Session** (`NSS1`): one generation in progress: position, tokens, the residual
+//!   vector between layers, and the int8 key/value cache.
+//!
+//! Every matrix is stored `k × n` row-major (inputs × outputs), the layout
+//! `sol_infer_matmul_i8` takes, with per-output-column int8 scales:
+//! `m[j] = round(amax_j / 127² · 2³²)` and column sums `s[j] = Σ_t w[t][j]`.
+
+use crate::fixed::{rd_i32, rd_u32, wr_u32};
+
+pub const MODEL_MAGIC: [u8; 4] = *b"NLM1";
+pub const SESSION_MAGIC: [u8; 4] = *b"NSS1";
+pub const MODEL_HEADER: usize = 64;
+/// Attention keeps one i64 accumulator per head dimension on the stack.
+pub const MAX_HEAD_SIZE: usize = 64;
+pub const SESSION_HEADER: usize = 96;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    BadMagic,
+    BadConfig,
+    TooShort,
+    BadSession,
+    BadPrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    pub dim: usize,
+    pub hidden: usize,
+    pub n_layers: usize,
+    pub n_heads: usize,
+    pub n_kv_heads: usize,
+    pub vocab: usize,
+    pub seq_len: usize,
+    /// round(2³² / (127² · √head_size)): turns an int8 q·k dot product into a Q16 score.
+    pub attn_mult: i32,
+    pub bos: u32,
+}
+
+impl Config {
+    pub fn head_size(&self) -> usize {
+        self.dim / self.n_heads
+    }
+    pub fn kv_dim(&self) -> usize {
+        self.n_kv_heads * self.head_size()
+    }
+    pub fn kv_mul(&self) -> usize {
+        self.n_heads / self.n_kv_heads
+    }
+
+    /// Bounds keep every size computation far from overflow and every token in a u16.
+    pub fn validate(&self) -> Result<(), Error> {
+        let ok = self.dim > 0
+            && self.dim <= 4096
+            && self.hidden > 0
+            && self.hidden <= 16384
+            && self.n_layers > 0
+            && self.n_layers <= 64
+            && self.n_heads > 0
+            && self.n_kv_heads > 0
+            && self.dim % self.n_heads == 0
+            && self.n_heads % self.n_kv_heads == 0
+            && self.head_size() % 2 == 0
+            && self.head_size() <= MAX_HEAD_SIZE
+            && self.vocab > 2
+            && self.vocab <= 65535
+            && self.seq_len > 0
+            && self.seq_len <= 4096
+            && (self.bos as usize) < self.vocab
+            && self.attn_mult > 0;
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::BadConfig)
+        }
+    }
+
+    pub fn read(b: &[u8]) -> Result<Config, Error> {
+        if b.len() < MODEL_HEADER {
+            return Err(Error::TooShort);
+        }
+        if b[0..4] != MODEL_MAGIC {
+            return Err(Error::BadMagic);
+        }
+        let u = |o| rd_u32(b, o) as usize;
+        let cfg = Config {
+            dim: u(4),
+            hidden: u(8),
+            n_layers: u(12),
+            n_heads: u(16),
+            n_kv_heads: u(20),
+            vocab: u(24),
+            seq_len: u(28),
+            attn_mult: rd_u32(b, 32) as i32,
+            bos: rd_u32(b, 36),
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn write(&self, b: &mut [u8]) {
+        b[0..4].copy_from_slice(&MODEL_MAGIC);
+        for (o, v) in [
+            (4, self.dim),
+            (8, self.hidden),
+            (12, self.n_layers),
+            (16, self.n_heads),
+            (20, self.n_kv_heads),
+            (24, self.vocab),
+            (28, self.seq_len),
+        ] {
+            wr_u32(b, o, v as u32);
+        }
+        wr_u32(b, 32, self.attn_mult as u32);
+        wr_u32(b, 36, self.bos);
+    }
+}
+
+/// A `k × n` int8 matrix with its per-column multipliers and sums (byte offsets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mat {
+    pub w: usize,
+    pub m: usize,
+    pub s: usize,
+    pub k: usize,
+    pub n: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerLayout {
+    pub rms_att: usize,
+    pub wq: Mat,
+    pub wk: Mat,
+    pub wv: Mat,
+    pub wo: Mat,
+    pub rms_ffn: usize,
+    pub w1: Mat,
+    pub w3: Mat,
+    pub w2: Mat,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub layers_at: usize,
+    pub layer_stride: usize,
+    /// Offsets relative to the start of a layer.
+    pub layer: LayerLayout,
+    pub rms_final: usize,
+    pub emb: Mat,
+    /// seq_len × head_size/2 pairs of (cos, sin), Q30.
+    pub rope: usize,
+    /// (vocab + 1) u32 offsets into the piece bytes, which follow.
+    pub vocab_off: usize,
+    pub vocab_bytes: usize,
+}
+
+const fn align8(x: usize) -> usize {
+    (x + 7) & !7
+}
+
+struct Cursor(usize);
+impl Cursor {
+    fn take(&mut self, bytes: usize) -> usize {
+        let o = self.0;
+        self.0 = align8(o + bytes);
+        o
+    }
+    fn mat(&mut self, k: usize, n: usize) -> Mat {
+        Mat { w: self.take(k * n), m: self.take(n * 4), s: self.take(n * 4), k, n }
+    }
+}
+
+impl Layout {
+    /// Requires a validated config (sizes then can't overflow).
+    pub fn new(c: &Config) -> Layout {
+        let kv = c.kv_dim();
+        let mut l = Cursor(0);
+        let layer = LayerLayout {
+            rms_att: l.take(c.dim * 4),
+            wq: l.mat(c.dim, c.dim),
+            wk: l.mat(c.dim, kv),
+            wv: l.mat(c.dim, kv),
+            wo: l.mat(c.dim, c.dim),
+            rms_ffn: l.take(c.dim * 4),
+            w1: l.mat(c.dim, c.hidden),
+            w3: l.mat(c.dim, c.hidden),
+            w2: l.mat(c.hidden, c.dim),
+        };
+        let layer_stride = l.0;
+        let mut g = Cursor(MODEL_HEADER);
+        let layers_at = g.take(layer_stride * c.n_layers);
+        let rms_final = g.take(c.dim * 4);
+        let emb = g.mat(c.dim, c.vocab);
+        let rope = g.take(c.seq_len * (c.head_size() / 2) * 8);
+        let vocab_off = g.take((c.vocab + 1) * 4);
+        Layout { layers_at, layer_stride, layer, rms_final, emb, rope, vocab_off, vocab_bytes: g.0 }
+    }
+
+    pub fn layer_base(&self, l: usize) -> usize {
+        self.layers_at + l * self.layer_stride
+    }
+}
+
+/// A borrowed `k × n` matrix: weights, multipliers (LE i32), column sums (LE i32).
+pub struct MatView<'a> {
+    pub w: &'a [i8],
+    pub m: &'a [u8],
+    pub s: &'a [u8],
+    pub k: usize,
+    pub n: usize,
+}
+
+/// A parsed, length-checked model blob.
+pub struct Model<'a> {
+    pub cfg: Config,
+    pub lay: Layout,
+    pub blob: &'a [u8],
+}
+
+impl<'a> Model<'a> {
+    pub fn parse(blob: &'a [u8]) -> Result<Model<'a>, Error> {
+        let cfg = Config::read(blob)?;
+        let lay = Layout::new(&cfg);
+        if blob.len() < lay.vocab_bytes {
+            return Err(Error::TooShort);
+        }
+        // Piece offsets must be non-decreasing and inside the blob.
+        let mut prev = 0;
+        for i in 0..=cfg.vocab {
+            let o = rd_u32(blob, lay.vocab_off + i * 4) as usize;
+            if o < prev || lay.vocab_bytes + o > blob.len() {
+                return Err(Error::TooShort);
+            }
+            prev = o;
+        }
+        Ok(Model { cfg, lay, blob })
+    }
+
+    /// For a blob already checked by [`Model::parse`] and immutable since (a finalized model
+    /// account): skips re-validating every vocabulary offset.
+    pub fn parse_final(blob: &'a [u8]) -> Result<Model<'a>, Error> {
+        let cfg = Config::read(blob)?;
+        let lay = Layout::new(&cfg);
+        if blob.len() < lay.vocab_bytes {
+            return Err(Error::TooShort);
+        }
+        Ok(Model { cfg, lay, blob })
+    }
+
+    /// Total blob length declared by the header and vocabulary.
+    pub fn len(&self) -> usize {
+        self.lay.vocab_bytes + rd_u32(self.blob, self.lay.vocab_off + self.cfg.vocab * 4) as usize
+    }
+
+    pub fn mat(&self, base: usize, m: Mat) -> MatView<'a> {
+        let b = self.blob;
+        MatView {
+            w: crate::fixed::as_i8(&b[base + m.w..base + m.w + m.k * m.n]),
+            m: &b[base + m.m..base + m.m + m.n * 4],
+            s: &b[base + m.s..base + m.s + m.n * 4],
+            k: m.k,
+            n: m.n,
+        }
+    }
+
+    pub fn bytes(&self, at: usize, len: usize) -> &'a [u8] {
+        &self.blob[at..at + len]
+    }
+
+    /// (cos, sin) in Q30 for position `pos` and frequency index `f`.
+    pub fn rope(&self, pos: usize, f: usize) -> (i32, i32) {
+        let i = (pos * (self.cfg.head_size() / 2) + f) * 2;
+        let t = &self.blob[self.lay.rope..];
+        (rd_i32(t, i), rd_i32(t, i + 1))
+    }
+
+    /// The text of a token (raw bytes; byte-fallback tokens are already decoded).
+    pub fn piece(&self, tok: u32) -> &'a [u8] {
+        let t = tok as usize;
+        let a = rd_u32(self.blob, self.lay.vocab_off + t * 4) as usize;
+        let b = rd_u32(self.blob, self.lay.vocab_off + t * 4 + 4) as usize;
+        &self.blob[self.lay.vocab_bytes + a..self.lay.vocab_bytes + b]
+    }
+}
+
+/// Per (layer, kv head) cache slot of `max_seq` positions:
+/// - `kt`: keys, int8, **transposed** (`head_size` rows of `max_seq`), so scoring every
+///   position is one `1 × hs` by `hs × max_seq` matmul;
+/// - `ks`: per-position key sums (the packed kernel's column sums);
+/// - `kam`: per-position key scale times the attention scale and log2(e), so a score
+///   lands in the base-2 exponent domain with one multiply;
+/// - `vc`, `va`: values, int8 row per position, and their scales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionLayout {
+    pub max_seq: usize,
+    pub x: usize,
+    pub tokens: usize,
+    pub kt: usize,
+    pub vc: usize,
+    pub ks: usize,
+    pub kam: usize,
+    pub va: usize,
+    pub len: usize,
+}
+
+impl SessionLayout {
+    pub fn new(c: &Config, max_seq: usize) -> Result<SessionLayout, Error> {
+        if max_seq == 0 || max_seq > c.seq_len {
+            return Err(Error::BadSession);
+        }
+        let slots = c.n_layers * c.n_kv_heads * max_seq;
+        let mut g = Cursor(SESSION_HEADER);
+        let x = g.take(c.dim * 4);
+        let tokens = g.take(max_seq * 2);
+        let kt = g.take(slots * c.head_size());
+        let vc = g.take(slots * c.head_size());
+        let ks = g.take(slots * 4);
+        let kam = g.take(slots * 4);
+        let va = g.take(slots * 4);
+        Ok(SessionLayout { max_seq, x, tokens, kt, vc, ks, kam, va, len: g.0 })
+    }
+}
+
+/// Header fields (byte offsets).
+mod h {
+    pub const MAX_SEQ: usize = 4;
+    pub const POS: usize = 8;
+    pub const LAYER: usize = 12;
+    pub const N_TOKENS: usize = 16;
+    pub const N_PROMPT: usize = 20;
+    pub const DONE: usize = 24;
+    pub const TEMP: usize = 28;
+    pub const MIN_P: usize = 32;
+    pub const RNG: usize = 40;
+    /// 64..96: free for the caller (the program stores the model's address here).
+    pub const TAG: usize = 64;
+}
+
+/// How the next token is chosen. `temp_q16 = 0` is greedy (argmax). Otherwise tokens are
+/// drawn from softmax(logits / temp), ignoring any whose probability is below `min_p`
+/// times the top token's, with a xorshift64* generator seeded by `seed` (stored in the
+/// session, so anyone can replay the draw).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sampling {
+    pub temp_q16: u32,
+    pub min_p_q16: u32,
+    pub seed: u64,
+}
+
+impl Sampling {
+    pub const GREEDY: Sampling = Sampling { temp_q16: 0, min_p_q16: 0, seed: 0 };
+}
+
+/// Why a session stopped.
+pub const DONE_NO: u32 = 0;
+pub const DONE_EOS: u32 = 1;
+pub const DONE_FULL: u32 = 2;
+
+pub struct Session<'a> {
+    pub cfg: Config,
+    pub lay: SessionLayout,
+    pub buf: &'a mut [u8],
+}
+
+impl<'a> Session<'a> {
+    /// Starts a generation: `prompt` must begin with BOS and fit, with room for one more token.
+    pub fn init(cfg: Config, buf: &'a mut [u8], max_seq: usize, prompt: &[u16], sampling: Sampling, tag: &[u8; 32]) -> Result<Session<'a>, Error> {
+        let lay = SessionLayout::new(&cfg, max_seq)?;
+        if buf.len() != lay.len {
+            return Err(Error::BadSession);
+        }
+        if sampling.min_p_q16 > 1 << 16 {
+            return Err(Error::BadSession);
+        }
+        if prompt.is_empty() || prompt.len() >= max_seq || prompt[0] as u32 != cfg.bos || prompt.iter().any(|&t| t as usize >= cfg.vocab) {
+            return Err(Error::BadPrompt);
+        }
+        buf.fill(0);
+        buf[0..4].copy_from_slice(&SESSION_MAGIC);
+        wr_u32(buf, h::MAX_SEQ, max_seq as u32);
+        wr_u32(buf, h::N_TOKENS, prompt.len() as u32);
+        wr_u32(buf, h::N_PROMPT, prompt.len() as u32);
+        wr_u32(buf, h::TEMP, sampling.temp_q16);
+        wr_u32(buf, h::MIN_P, sampling.min_p_q16);
+        // xorshift needs a non-zero state.
+        let seed = if sampling.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { sampling.seed };
+        buf[h::RNG..h::RNG + 8].copy_from_slice(&seed.to_le_bytes());
+        buf[h::TAG..h::TAG + 32].copy_from_slice(tag);
+        for (i, &t) in prompt.iter().enumerate() {
+            buf[lay.tokens + i * 2..lay.tokens + i * 2 + 2].copy_from_slice(&t.to_le_bytes());
+        }
+        Ok(Session { cfg, lay, buf })
+    }
+
+    pub fn open(cfg: Config, buf: &'a mut [u8]) -> Result<Session<'a>, Error> {
+        if buf.len() < SESSION_HEADER || buf[0..4] != SESSION_MAGIC {
+            return Err(Error::BadSession);
+        }
+        let lay = SessionLayout::new(&cfg, rd_u32(buf, h::MAX_SEQ) as usize)?;
+        if buf.len() != lay.len {
+            return Err(Error::BadSession);
+        }
+        Ok(Session { cfg, lay, buf })
+    }
+
+    pub fn tag(buf: &[u8]) -> Option<&[u8]> {
+        if buf.len() < SESSION_HEADER || buf[0..4] != SESSION_MAGIC {
+            return None;
+        }
+        Some(&buf[h::TAG..h::TAG + 32])
+    }
+
+    fn get(&self, o: usize) -> usize {
+        rd_u32(self.buf, o) as usize
+    }
+    fn set(&mut self, o: usize, v: usize) {
+        wr_u32(self.buf, o, v as u32)
+    }
+    pub fn max_seq(&self) -> usize {
+        self.lay.max_seq
+    }
+    pub fn pos(&self) -> usize {
+        self.get(h::POS)
+    }
+    pub fn set_pos(&mut self, v: usize) {
+        self.set(h::POS, v)
+    }
+    pub fn layer(&self) -> usize {
+        self.get(h::LAYER)
+    }
+    pub fn set_layer(&mut self, v: usize) {
+        self.set(h::LAYER, v)
+    }
+    pub fn n_tokens(&self) -> usize {
+        self.get(h::N_TOKENS)
+    }
+    pub fn set_n_tokens(&mut self, v: usize) {
+        self.set(h::N_TOKENS, v)
+    }
+    pub fn n_prompt(&self) -> usize {
+        self.get(h::N_PROMPT)
+    }
+    pub fn sampling(&self) -> (u32, u32) {
+        (rd_u32(self.buf, h::TEMP), rd_u32(self.buf, h::MIN_P))
+    }
+    /// Next xorshift64* value; advances the state stored in the session.
+    pub fn next_random(&mut self) -> u64 {
+        let mut x = u64::from_le_bytes(self.buf[h::RNG..h::RNG + 8].try_into().unwrap());
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.buf[h::RNG..h::RNG + 8].copy_from_slice(&x.to_le_bytes());
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    pub fn done(&self) -> u32 {
+        rd_u32(self.buf, h::DONE)
+    }
+    pub fn set_done(&mut self, v: u32) {
+        wr_u32(self.buf, h::DONE, v)
+    }
+    pub fn token(&self, i: usize) -> u32 {
+        let o = self.lay.tokens + i * 2;
+        u16::from_le_bytes([self.buf[o], self.buf[o + 1]]) as u32
+    }
+    pub fn set_token(&mut self, i: usize, t: u32) {
+        let o = self.lay.tokens + i * 2;
+        self.buf[o..o + 2].copy_from_slice(&(t as u16).to_le_bytes());
+    }
+    pub fn load_x(&self, x: &mut [i32]) {
+        for (i, v) in x.iter_mut().enumerate() {
+            *v = rd_i32(&self.buf[self.lay.x..], i);
+        }
+    }
+    pub fn store_x(&mut self, x: &[i32]) {
+        let o = self.lay.x;
+        for (i, v) in x.iter().enumerate() {
+            self.buf[o + i * 4..o + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    /// Index of the cache slot for (layer, kv head), in units of positions.
+    pub fn slot(&self, l: usize, kvh: usize) -> usize {
+        (l * self.cfg.n_kv_heads + kvh) * self.lay.max_seq
+    }
+}

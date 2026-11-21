@@ -1,0 +1,68 @@
+# Neuron LLM
+
+A language model that runs on Solana: weights in an account, every token computed by a
+Solana program, with integer-only math so every validator gets the same answer.
+
+| Path | What it is |
+|---|---|
+| `core/` | `neuron-llm-core`, a `no_std` crate compiled into both the program and the host tools: model and session layouts, Q16 fixed-point math, int8 matmul kernels (reference and packed for SBF bytecode), and the forward pass, one layer per call |
+| `core/src/host/` | Host only (feature `host`): llama2.c checkpoint loader, tokenizer, float32 reference (a port of `run.c`), and the converter to the on-chain format |
+| `cli/` | `neuron-llm`: `float`, `convert`, `int`, `compare`, `pieces` |
+| `fetch.sh` | Downloads the v0 weights (karpathy/tinyllamas stories260K, MIT) and checks their SHA-256 |
+| `../rollup/programs/neuron_llm/` | The Solana program. Default build: plain bytecode (stock Solana). `--features sol-infer`: the rollup's matmul syscall |
+| `../rollup/sequencer/tests/llm.rs` | End to end on the real SVM: upload, finalize, generate, compare with the host token for token, and a lockstep check of the whole session after every layer |
+
+```bash
+npm run llm:fetch
+npm run llm -- float              # reproduces llama2.c's reference story exactly
+npm run llm -- compare            # where float and integer diverge
+npm run llm:build-programs
+npm run llm:test
+```
+
+Measured: 1.91 transactions per token in plain bytecode (2.09M CU), 0.27 on the rollup
+(0.36M CU, with `sol_infer_attn_i8`). Details, the program's instructions and mainnet
+costs: `site/docs/llm.html`.
+
+## Live
+
+```bash
+npm run llm:build-programs
+npm run llm:live -- --prompt "Once upon a time" --per-block 34   # or --greedy, --seed N, --tokens 256
+```
+
+`live.cjs` starts a throwaway `neuron-node` (generated keys, the program at genesis) in
+`rollup/target/llm-live`, uploads and finalizes the model, starts a session, and sends a
+batch of Step transactions on every block while printing tokens as they land. Step
+transactions don't name a position, so a batch runs back to back in one block.
+
+## Agent terminal
+
+```bash
+npm run terminal                                              # live, feed on :4174 for site/terminal
+npm run terminal -- --turns 60 --seed 7 --record site/terminal/recorded.json   # the site's replay
+```
+
+`terminal.cjs` runs Lily, Ben, Max and a narrator as four session accounts on a local
+rollup node. Prompts are built with the JS tokenizer in `chain.cjs` (checked against the
+Rust one). See `site/docs/llm.html#terminal`.
+
+## Real clusters
+
+```bash
+sh llm/deploy.sh devnet                         # keys: ~/.config/neuron/devnet-deployer.json, neuron_llm-program.json
+node llm/run-chain.cjs --cluster devnet --greedy   # uploads + locks the model once (llm/weights/devnet-state.json), verified story
+```
+
+`RPC_URL=http://127.0.0.1:18899 sh llm/deploy.sh localnet` and `--cluster localnet --url ...`
+run the same flow against a local `solana-test-validator`.
+
+## Profiling
+
+The core reports each stage of a layer to a `Probe` (a no-op that compiles away). The
+program's `profile` feature reads the compute meter at each stage and logs the totals:
+
+```bash
+# build neuron_llm_profile.so / neuron_llm_rollup_profile.so with --features profile[,sol-infer], then:
+cargo test --release --manifest-path rollup/Cargo.toml -p neuron-sequencer --test llm llm_profile -- --ignored --nocapture
+```

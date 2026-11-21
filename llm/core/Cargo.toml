@@ -1,0 +1,16 @@
+[package]
+name = "neuron-llm-core"
+version = "0.1.0"
+description = "Integer-only transformer inference shared by the Neuron LLM program and its host tools"
+edition.workspace = true
+license.workspace = true
+# Also compiled by the Solana SBF toolchain (rustc 1.84).
+rust-version = "1.84"
+publish = false
+
+[features]
+default = []
+# Host-only: llama2.c checkpoint loading, tokenizer, float reference, converter.
+host = []
+
+[dependencies]

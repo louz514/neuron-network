@@ -12,14 +12,15 @@
 - [ ] Team plan and raise
 
 ## Assumptions to validate with benchmarks
-- [ ] Actual CU per int8 multiply-add on Solana (drives Tier 1 numbers)
-- [ ] Txs per token and seconds per token for an 8M-param model
-- [ ] Rent cost for weight accounts
+- [x] Actual CU per int8 multiply-add on Solana: ~23 CU naive (rollup/README.md); ~4.25 CU with the packed kernel in `llm/core` (disassembly, 2026-11-20)
+- [x] Txs per token: measured for the v0 model (stories260K, 512 vocab) on the real SVM: 1.91 tx/token in plain bytecode, 0.27 on the rollup with `sol_infer_attn_i8` (`rollup/sequencer/tests/llm.rs`, 2026-11-21). Step transactions don't name a position, so many can land in one block: on mainnet a session is capped by the 12M CU per-account block limit (~5 tokens per block); on the rollup, `npm run llm:live` streams ~230–370 tokens/s from a live node with full blocks. Seconds per token on mainnet still to measure
+- [ ] Txs per token for an 8M-param model (attention cost now dominates long stories; optimize before scaling)
+- [x] Rent cost for weight accounts: ~2.19 SOL for the 313,751-byte v0 model, ~1.0 SOL per 256-token session (see site/docs/llm.html). No close instruction yet
 - [ ] Tier 2 tokens/sec with a native CPU matmul syscall
 
 ## Next-step menu
 - Fork SLM and prototype Tier 1 (TinyStories-class model) on local validator with measured numbers
-- Spec OpenHermit `packages/solana` against the real code
+- Spec the Neuron Agent integration against the real code
 - Prototype: agent wallet + receipt hook on Solana devnet
 - Spec Tier 2 matmul syscall and rollup config
 - Pay-per-verified-task flow (escrow, verification, payout)

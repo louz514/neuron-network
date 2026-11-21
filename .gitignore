@@ -6,4 +6,11 @@ node_modules
 test-ledger
 .yarn
 
-plugins/openhermit/dist
+plugins/agent/dist
+
+# Local secrets (e.g. HELIUS_API_KEY)
+.env*
+!.env.example
+
+# Neuron LLM weights: downloaded by llm/fetch.sh (sha256-pinned), converted on demand
+llm/weights/

@@ -12,6 +12,7 @@ A single-sequencer SVM chain built on Anza's [`solana-svm`](https://docs.rs/sola
 | What a Solana Bank does around the SVM: admission checks (size and shape limits, sanitization, unique account keys, reserved sysvar/builtin accounts demoted to read-only, signature checks, a 150-block recent-blockhash window, duplicate rejection, compute-budget parsing), a per-block compute budget, fee-only rollback for failed transactions, and keeping the program cache in step with program accounts | `sequencer/src/rollup.rs` |
 | Per-block clock (timestamp recorded in the block, so re-execution sees the same time), a **state root** (Merkle over every account) and a chained blockhash that commits to the block's transactions | `rollup.rs`, `state_root.rs` |
 | `sol_infer_matmul_i8`: int8 × int8 → int32 matmul as a native syscall, charged in compute units, exact (no overflow within limits) | `sequencer/src/infer.rs` |
+| `sol_infer_attn_i8`: one attention head of the Neuron LLM, run natively by calling the same `neuron-llm-core` function (`attend_head`) the program's bytecode build runs, so both give identical results. Charged `100 + ⌈t_len · (2·hs + 16) / 64⌉` CU | `sequencer/src/infer.rs`, `llm/core` |
 | Demo SBF program calling the syscall, plus the same matmul in plain bytecode for comparison | `programs/infer_demo` |
 | The runnable node: block loop, append-only block log, replay, Solana-compatible JSON-RPC + PubSub, settlement checkpoints | `node/` (`neuron-node`) |
 
@@ -58,9 +59,22 @@ Point any Solana client at `http://127.0.0.1:8999` (`solana -u http://127.0.0.1:
 - **Persistence:** `data_dir/genesis.json` (resolved genesis, program ELFs copied to `data_dir/programs/` and pinned by sha256, genesis blockhash and state root) and `data_dir/blocks.jsonl`, one fsynced line per block: slot, timestamp, the transactions that landed as base64 bincode, their outcomes, blockhash, state root. Transactions rejected before execution changed nothing and are not recorded (their status is reported for 150 slots); replay re-checks every recorded transaction. Genesis files, program copies and directories are fsynced, and a new genesis is never created in a data dir that already has a `blocks.jsonl`. A restart replays the log (streamed) and refuses to start on any mismatch. An interrupted last line is dropped. Nothing changes state outside a block: `requestAirdrop` is a system transfer signed by the genesis-funded faucet.
 - **Chain identity (genesis version 2):** the genesis hash commits to the genesis time and state root, and each blockhash to `(parent, slot, timestamp, state root, transactions root)`, where the transactions root is a Merkle root over the landed transactions' signatures and outcomes (status, fee, compute units). Data dirs (and settlement `RollupState`s) from before this are a different chain: the node refuses a version-1 `genesis.json` with an explanation; start a new data dir.
 - **RPC:** HTTP JSON-RPC on `rpc_addr`, PubSub on port + 1. There is one sequencer, so every commitment is the same view, included transactions report `finalized`, block height = slot, and `lastValidBlockHeight` = slot + 150.
-  - **Private by default:** bound to 127.0.0.1, no CORS headers, and browser WebSocket connections (any `Origin` header) refused, unless `rpc_cors_origins` lists the origin. With `rpc_auth_token`, every JSON-RPC and PubSub request needs `Authorization: Bearer <token>` or `?token=<token>` (401 otherwise). web3.js: `new Connection("http://host:8999/?token=…")` covers both HTTP and the WebSocket (web3.js keeps the query string), or pass `httpHeaders` plus a `wsEndpoint` with `?token=`. `GET /health` stays open.
+  - **Private by default:** bound to 127.0.0.1, no CORS headers, and browser WebSocket connections (any `Origin` header) refused, unless `rpc_cors_origins` lists the origin (`node/dev.toml` allows the local explorer page, `http://localhost:4173` and `http://127.0.0.1:4173`). With `rpc_auth_token`, every JSON-RPC and PubSub request needs `Authorization: Bearer <token>` or `?token=<token>` (401 otherwise). web3.js: `new Connection("http://host:8999/?token=…")` covers both HTTP and the WebSocket (web3.js keeps the query string), or pass `httpHeaders` plus a `wsEndpoint` with `?token=`. `GET /health` stays open.
   - **Health:** `GET /health` and getHealth report block production: `ok`, or once no block was produced for 3 × `empty_block_ms`, HTTP 503 `behind` and JSON-RPC `-32005`.
-  - **Chain info:** getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid, getMinimumBalanceForRentExemption, getFeeForMessage, getRecentPrioritizationFees, getTransactionCount, getBlockTime, getFirstAvailableBlock, minimumLedgerSlot, getIdentity.
+  - **Chain info:** getHealth, getVersion, getGenesisHash, getSlot, getBlockHeight, getEpochInfo, getLatestBlockhash, isBlockhashValid, getMinimumBalanceForRentExemption, getFeeForMessage, getRecentPrioritizationFees, getTransactionCount, getBlockTime, getFirstAvailableBlock, minimumLedgerSlot (both: the oldest slot whose transactions are held, 0 unless `tx_history_slots` prunes), getIdentity.
+  - **Blocks (for explorers):** every slot from genesis to the tip is a block, empty heartbeat blocks included.
+    - getBlock: `encoding` json, jsonParsed, base64 or base58; `transactionDetails` full, accounts, signatures or none; `rewards`.
+      - It returns `{blockhash, previousBlockhash, parentSlot, blockHeight (= slot), blockTime, transactions | signatures, rewards: [], neuron: {stateRoot, txRoot}}`. Each transaction is getTransaction's JSON without `slot` and `blockTime`.
+      - `neuron` (hex) is non-standard: with it, `blockhash = sha256("neuron-block-v2" ‖ previousBlockhash ‖ slot LE ‖ blockTime LE ‖ stateRoot ‖ txRoot)` can be checked. txRoot is all zeros for an empty block.
+      - Slot 0 is genesis (`previousBlockhash` 1111…1111).
+      - Errors: a slot past the tip gets `-32004` "Block not available for slot N"; a pruned slot gets `-32001` "Block N cleaned up …".
+      - A `full` block larger than `max_response_bytes` gets `-32012`; use `signatures` plus getTransaction.
+    - getBlocks(start, end?) and getBlocksWithLimit(start, limit): capped at 500,000 slots, checked as Agave does (`end` is clamped to the tip first). Errors are `-32602` "Slot range too large; max 500000" and "Limit too large; max 500000".
+    - getSignaturesForAddress(address, {limit (default and max 1000), before, until}):
+      - Newest first, ordered by slot and then by position in the block.
+      - Each entry is `{signature, slot, err, memo: null, blockTime, confirmationStatus: "finalized"}`.
+      - `before` and `until` are exclusive positions: they may be any landed transaction. An unknown `before` returns `[]`; an unknown `until` means no lower bound.
+      - It's backed by an address index over every account key of each landed transaction. The index is built at block commit and rebuilt by replay, so it survives restarts, and it is pruned with `tx_history_slots`.
   - **Accounts:** getBalance, getAccountInfo, getMultipleAccounts (base64/base58; jsonParsed and base64+zstd are answered in base64; dataSlice), getProgramAccounts (dataSize/memcmp, withContext), getTokenAccountBalance, getTokenSupply, getTokenAccountsByOwner.
   - **Transactions:** sendTransaction (base58/base64, preflight unless skipPreflight, `-32002` with `{err, logs, unitsConsumed, …}`), simulateTransaction (sigVerify, replaceRecentBlockhash, accounts, innerInstructions), getSignatureStatuses, getTransaction (json, jsonParsed, base64, with `meta.innerInstructions`, so `emit_cpi!` events decode), requestAirdrop.
   - **WebSocket:** signatureSubscribe (notifies immediately if already processed), slotSubscribe, logsSubscribe, and their unsubscribes.
@@ -88,9 +102,11 @@ The program cache is checked against each program's deployment slot (`check_prog
 
 `sol_infer_matmul_i8` takes `flags = 0` only and an output of at most 10 MiB, maps the output before doing any work, and computes straight into it.
 
+`sol_infer_attn_i8` takes one argument, the address of a 72-byte struct (six u64 VM addresses: query, transposed keys, key scales, values, value scales, output; then `aq: i64`, and `hs, ms, t_len, flags: u32`). It requires `1 ≤ hs ≤ 64`, `1 ≤ t_len ≤ ms ≤ 4096` and `flags = 0`, charges before any work, maps the `hs`-value output first, and copies only the `t_len` attended positions of each key row. The LLM end-to-end tests (`sequencer/tests/llm.rs`) compare the whole session with a host run after every layer.
+
 Timestamps: a block's timestamp is the sequencer's wall clock (never going backwards, with no upper bound), so run NTP on the sequencer.
 
-Known limits, not yet addressed: account scans and the state root are O(all accounts) per call / per block (no owner index, no incremental root); block headers stay in memory for every slot (112 bytes each); landed transactions do too unless `tx_history_slots` is set.
+Known limits, not yet addressed: account scans and the state root are O(all accounts) per call / per block (no owner index, no incremental root); block headers stay in memory for every slot (144 bytes each); landed transactions, and the getSignaturesForAddress index over them (16 bytes per account key per transaction), do too unless `tx_history_slots` is set.
 
 - `fixtures/spl_token.so`, `fixtures/spl_associated_token_account.so`: dumped from mainnet (`solana program dump`). sha256 `8190d3f7…a697` and `6804554e…374d`.
 - `programs/infer_demo` is its own workspace, resolved for the Rust 1.84 SBF toolchain. Mainnet would reject it at deploy time, because `sol_infer_matmul_i8` only exists here.
@@ -106,13 +122,21 @@ Known limits, not yet addressed: account scans and the state root are O(all acco
 - **Node** (`node/tests`):
   - Replay: restart rebuilds the same state root; a tampered state root, timestamp or transaction is caught, both by `replay` and at startup; a torn last line is dropped; program ELFs are pinned by hash.
   - RPC response shapes: preflight errors, statuses, getTransaction, tokens, filters and simulation; the real `solana-rpc-client` end to end; WebSocket subscriptions.
+  - Explorer (`node/tests/explorer.rs`, plus `rpc::tests::block_ranges_follow_agave` for the 500,000-slot cap):
+    - getBlock shapes in every `transactionDetails` mode and encoding, with the blockhash recomputed from `neuron`.
+    - Empty blocks, genesis, and missing or invalid slots.
+    - getBlocks and getBlocksWithLimit, including the limit cap.
+    - getSignaturesForAddress ordering, `before`/`until` pagination, the default limit of 1000 and the bad-limit errors.
+    - The index surviving a restart, and `tx_history_slots` pruning blocks and the index, down to an empty index.
+    - The response bound on full blocks.
+  - The local explorer's origins from `node/dev.toml`: CORS preflight and response headers, the WebSocket origin check, and other origins refused (`private_rpc.rs`).
   - `settlement_e2e` (ignored by default): init (upgrade authority only), posting, restart and resync, and the program's WrongParent and SlotNotIncreasing errors.
-- **JS smoke** (`node/tests/smoke.cjs`): requestAirdrop + confirmTransaction, sendAndConfirmTransaction, createMint/getOrCreateAssociatedTokenAccount/mintTo/getAccount, getTransaction logs and inner instructions, a failing transfer's preflight logs, simulate, getProgramAccounts, onLogs, and Anchor (`neuron_allowance` `.rpc()`, `AnchorError` NeedsApproval, `emit_cpi!` events), then `replay`.
+- **JS smoke** (`node/tests/smoke.cjs`): requestAirdrop + confirmTransaction, sendAndConfirmTransaction, createMint/getOrCreateAssociatedTokenAccount/mintTo/getAccount, getTransaction logs and inner instructions, a failing transfer's preflight logs, simulate, getProgramAccounts, onLogs, Anchor (`neuron_allowance` `.rpc()`, `AnchorError` NeedsApproval, `emit_cpi!` events), explorer calls (`getBlock`, `getParsedBlock`, `getBlockSignatures`, `getBlocks`, getBlocksWithLimit, `getSignaturesForAddress` with `before`/`until`, `getParsedTransaction`, the `neuron` field and an empty heartbeat block), then `replay`.
 
 ## Not yet (next milestones)
 
 1. **Bridge:** deposit USDC/SOL on Solana and mint it on the rollup; withdraw with a proof against a posted state root.
 2. **Fraud proofs:** `replay` re-executes from genesis today; next is proving a single disputed block against a posted state root.
-3. **RPC gaps:** versioned (v0) transactions and address lookup tables, getBlock, getSignaturesForAddress, parsed (jsonParsed) account data, and token balances in transaction meta.
-4. **More `sol_infer`:** activations, requantize/scale, and attention building blocks, with weights read from accounts, then a real small model (Tier 2), then the GPU path (Tier 3).
+3. **RPC gaps:** versioned (v0) transactions and address lookup tables, parsed (jsonParsed) account and instruction data, memo parsing in getSignaturesForAddress, token balances in transaction meta, and history beyond what's in memory (pruned slots are served only from `blocks.jsonl` by replay).
+4. **More `sol_infer`:** activations and requantize/scale (attention is done: `sol_infer_attn_i8`), then a bigger model (Tier 2), then the GPU path (Tier 3).
 5. **In-rollup program deploys:** v0 deploys programs at genesis/admin level only, and refuses top-level loader-v3 instructions. The program cache already follows deploys, upgrades and closes (including by CPI), so enabling them is mostly a policy decision (who may deploy, and fees for it).
