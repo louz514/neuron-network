@@ -9,7 +9,7 @@ Solana program, with integer-only math so every validator gets the same answer.
 | `core/src/host/` | Host only (feature `host`): llama2.c checkpoint loader, tokenizer, float32 reference (a port of `run.c`), and the converter to the on-chain format |
 | `cli/` | `neuron-llm`: `float`, `convert`, `int`, `compare`, `pieces` |
 | `fetch.sh` | Downloads the v0 weights (karpathy/tinyllamas stories260K, MIT) and checks their SHA-256 |
-| `../rollup/programs/neuron_llm/` | The Solana program. Default build: plain bytecode (stock Solana). `--features sol-infer`: the rollup's matmul syscall |
+| `../rollup/programs/neuron_llm/` | The Solana program. Default build: plain bytecode (Solana). `--features sol-infer`: the rollup's matmul syscall |
 | `../rollup/sequencer/tests/llm.rs` | End to end on the real SVM: upload, finalize, generate, compare with the host token for token, and a lockstep check of the whole session after every layer |
 
 ```bash

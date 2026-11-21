@@ -3,7 +3,7 @@
 //! program. The on-chain tokens must equal the host's integer reference exactly.
 //!
 //! Two builds of the same program:
-//! - `neuron_llm.so`: plain bytecode, runs on stock Solana (mainnet).
+//! - `neuron_llm.so`: plain bytecode, runs on Solana (mainnet).
 //! - `neuron_llm_rollup.so`: matmuls via `sol_infer` on the Neuron rollup.
 //!
 //! Needs `llm/fetch.sh` (weights) and `npm run llm:build-programs`. Run with
@@ -225,7 +225,7 @@ fn llm_on_the_rollup_matches_the_host_reference() {
 
 #[test]
 fn llm_in_plain_bytecode_matches_the_host_reference() {
-    // Exactly what stock Solana would run: no sol_infer, 1.4M CU per transaction.
+    // Exactly what Solana would run: no sol_infer, 1.4M CU per transaction.
     let blob = model_blob();
     let (mut e, n_writes) = setup("rollup/target/deploy/neuron_llm.so", &blob);
     let prompt = [1u16];

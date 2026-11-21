@@ -31,7 +31,7 @@
       <table>
         <thead><tr><th>Build</th><th>Story</th><th>Compute per token</th><th>Transactions per token</th></tr></thead>
         <tbody>
-          <tr><td>Plain bytecode (runs on stock Solana)</td><td>127 tokens</td><td>2.09M CU</td><td>1.91</td></tr>
+          <tr><td>Plain bytecode (runs on Solana)</td><td>127 tokens</td><td>2.09M CU</td><td>1.91</td></tr>
           <tr><td><code>sol_infer</code> (Neuron rollup)</td><td>255 tokens</td><td>0.36M CU</td><td>0.27</td></tr>
         </tbody>
       </table>
@@ -55,7 +55,7 @@
       <p>The plain-bytecode build is deployed on devnet at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>. The model is locked in <a href="https://explorer.solana.com/address/CutfHeMxCDB9ytiA9XrVRBepzjTmH42HPXtrpWrQJs7S?cluster=devnet"><code>CutfHeMx…Js7S</code></a> (SHA-256 <code>9a1efbc0…e439c</code>), and session <a href="https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet"><code>4pRrT19F…SUK1</code></a> wrote 123 tokens, identical to the host's integer reference. That run was throttled for the public devnet RPC (about one request a second); with a private endpoint a story runs at the account limit, about 4 tokens per block.</p>
 
       <h2 id="real-validator">On a real Solana validator</h2>
-      <p>The plain-bytecode build deployed to <code>solana-test-validator</code> (stock Agave 3.0.13: no rollup, no custom syscalls) at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>, the address it will have on devnet and mainnet. The model uploaded and locked in 329 transactions (6 s), and a greedy session wrote 123 tokens in 14 s, about 4 tokens per block, identical to the host's integer reference. Four tokens per block is the limit Agave sets for one writable account (12M compute units per block).</p>
+      <p>The plain-bytecode build deployed to <code>solana-test-validator</code> (Solana's Agave 3.0.13 validator: no rollup, no custom syscalls) at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>, the address it will have on devnet and mainnet. The model uploaded and locked in 329 transactions (6 s), and a greedy session wrote 123 tokens in 14 s, about 4 tokens per block, identical to the host's integer reference. Four tokens per block is the limit Agave sets for one writable account (12M compute units per block).</p>
 <pre><code>sh llm/deploy.sh devnet                                  # keys in ~/.config/neuron
 node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a verified story</code></pre>
 
@@ -86,7 +86,7 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
 
       <h2 id="builds">Two builds</h2>
       <ul>
-        <li><strong>Default (plain bytecode):</strong> matrix multiplies use a packed kernel. Values are biased to unsigned so each 64-bit register holds two 32-bit lanes, and one multiply instruction does two multiply-adds. This is the build that runs on stock Solana, mainnet included.</li>
+        <li><strong>Default (plain bytecode):</strong> matrix multiplies use a packed kernel. Values are biased to unsigned so each 64-bit register holds two 32-bit lanes, and one multiply instruction does two multiply-adds. This is the build that runs on Solana, mainnet included.</li>
         <li><strong><code>sol-infer</code>:</strong> matrix multiplies call <code>sol_infer_matmul_i8</code>, and each attention head calls <code>sol_infer_attn_i8</code>, which runs the very same core function (<code>attend_head</code>) natively. Both syscalls only exist on the <a href="rollup.html">Neuron rollup</a>.</li>
       </ul>
       <p>All three kernels (reference, packed, syscall) give bit-identical results; the tests check it.</p>

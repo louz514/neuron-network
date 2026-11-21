@@ -12,7 +12,7 @@ crate-type = ["cdylib", "lib"]
 
 [features]
 # Use the Neuron rollup's sol_infer_matmul_i8 syscall for matmuls. Without it the program
-# uses plain bytecode (the packed kernel) and runs on stock Solana, mainnet included.
+# uses plain bytecode (the packed kernel) and runs on Solana, mainnet included.
 sol-infer = []
 # Log the compute spent in each stage of a layer (for optimization work, not deployment).
 profile = []

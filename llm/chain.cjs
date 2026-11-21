@@ -5,7 +5,7 @@
 //   startLocalNode(opts)        a throwaway neuron-node with the program at genesis
 //   Llm                         upload/finalize a model, start sessions, send Step batches, read state
 //
-// Works against the local rollup (sol_infer build) and stock Solana (bytecode build) alike:
+// Works against the local rollup (sol_infer build) and Solana (bytecode build) alike:
 // the program's instructions and accounts are the same.
 
 const { spawn, execFileSync } = require("child_process");

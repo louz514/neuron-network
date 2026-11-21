@@ -3,7 +3,7 @@
 //! (`neuron-llm-core`), so every validator gets the same answer.
 //!
 //! Built two ways from the same code:
-//! - default: matmuls in plain bytecode (the packed kernel). Runs on stock Solana.
+//! - default: matmuls in plain bytecode (the packed kernel). Runs on Solana.
 //! - `sol-infer`: matmuls via the Neuron rollup's `sol_infer_matmul_i8` syscall.
 //!
 //! ## Accounts
@@ -158,7 +158,7 @@ fn remaining_cu() -> u64 {
 // ---- how many units fit in a transaction -----------------------------------------
 //
 // The rollup build asks the runtime how much compute is left (sol_remaining_compute_units,
-// which the Neuron rollup enables). Stock Solana keeps that syscall behind a feature gate
+// which the Neuron rollup enables). Solana keeps that syscall behind a feature gate
 // that is inactive on devnet and mainnet, so the plain-bytecode build never references it
 // and instead charges each unit a conservative, deterministic estimate.
 
@@ -188,7 +188,7 @@ impl Budget for MeteredBudget {
     }
 }
 
-/// Stock Solana: an upper bound on each unit's cost, scaled by the model's shape. Calibrated
+/// Solana: an upper bound on each unit's cost, scaled by the model's shape. Calibrated
 /// on the packed kernel (`llm_bytecode_unit_costs` in rollup/sequencer/tests/llm.rs): a
 /// layer measured 296K CU at position 0 and at most 650K at position 254, the classifier at
 /// most 210K, each including per-transaction overhead. The estimate is 6 CU per weight

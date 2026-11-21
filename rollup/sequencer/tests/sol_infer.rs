@@ -1,5 +1,5 @@
 //! `sol_infer_matmul_i8` from a real SBF program, and what the same matmul costs in
-//! plain bytecode (i.e. on stock Solana today). Run with `--nocapture` to see the numbers.
+//! plain bytecode (i.e. on Solana today). Run with `--nocapture` to see the numbers.
 
 mod common;
 

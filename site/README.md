@@ -61,8 +61,8 @@ Until `data-endpoint` is set, the form says sign-ups open soon and points to the
 - **"First" is a claim people will check.** `chatslm-io/solana-language-model` reported a tiny model run on a local validator (see `docs/03`). The defensible version is a complete model with nothing off chain, on mainnet.
 - **Where it runs:** the plain-bytecode build is on Solana devnet (program `BfH35VV5…3yMt`, model `CutfHeMx…JQs7S`, first story session `4pRrT19F…SK1`, all linked from the proof strip). Mainnet is next.
 - **Numbers and where they come from:**
-  - **2.85 transactions per token** on stock Solana: the deployed build over a full 255-token story. It budgets each step with an estimate because devnet and mainnet don't expose the remaining-compute syscall.
+  - **2.85 transactions per token** on Solana: the deployed build over a full 255-token story. It budgets each step with an estimate because devnet and mainnet don't expose the remaining-compute syscall.
   - **0.27 transactions per token** on the rollup, with the `sol_infer` matrix and attention syscalls: `rollup/sequencer/tests/llm.rs`.
-  - **The hero console** replays two measured runs at real speed. Rollup: `npm run llm:live -- --greedy` wrote 251 tokens in 0.68 s across 2 blocks. Stock Solana: `run-chain.cjs --greedy` on `solana-test-validator` wrote 123 tokens in 14.1 s across 31 blocks. The text is the model's real output. If a speed changes, re-measure and update `RUNS` in `home.js`.
+  - **The hero console** replays two measured runs at real speed. Rollup: `npm run llm:live -- --greedy` wrote 251 tokens in 0.68 s across 2 blocks. Solana: `run-chain.cjs --greedy` on `solana-test-validator` wrote 123 tokens in 14.1 s across 31 blocks. The text is the model's real output. If a speed changes, re-measure and update `RUNS` in `home.js`.
 - **Progress section:** "Done" means built, tested and (for devnet) verified on chain. Update it as milestones land.
 - The $NEURO token isn't mentioned. Its ticker and trademark checks are still open in `docs/10-open-questions.md`.

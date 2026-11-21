@@ -2,7 +2,7 @@
 //!
 //! Three implementations give bit-identical results:
 //! - [`Reference`]: the loop the rollup's `sol_infer_matmul_i8` runs (host tests).
-//! - [`Packed`]: for stock Solana bytecode, where every instruction costs a compute unit.
+//! - [`Packed`]: for Solana bytecode, where every instruction costs a compute unit.
 //! - the syscall itself (`rollup/programs/neuron_llm`, feature `sol-infer`).
 
 pub trait MatMul {

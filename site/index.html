@@ -64,7 +64,7 @@
           <div class="console__bar">
             <div class="seg" role="group" aria-label="Runtime">
               <button type="button" class="seg__btn" aria-pressed="true" data-run="rollup"><i class="sw sw--rollup" aria-hidden="true"></i>Neuron rollup</button>
-              <button type="button" class="seg__btn" aria-pressed="false" data-run="stock"><i class="sw sw--stock" aria-hidden="true"></i>Stock Solana</button>
+              <button type="button" class="seg__btn" aria-pressed="false" data-run="stock"><i class="sw sw--stock" aria-hidden="true"></i>Solana</button>
             </div>
             <button type="button" class="console__replay" data-replay>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
@@ -170,17 +170,17 @@
         <header class="sec__head">
           <p class="kicker">Two runtimes, one program</p>
           <h2 id="rt-title">Same program, same story, different speed</h2>
-          <p class="sec__lede">Neuron runs on stock Solana today. On the Neuron rollup, its two heaviest jobs leave the VM and run as native code, and the output stays identical.</p>
+          <p class="sec__lede">Neuron runs on Solana today. On the Neuron rollup, its two heaviest jobs leave the VM and run as native code, and the output stays identical.</p>
         </header>
         <div class="versus">
           <article class="card rt">
-            <header class="rt__head"><i class="sw sw--stock" aria-hidden="true"></i><h3>Stock Solana</h3></header>
+            <header class="rt__head"><i class="sw sw--stock" aria-hidden="true"></i><h3>Solana</h3></header>
             <p class="rt__where">Devnet now, mainnet next</p>
             <p class="rt__big"><span>2.85</span> transactions per token</p>
             <ul class="rt__list">
               <li><b>About 4 tokens</b> per block for one story: Solana caps an account at 12M compute units per block</li>
               <li>Matrix math and attention run as metered bytecode inside the VM</li>
-              <li>Verified on a stock validator: identical to the off-chain run</li>
+              <li>Verified on a Solana validator: identical to the off-chain run</li>
             </ul>
           </article>
           <article class="card rt rt--rollup">
@@ -230,7 +230,7 @@
         <ol class="road">
           <li class="road__item is-done"><span class="road__state">Done</span><h3>Integer LLM core</h3><p>One forward pass in whole-number math, shared by every build</p></li>
           <li class="road__item is-done"><span class="road__state">Done</span><h3>Neuron rollup</h3><p>Solana's engine, plus native matrix math and attention</p></li>
-          <li class="road__item is-done"><span class="road__state">Done</span><h3>Stock validator</h3><p>The same program on stock Solana, verified token for token</p></li>
+          <li class="road__item is-done"><span class="road__state">Done</span><h3>Solana validator</h3><p>The same program on Solana, verified token for token</p></li>
           <li class="road__item is-done"><span class="road__state">Done</span><h3>Agent terminal</h3><p>Characters writing a story live, on chain</p></li>
           <li class="road__item is-done"><span class="road__state">Done</span><h3>Devnet</h3><p>Model locked on chain and a first story written, verified token for token</p></li>
           <li class="road__item is-now"><span class="road__state">Now</span><h3>Mainnet</h3><p>Deploy, then make the program immutable</p></li>
@@ -256,7 +256,7 @@
           <figcaption>Terminal<button type="button" class="copy" data-copy>Copy</button></figcaption>
 <pre><code><span class="c"># the model, checked against its pinned sha256</span>
 npm run llm:fetch
-<span class="c"># the stock-Solana and rollup builds of the program</span>
+<span class="c"># the Solana and rollup builds of the program</span>
 npm run llm:build-programs
 <span class="c"># a story from a live rollup node</span>
 npm run llm:live
@@ -276,7 +276,7 @@ npm run terminal</code></pre>
         </details>
         <details>
           <summary>Why is the model so small?</summary>
-          <p>Every token costs about one multiply-add per weight, and each Solana transaction has a fixed compute budget. Our first model has 260K weights and a 512-token vocabulary, which keeps a token to a few transactions on stock Solana. Larger models come on the rollup, where the same math runs natively.</p>
+          <p>Every token costs about one multiply-add per weight, and each Solana transaction has a fixed compute budget. Our first model has 260K weights and a 512-token vocabulary, which keeps a token to a few transactions on Solana. Larger models come on the rollup, where the same math runs natively.</p>
         </details>
         <details>
           <summary>Does running it burn SOL?</summary>

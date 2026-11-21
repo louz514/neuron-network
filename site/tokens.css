@@ -14,7 +14,7 @@
   /* Palette (board v1.0), each with its role */
   --color-primary: #e88ccb;        /* Neuron Pink, primary: brand, primary buttons, the rollup */
   --color-secondary: #9945ff;      /* Solana Purple, secondary */
-  --color-accent: #14f195;         /* Solana Green, accent: stock Solana, done / verified / success */
+  --color-accent: #14f195;         /* Solana Green, accent: Solana, done / verified / success */
   --color-action: #ff5a3c;         /* Launch Orange, action: what's happening now, errors */
   --color-text-primary: #faf7f2;   /* Bone, neutral */
   --color-background: #0b0a0f;     /* Deep Black, background */

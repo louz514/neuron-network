@@ -21,7 +21,7 @@ Every page follows both: landing, architecture, terminal, docs and explorer. Bra
 |---|---|---|
 | Neuron Pink | `#E88CCB` | Primary: the brand, the one filled button per view, links, focus, the rollup |
 | Solana Purple | `#9945FF` | Secondary: hover borders, shading in the background graphic |
-| Solana Green | `#14F195` | Accent: stock Solana, done, verified, live, success |
+| Solana Green | `#14F195` | Accent: Solana, done, verified, live, success |
 | Launch Orange | `#FF5A3C` | Action: what's happening now, errors |
 | Bone | `#FAF7F2` | Text |
 | Deep Black | `#0B0A0F` | Background |

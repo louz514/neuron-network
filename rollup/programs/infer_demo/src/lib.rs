@@ -5,7 +5,7 @@
 //!
 //! mode 0: out = a · b via the `sol_infer_matmul_i8` syscall (rollup only; mainnet
 //!         rejects this program at deploy time because the syscall doesn't exist there).
-//! mode 1: the same matmul in plain SBF bytecode, to measure what it costs on stock Solana.
+//! mode 1: the same matmul in plain SBF bytecode, to measure what it costs on Solana.
 //!
 //! Output is m*n little-endian i32 values, row-major.
 

@@ -19,7 +19,7 @@ A single-sequencer SVM chain built on Anza's [`solana-svm`](https://docs.rs/sola
 
 ## Measured: what a multiply-add costs
 
-From `tests/sol_infer.rs`, the same int8 matmul via plain SBF bytecode (stock Solana today) and via `sol_infer`, on the real SVM:
+From `tests/sol_infer.rs`, the same int8 matmul via plain SBF bytecode (Solana today) and via `sol_infer`, on the real SVM:
 
 | Workload | Plain bytecode | `sol_infer` |
 |---|---|---|

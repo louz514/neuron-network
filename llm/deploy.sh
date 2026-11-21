@@ -1,5 +1,5 @@
 #!/bin/sh
-# Deploys the plain-bytecode build of neuron_llm (the one that runs on stock Solana) with
+# Deploys the plain-bytecode build of neuron_llm (the one that runs on Solana) with
 # keys kept outside the repo in ~/.config/neuron:
 #   <cluster>-deployer.json   pays for the deploy and is the upgrade authority
 #   neuron_llm-program.json   the program's address (same on every cluster)
