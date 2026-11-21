@@ -1,9 +1,12 @@
 // Neuron Terminal: renders the story feed from llm/terminal.cjs.
-// Live: the driver's Server-Sent Events feed on this machine (npm run terminal).
-// Otherwise: a recorded real session (recorded.json), replayed with its original pacing.
+// Live: on neuronnetwork.dev, the always-on driver on our server (proxied at /feed); on
+// your own computer, `npm run terminal` (127.0.0.1:4174). If neither answers, a recorded
+// real session (recorded.json) is replayed with its original pacing.
 (() => {
   const $ = (s, r = document) => r.querySelector(s);
-  const FEED = "http://127.0.0.1:4174/feed";
+  const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+  const FEED = LOCAL ? "http://127.0.0.1:4174/feed" : "/feed";
+  const LIVE_LABEL = LOCAL ? "live · on your computer" : "live · Neuron rollup";
   const log = $("[data-log]");
   const castEl = $("[data-cast]");
   const status = $("[data-status]");
@@ -74,7 +77,7 @@
         cast.clear();
         for (const c of ev.cast) cast.set(c.id, { ...c, speaking: false });
         renderCast();
-        footModel.textContent = `model ${ev.model.sha256.slice(0, 12)}… · ${ev.model.bytes.toLocaleString("en-US")} bytes · program ${short(ev.model.program)}`;
+        showModel(ev.model, ev.chain);
         sys(`model ${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes)`);
         sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`);
         break;
@@ -145,7 +148,44 @@
       case "chapter":
         sys(`chapter ${ev.chapter}`, "l--chapter");
         break;
+      case "chain": {
+        // The driver starts a fresh rollup chain now and then; the story carries on.
+        refreshCast(ev);
+        sys(`fresh rollup chain #${ev.chain}: the model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on`);
+        break;
+      }
+      case "skip": {
+        const t = turns.get(ev.n);
+        if (t) {
+          const body = $(".l__body", t.el);
+          body.classList.remove("thinking");
+          body.textContent = "(this turn didn't finish; retrying it on a fresh chain)";
+          t.el.classList.add("l--sys");
+          turns.delete(ev.n);
+        }
+        const c = cast.get(ev.who);
+        if (c) {
+          c.speaking = false;
+          renderCast();
+        }
+        break;
+      }
     }
+  }
+
+  function showModel(model, chain) {
+    footModel.textContent = `model ${model.sha256.slice(0, 12)}… · ${model.bytes.toLocaleString("en-US")} bytes · program ${short(model.program)}${chain ? ` · chain #${chain}` : ""}`;
+  }
+
+  /** Personas, sessions and counts from a hello or chain event, without touching the log. */
+  function refreshCast(ev) {
+    for (const c of ev.cast || []) {
+      const cur = cast.get(c.id);
+      if (cur) Object.assign(cur, { persona: c.persona, traits: c.traits, session: c.session, lines: c.lines, tokens: c.tokens });
+      else cast.set(c.id, { ...c, speaking: false });
+    }
+    if (ev.model) showModel(ev.model, ev.chain);
+    renderCast();
   }
 
   function setMode(mode, label) {
@@ -166,7 +206,7 @@
       data = await (await fetch("recorded.json", { cache: "no-cache" })).json();
     } catch (_) {
       setMode(null, "offline");
-      sys("no live feed and no recording found (run npm run terminal)");
+      sys(LOCAL ? "no live feed and no recording found (run npm run terminal)" : "the live feed is unavailable right now, and the recording didn't load");
       return;
     }
     const day = new Date(data.recorded).toISOString().slice(0, 10);
@@ -174,7 +214,11 @@
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     for (;;) {
       reset();
-      sys(`replaying a session recorded on ${day}: the rollup isn't public yet, so this ran on our own machine (npm run terminal runs it live on yours)`);
+      sys(
+        LOCAL
+          ? `no live feed on this computer (start npm run terminal); replaying a session recorded on ${day}`
+          : `the live feed is unavailable right now, so this is a session recorded on ${day}`
+      );
       let prev = null;
       for (const ev of data.events) {
         if (prev !== null && !reduce) {
@@ -191,27 +235,30 @@
   }
 
   function connect() {
-    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
-    if (!local || typeof EventSource === "undefined") return replay();
+    if (typeof EventSource === "undefined") return replay();
     let opened = false;
+    let run = null;
     const es = new EventSource(FEED);
     const giveUp = setTimeout(() => {
       if (!opened) {
         es.close();
         replay();
       }
-    }, 1500);
+    }, LOCAL ? 1500 : 8000);
     es.onmessage = (m) => {
+      const ev = JSON.parse(m.data);
       if (!opened) {
         opened = true;
         clearTimeout(giveUp);
         reset();
-        setMode("live", "live · on your computer");
       }
-      const ev = JSON.parse(m.data);
-      // After a reconnect the feed resends its hello and backlog: start over cleanly.
-      if (ev.type === "hello" && turns.size) reset();
-      setMode("live", "live · on your computer");
+      setMode("live", LIVE_LABEL);
+      if (ev.type === "hello") {
+        // A reconnect to the same story only sends what we missed: pick up where we were.
+        if (ev.resume && ev.run === run) return refreshCast(ev);
+        if (run !== null) reset();
+        run = ev.run;
+      }
       handle(ev);
     };
     es.onerror = () => {

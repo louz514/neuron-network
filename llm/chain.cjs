@@ -130,7 +130,9 @@ function writeKeypair(file, kp) {
 }
 
 /** A throwaway neuron-node in `work` with `programSo` at genesis and a funded payer. */
-async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [] }) {
+let signalsHooked = false;
+
+async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null }) {
   for (const [f, how] of [
     [NODE_BIN, "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node"],
     [programSo, "npm run llm:build-programs"],
@@ -148,6 +150,8 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
     rpc_addr: `127.0.0.1:${port}`,
     block_time_ms: blockTimeMs,
     rpc_cors_origins: corsOrigins,
+    // Long-running drivers keep only recent transactions in memory (the block log keeps all).
+    ...(txHistorySlots ? { tx_history_slots: txHistorySlots } : {}),
     genesis: {
       accounts: [
         { keypair: writeKeypair(path.join(work, "payer.json"), payer), lamports: 100_000 * LAMPORTS_PER_SOL },
@@ -162,14 +166,24 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
   const log = fs.openSync(path.join(work, "node.log"), "w");
   const node = spawn(NODE_BIN, ["--config", configPath, "--no-settlement"], { stdio: ["ignore", log, log], env: { ...process.env, RUST_LOG: "info" } });
   let exited = false;
-  node.on("exit", () => (exited = true));
+  let markExited;
+  const done = new Promise((resolve) => (markExited = resolve));
   const stop = () => {
     if (!exited) node.kill("SIGINT");
   };
+  node.on("exit", () => {
+    exited = true;
+    process.removeListener("exit", stop);
+    markExited();
+  });
   process.on("exit", stop);
-  // Ctrl-C or a kill stops the node too (exit handlers only run on a normal exit).
-  process.once("SIGINT", () => process.exit(130));
-  process.once("SIGTERM", () => process.exit(143));
+  // Ctrl-C or a kill stops the node too (exit handlers only run on a normal exit). Hooked
+  // once per process, so drivers that restart their node don't pile up listeners.
+  if (!signalsHooked) {
+    signalsHooked = true;
+    process.once("SIGINT", () => process.exit(130));
+    process.once("SIGTERM", () => process.exit(143));
+  }
   const url = `http://127.0.0.1:${port}`;
   const connection = new Connection(url, "confirmed");
   for (let i = 0; ; i++) {
@@ -180,7 +194,8 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
     if (i > 150) throw new Error("neuron-node did not start");
     await sleep(100);
   }
-  return { url, connection, payer, program, stop };
+  // `done` resolves once the node process has exited (after `stop()`, or a crash).
+  return { url, connection, payer, program, stop, done, isRunning: () => !exited };
 }
 
 class Llm {

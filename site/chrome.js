@@ -11,20 +11,22 @@
   const head = document.querySelector("[data-site-header]");
   const foot = document.querySelector("[data-site-footer]");
   const root = (head || foot)?.dataset.root ?? "";
+  // Clean URLs: the homepage is "./" (or "../", "/"), never index.html.
+  const home = root || "./";
 
   // Order of importance, the one action last (serial position); five links (Hick's law).
   const LINKS = [
-    ["how", "How it works", "index.html#how"],
-    ["runtimes", "Runtimes", "index.html#runtimes"],
-    ["agents", "Agents", "index.html#agents"],
-    ["architecture", "Architecture", "architecture/index.html"],
-    ["docs", "Docs", "docs/index.html"],
+    ["how", "How it works", "#how"],
+    ["runtimes", "Runtimes", "#runtimes"],
+    ["agents", "Agents", "#agents"],
+    ["architecture", "Architecture", "architecture/"],
+    ["docs", "Docs", "docs/"],
   ];
   const FOOT_LINKS = [
-    ["Terminal", "terminal/index.html"],
-    ["Architecture", "architecture/index.html"],
-    ["Docs", "docs/index.html"],
-    ["Explorer", "explorer/index.html"],
+    ["Terminal", "terminal/"],
+    ["Architecture", "architecture/"],
+    ["Docs", "docs/"],
+    ["Explorer", "explorer/"],
   ];
   const mark = `<img class="brand__mark" src="${root}brand/neuron-mark.png" width="215" height="202" alt="">`;
 
@@ -35,14 +37,14 @@
       <a class="skip" href="#main">Skip to content</a>
       <header class="nav" data-nav>
         <div class="wrap nav__in">
-          <a class="brand" href="${root}index.html" aria-label="Neuron Network home">${mark}<span>Neuron Network</span>${section ? `<span class="brand__sub">${section}</span>` : ""}</a>
+          <a class="brand" href="${home}" aria-label="Neuron Network home">${mark}<span>Neuron Network</span>${section ? `<span class="brand__sub">${section}</span>` : ""}</a>
           <button class="nav__toggle" type="button" aria-expanded="false" aria-controls="menu" data-nav-toggle>
             <span class="sr-only">Menu</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
           </button>
           <nav class="nav__menu" id="menu" aria-label="Main" data-nav-menu>
             ${LINKS.map(([key, label, href]) => `<a href="${root}${href}"${key === current ? ' aria-current="page"' : ""}>${label}</a>`).join("\n            ")}
-            <a class="btn btn--outline btn--small" href="${root}index.html#follow">Follow the build</a>
+            <a class="btn btn--outline btn--small" href="${root}#follow">Follow the build</a>
           </nav>
         </div>
       </header>`;
@@ -52,7 +54,7 @@
     foot.outerHTML = `
       <footer class="foot">
         <div class="wrap foot__in">
-          <a class="brand brand--small" href="${root}index.html">${mark}Neuron Network</a>
+          <a class="brand brand--small" href="${home}">${mark}Neuron Network</a>
           <nav class="foot__links" aria-label="Footer">
             ${FOOT_LINKS.map(([label, href]) => `<a href="${root}${href}">${label}</a>`).join("\n            ")}
           </nav>

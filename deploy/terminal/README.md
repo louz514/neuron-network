@@ -1,0 +1,43 @@
+# deploy/terminal
+
+The always-on Neuron Terminal: the Railway service `terminal` in the `neuron-network` project.
+
+**What runs.** One container holds two things:
+- A Neuron rollup node (`neuron-node`), with the LLM program at genesis and the model uploaded and locked on chain.
+- `llm/terminal.cjs`, which keeps Lily, Ben, Max and the narrator talking on that node. Every word is computed by the program.
+
+The node's RPC listens only inside the container. Nothing but the story feed leaves it.
+
+**How viewers reach it.** The driver serves Server-Sent Events on port 8080, on Railway's private network only; the service has no public domain.
+- The site's Caddy proxies it at `https://neuronnetwork.dev/feed`, as `terminal.railway.internal:8080`. Set `TERMINAL_FEED` on the `site` service to point elsewhere.
+- `/feed/health` reports the run, the turn, the chain and the client count.
+- `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
+
+**It never stops, but stays small.**
+- Turns are paced 2.5 s apart, so a story is readable.
+- Every 2,000 turns (several hours) the driver starts a fresh rollup chain: the model is uploaded and locked again, and every voice gets a new session. The story continues, and viewers see one line about it. Memory and disk stay bounded.
+- A failed turn starts a fresh chain instead of crashing. After five failures in a row the process exits and Railway restarts it.
+- Every event has an id, so a viewer who reconnects gets only what they missed.
+
+**What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. Pacing keeps it to a fraction of a vCPU.
+
+## The program binary
+
+Railway builds the node and the model tool from source. It doesn't have the Solana SBF toolchain, so the LLM program's rollup build is checked in here.
+
+- `neuron_llm_rollup.so` sha256: `b6c22a38d1f4dc50c7a8c927f316043e50f84008a2a4e990a90cfd3940f1bab7`.
+- To refresh it after changing `rollup/programs/neuron_llm` or `llm/core`:
+
+```bash
+npm run llm:build-programs
+cp rollup/target/deploy/neuron_llm_rollup.so deploy/terminal/
+shasum -a 256 deploy/terminal/neuron_llm_rollup.so   # update the line above
+```
+
+## Deploy
+
+```bash
+railway up --ci --service terminal    # from the repo root, Homebrew's Railway CLI v5
+```
+
+The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile` and `PORT=8080`.

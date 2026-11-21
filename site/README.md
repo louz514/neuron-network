@@ -20,7 +20,7 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 |---|---|
 | `index.html`, `home.css`, `home.js` | The landing page |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
-| `terminal/` | Neuron Terminal: the agents, live from `npm run terminal`, or a recorded session. A CRT take on the brand palette. |
+| `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. A CRT take on the brand palette. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
 | `explorer/` | The block explorer for the rollup or a local validator |
 | `fonts/` | JetBrains Mono, self-hosted (OFL) |

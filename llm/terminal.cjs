@@ -11,6 +11,12 @@
 // they use most are written back into their persona line.
 //
 // The feed is Server-Sent Events on http://127.0.0.1:4174/feed (CORS for the local site).
+//
+// Always-on (deploy/terminal): `--host ::` serves the feed on the private network (the site
+// proxies it at neuronnetwork.dev/feed), `--pause-ms` paces turns for reading, and
+// `--season-turns N` restarts the rollup chain every N turns so memory and disk stay bounded
+// while the story carries on. Events carry ids, so a viewer who reconnects resumes where
+// they left off. A failed turn restarts the chain instead of the process.
 
 const fs = require("fs");
 const http = require("http");
@@ -27,7 +33,14 @@ function arg(name, fallback) {
 const MAX_SEQ = 256;
 const PROMPT_BUDGET = 176; // tokens of prompt; the rest of the session is room to answer
 const MAX_LINE_TOKENS = 56;
-const FEED_PORT = Number(arg("port", 4174));
+const FEED_PORT = Number(arg("port", process.env.PORT || 4174));
+const FEED_HOST = arg("host", process.env.FEED_HOST || "127.0.0.1");
+const PAUSE_MS = Number(arg("pause-ms", process.env.TURN_PAUSE_MS || 0));
+const SEASON_TURNS = Number(arg("season-turns", process.env.SEASON_TURNS || Infinity));
+const EXTRA_ORIGINS = (process.env.FEED_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean);
+const TX_HISTORY_SLOTS = 5000;
+const MAX_FAILURES = 5;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TURNS = arg("turns", null) === null ? Infinity : Number(arg("turns"));
 const RECORD = arg("record", null);
 const SEED = Number(arg("seed", Date.now() % 1e9));
@@ -44,34 +57,55 @@ const STOP = new Set(
   )
 );
 
-const feed = { clients: new Set(), backlog: [], started: Date.now() };
+// `run` names this process's story: a reconnecting viewer with the same run resumes it.
+const feed = { clients: new Set(), backlog: [], started: Date.now(), seq: 0, run: Date.now().toString(36) };
 const recorded = [];
 function emit(ev) {
   ev.t = Date.now() - feed.started;
+  ev.seq = ++feed.seq;
   feed.backlog.push(ev);
   if (feed.backlog.length > 600) feed.backlog.splice(0, feed.backlog.length - 600);
   if (RECORD) recorded.push(ev);
-  const line = `data: ${JSON.stringify(ev)}\n\n`;
+  const line = `id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`;
   for (const res of feed.clients) res.write(line);
 }
 
-function serveFeed(hello) {
-  const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173"]);
+function serveFeed(hello, status) {
+  const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
     .createServer((req, res) => {
       const origin = req.headers.origin;
       if (origin && allow.has(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
-      if (req.url === "/feed") {
-        res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-        res.write(`data: ${JSON.stringify(hello())}\n\n`);
-        for (const ev of feed.backlog) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      const url = (req.url || "").split("?")[0];
+      if (url === "/feed") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.write("retry: 3000\n\n");
+        // A reconnecting browser sends the last id it saw: send only what it missed, if the
+        // backlog still has it; otherwise the whole backlog (hello.resume tells it which).
+        const last = Number(req.headers["last-event-id"] || 0);
+        const oldest = feed.backlog.length ? feed.backlog[0].seq : feed.seq + 1;
+        const resume = last > 0 && last >= oldest - 1 && last <= feed.seq;
+        res.write(`data: ${JSON.stringify({ ...hello(), resume })}\n\n`);
+        for (const ev of feed.backlog) if (!resume || ev.seq > last) res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
         feed.clients.add(res);
         req.on("close", () => feed.clients.delete(res));
+      } else if (url === "/health" || url === "/feed/health") {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
+        res.end(JSON.stringify(status()));
       } else {
         res.writeHead(404).end();
       }
     })
-    .listen(FEED_PORT, "127.0.0.1");
+    .listen(FEED_PORT, FEED_HOST);
+  // Comments keep idle connections open through proxies.
+  setInterval(() => {
+    for (const res of feed.clients) res.write(": ping\n\n");
+  }, 15_000).unref();
 }
 
 /** The words a character uses most, ignoring common ones and the cast's names. */
@@ -148,33 +182,87 @@ const narrationDone = (t) => {
   return s !== null && s.split(/\s+/).length >= 4;
 };
 
+/** A fresh rollup chain with the model uploaded and locked on it. */
+async function bootChain(info) {
+  const node = await startLocalNode({
+    work: path.join(ROLLUP, "target/terminal"),
+    programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"),
+    corsOrigins: ["http://localhost:4173", "http://127.0.0.1:4173"],
+    txHistorySlots: TX_HISTORY_SLOTS,
+  });
+  const llm = new Llm(node.connection, node.payer, node.program, info);
+  const up = await llm.uploadModel(fs.readFileSync(info.blob));
+  return { node, llm, up };
+}
+
 async function main() {
   const info = loadInfo(MAX_SEQ);
   const tok = new Tokenizer(info);
-  const node = await startLocalNode({ work: path.join(ROLLUP, "target/terminal"), programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"), corsOrigins: ["http://localhost:4173", "http://127.0.0.1:4173"] });
-  const llm = new Llm(node.connection, node.payer, node.program, info);
-  const up = await llm.uploadModel(fs.readFileSync(info.blob));
+  let chain = await bootChain(info);
+  let chainNo = 1;
+  let turnsOnChain = 0;
+  let turnNow = 0;
   const cast = CAST.map((c) => ({ ...c, traits: [], lines: [], tokens: 0 }));
   const voices = [...cast, { ...NARRATOR, traits: [], lines: [], tokens: 0 }];
-  for (const v of voices) {
-    v.session = (await llm.createSession(up.model, MAX_SEQ, info.session_len, [info.bos], { greedy: true })).session;
-  }
+  const openSessions = async () => {
+    for (const v of voices) {
+      v.session = (await chain.llm.createSession(chain.up.model, MAX_SEQ, info.session_len, [info.bos], { greedy: true })).session;
+    }
+  };
+  await openSessions();
+  const modelInfo = () => ({
+    sha256: chain.up.hash,
+    bytes: info.blob_len,
+    program: chain.node.program.toBase58(),
+    modelAccount: chain.up.model.toBase58(),
+    rpc: chain.node.url,
+  });
   const hello = () => ({
     type: "hello",
-    model: { sha256: up.hash, bytes: info.blob_len, program: node.program.toBase58(), modelAccount: up.model.toBase58(), rpc: node.url },
-    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : personaLine(v), session: v.session.toBase58(), lines: v.lines.length, tokens: v.tokens, traits: v.traits })),
+    run: feed.run,
+    chain: chainNo,
+    model: modelInfo(),
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : personaLine(v), session: v.session.toBase58(), lines: v.spoken || 0, tokens: v.tokens, traits: v.traits })),
     started: new Date(feed.started).toISOString(),
   });
+  const status = () => ({
+    status: "ok",
+    run: feed.run,
+    turn: turnNow,
+    chain: chainNo,
+    turnsOnChain,
+    clients: feed.clients.size,
+    uptimeSeconds: Math.round((Date.now() - feed.started) / 1000),
+  });
+  // A new chain, same story: the model is uploaded and locked again, and every voice gets
+  // a new session on it. Viewers see one line about it; the conversation carries on.
+  const rotate = async (reason) => {
+    chain.node.stop();
+    await chain.node.done;
+    chain = await bootChain(info);
+    await openSessions();
+    chainNo += 1;
+    turnsOnChain = 0;
+    emit({ type: "chain", chain: chainNo, reason, model: modelInfo(), cast: hello().cast });
+    console.error(`chain ${chainNo} (${reason}): model ${chain.up.hash.slice(0, 16)}… on ${chain.node.url}`);
+  };
+
   // Live clients get a fresh hello when they connect; recordings start with one.
   if (RECORD) emit(hello());
-  else serveFeed(hello);
-  console.error(`model ${up.hash.slice(0, 16)}… on ${node.url}; feed ${RECORD ? "recording to " + RECORD : `http://127.0.0.1:${FEED_PORT}/feed`}`);
+  else serveFeed(hello, status);
+  console.error(
+    `model ${chain.up.hash.slice(0, 16)}… on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` +
+      (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") +
+      (Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : "")
+  );
 
   const lines = [];
   let last = null;
   let chapter = 1;
   let chapterStart = 0;
+  let failures = 0;
   for (let n = 1; n <= TURNS; n++) {
+    turnNow = n;
     // Who's next: a narrator beat every third turn, otherwise anyone but the last speaker.
     const narrate = n % 3 === 0;
     // Fair rotation: whoever has waited longest speaks (never twice in a row).
@@ -189,13 +277,27 @@ async function main() {
     const seed = (SEED * 1000003 + n * 7919) >>> 0;
     emit({ type: "turn", n, chapter, who: who.id, kind: narrate ? "narration" : "speech", seed, promptTokens: ids.length });
 
-    await llm.restart(who.session, up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed });
-    const limit = (t) => (narrate ? narrationDone(t) : speechDone(t)) || tok.encode(t, false).length >= MAX_LINE_TOKENS;
-    const r = await stream(llm, tok, who.session, up.model, { perBlock: 34, shouldStop: limit, onText: (t) => emit({ type: "text", n, text: t }) });
+    let r;
+    try {
+      await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed });
+      const limit = (t) => (narrate ? narrationDone(t) : speechDone(t)) || tok.encode(t, false).length >= MAX_LINE_TOKENS;
+      r = await stream(chain.llm, tok, who.session, chain.up.model, { perBlock: 34, shouldStop: limit, onText: (t) => emit({ type: "text", n, text: t }) });
+    } catch (e) {
+      failures += 1;
+      console.error(`turn ${n} failed (${failures}/${MAX_FAILURES}): ${e && e.message ? e.message : e}`);
+      emit({ type: "skip", n, who: who.id });
+      if (failures >= MAX_FAILURES) throw e;
+      await rotate("recovering from a failed turn");
+      n -= 1; // the same turn, on the new chain
+      continue;
+    }
+    failures = 0;
+    turnsOnChain += 1;
     let line = narrate ? cutNarration(r.text) : cutSpeech(r.text);
     if (!line) line = narrate ? "They looked at each other." : "Hmm.";
     lines.push({ who: who.id, name: who.name, text: line });
     who.lines.push(line);
+    who.spoken = (who.spoken || 0) + 1;
     who.tokens += r.tokens;
     if (!narrate) {
       last = who;
@@ -220,13 +322,22 @@ async function main() {
       chapterStart = lines.length;
       emit({ type: "chapter", chapter });
     }
+    // Only recent lines are ever read back (the prompt holds ~14); keep memory flat.
+    if (lines.length > 400) {
+      const drop = lines.length - 200;
+      lines.splice(0, drop);
+      chapterStart = Math.max(0, chapterStart - drop);
+      for (const c of voices) if (c.lines.length > 50) c.lines.splice(0, c.lines.length - 50);
+    }
+    if (turnsOnChain >= SEASON_TURNS) await rotate("scheduled fresh chain");
+    if (PAUSE_MS) await sleep(PAUSE_MS);
   }
   if (RECORD) {
     const out = path.resolve(REPO, RECORD);
     fs.writeFileSync(out, JSON.stringify({ recorded: new Date().toISOString(), events: recorded }));
     console.error(`recorded ${recorded.length} events to ${out}`);
   }
-  node.stop();
+  chain.node.stop();
   process.exit(0);
 }
 

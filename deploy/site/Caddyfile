@@ -8,11 +8,27 @@
 
 :{$PORT:8080} {
 	root * /srv
-	encode zstd gzip
+	# Everything but the live feed, which must stream as it's written.
+	@compress not path /feed
+	encode @compress zstd gzip
+
+	# The terminal's live feed: the always-on driver (deploy/terminal), reached over
+	# Railway's private network. Flushed as it arrives so every word shows at once.
+	@feed path /feed /feed/health
+	handle @feed {
+		reverse_proxy {$TERMINAL_FEED:terminal.railway.internal:8080} {
+			flush_interval -1
+		}
+	}
 
 	# One canonical host.
 	@www host www.neuronnetwork.dev
 	redir @www https://neuronnetwork.dev{uri} permanent
+
+	# Clean URLs: /docs/index.html → /docs/ (file_server serves a directory's
+	# index.html itself), so old links and bookmarks land on the short address.
+	@index path_regexp index ^(.*/)index\.html$
+	redir @index {re.index.1} permanent
 
 	header {
 		Strict-Transport-Security "max-age=31536000"

@@ -3,7 +3,7 @@
 (() => {
   const PAGES = [
     { group: "Get started", items: [
-      ["Overview", "index.html"],
+      ["Overview", "./"],
       ["Quickstart", "quickstart.html"],
       ["How it works", "concepts.html"],
     ]},
@@ -23,7 +23,8 @@
     ]},
   ];
 
-  const here = location.pathname.split("/").pop() || "index.html";
+  const file = location.pathname.split("/").pop();
+  const here = !file || file === "index.html" ? "./" : file;
   const flat = PAGES.flatMap((g) => g.items);
   const idx = flat.findIndex(([, href]) => href === here);
 

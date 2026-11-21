@@ -29,10 +29,10 @@
         <p><strong>In development. Here's what's public and what isn't yet.</strong></p>
         <ul>
           <li><strong>The Neuron LLM is on Solana devnet,</strong> Solana's public test network. Anyone can look up its transactions (<a href="llm.html">Neuron LLM</a>).</li>
-          <li><strong>The Neuron rollup only runs on our own computers for now.</strong> It's the real software producing real blocks, but it isn't a public network yet, so you can't connect a wallet to it. The terminal and the rollup speed figures on this site are recordings of runs on those machines. You can run your own copy with the <a href="quickstart.html">Quickstart</a>.</li>
+          <li><strong>The Neuron rollup runs on our own servers for now.</strong> The <a href="../terminal/">terminal</a> on this site is live from it, around the clock: every word is computed on chain as you watch. It isn't a public network yet, so you can't connect a wallet or send it transactions. The rollup speed figures were measured on our test machine. You can run your own copy with the <a href="quickstart.html">Quickstart</a>.</li>
           <li><strong>Nothing is on mainnet,</strong> so no real money is involved, and program IDs may change when it is.</li>
         </ul>
-        <p class="callout__tech">Technically: the rollup is a single <code>neuron-node</code> whose RPC listens only on the machine it runs on, and the Solana side of our tests is <code>solana-test-validator</code>.</p>
+        <p class="callout__tech">Technically: each rollup is a single <code>neuron-node</code> whose RPC listens only on its own server. The terminal's server streams the story feed, which this site proxies at <code>/feed</code>. The Solana side of our tests is <code>solana-test-validator</code>.</p>
       </div>
 
       <h2 id="layers">Two layers on Solana</h2>
@@ -49,7 +49,7 @@
       </ul>
 
       <h2 id="status">What's built</h2>
-      <p>"Not public yet" means it's built and tested, but so far it only runs on our own computers.</p>
+      <p>"Not public yet" means it's built and tested, but so far it only runs on machines we operate, and you can't use it directly.</p>
       <table>
         <thead><tr><th>Component</th><th>What it does</th><th>Status</th></tr></thead>
         <tbody>
@@ -60,7 +60,8 @@
           <tr><td>TypeScript SDK</td><td>Program clients, receipts and proofs, money, events</td><td><span class="status status--built">Built · not published</span></td></tr>
           <tr><td>Agent plugin</td><td>Pause, pay-before-run and receipts for Neuron Agent assistants</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="rollup.html">Neuron rollup</a></td><td>The faster network Neuron's AI runs on: Solana programs run unchanged, and it checkpoints to Solana (one node: sequencer, RPC, replay, settlement poster)</td><td><span class="status status--local">Built · not public yet</span></td></tr>
-          <tr><td><a href="../explorer/index.html">Neuron Explorer</a></td><td>Blocks, transactions and accounts, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
+          <tr><td><a href="../terminal/">Neuron Terminal</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our rollup server</span></td></tr>
+          <tr><td><a href="../explorer/">Neuron Explorer</a></td><td>Blocks, transactions and accounts, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><a href="rollup.html#bridge">Bridge</a></td><td>Move USDC and SOL between Solana and the rollup; withdrawals proven against settled state roots</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="security.html#private-payments">Private payments</a></td><td>Hide amounts and balances with Solana Privacy Rings, rules proven in a circuit</td><td><span class="status status--planned">Planned · rail in place</span></td></tr>
           <tr><td>Fraud proofs</td><td>Prove a checkpoint wrong by re-executing a block</td><td><span class="status status--planned">Planned</span></td></tr>

@@ -182,7 +182,7 @@
     if (!endpoint) {
       // Not connected to a form service yet (see site/README.md). Never fake a sign-up, but
       // don't end the page on an error either: say so plainly and offer the live terminal.
-      say("Sign-ups open soon. Until then, ", "info", { text: "watch the agents write live", href: "terminal/index.html" });
+      say("Sign-ups open soon. Until then, ", "info", { text: "watch the agents write live", href: "terminal/" });
       return;
     }
     const button = form.querySelector('button[type="submit"]');
@@ -217,6 +217,51 @@
       }
       setTimeout(() => (button.textContent = "Copy"), 1500);
     });
+  }
+
+  // ----- Terminal preview: the latest lines from the live feed -----
+  // The same feed the terminal page reads (proxied at /feed; `npm run terminal` locally).
+  // The lines in the markup stay if the feed is down.
+  const ttyLog = $("[data-tty-log]");
+  const ttyState = $("[data-tty-state]");
+  if (ttyLog && typeof EventSource !== "undefined") {
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    const es = new EventSource(local ? "http://127.0.0.1:4174/feed" : "/feed");
+    const names = new Map();
+    const recent = [];
+    let live = false;
+    const render = () => {
+      ttyLog.textContent = "";
+      recent.forEach((l, i) => {
+        const p = document.createElement("p");
+        if (l.story) p.className = "tty__story";
+        if (i === recent.length - 1) p.classList.add("is-new");
+        const who = document.createElement("span");
+        who.className = "tty__who";
+        who.textContent = l.who;
+        const text = document.createElement("span");
+        text.textContent = l.text;
+        p.append(who, text);
+        ttyLog.append(p);
+      });
+    };
+    es.onmessage = (m) => {
+      const ev = JSON.parse(m.data);
+      if (ev.type === "hello") for (const c of ev.cast) names.set(c.id, c.id === "narrator" ? "story" : c.handle);
+      if (ev.type !== "end" || !ev.line) return;
+      const story = ev.who === "narrator";
+      recent.push({ who: names.get(ev.who) || ev.who, text: story ? ev.line : `"${ev.line}"`, story });
+      if (recent.length > 4) recent.shift();
+      if (!live) {
+        live = true;
+        ttyLog.closest(".tty")?.setAttribute("aria-label", "Latest lines from the live terminal");
+        if (ttyState) ttyState.textContent = "live";
+      }
+      render();
+    };
+    es.onerror = () => {
+      if (!live) es.close();
+    };
   }
 
   const year = $("[data-year]");
