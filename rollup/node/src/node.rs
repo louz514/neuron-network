@@ -2,7 +2,7 @@
 
 use {
     crate::{
-        chain::{replay_data_dir_with, Chain, IndexedTx},
+        chain::{replay_data_dir_opts, Chain, IndexedTx, ProofSnapshotOptions},
         config::{GenesisConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
         genesis::Genesis,
         store::BlockLog,
@@ -88,6 +88,8 @@ pub struct NodeOptions {
     pub airdrop_max_lamports: u64,
     /// Keep landed transactions in memory for this many slots (`None`: all).
     pub tx_history_slots: Option<u64>,
+    /// Keep state root leaves at checkpoint slots, for `getAccountProof`.
+    pub proof_snapshots: Option<ProofSnapshotOptions>,
     pub rpc: RpcOptions,
 }
 
@@ -99,6 +101,7 @@ impl Default for NodeOptions {
             empty_block_ms: DEFAULT_EMPTY_BLOCK_MS,
             airdrop_max_lamports: DEFAULT_AIRDROP_MAX_LAMPORTS,
             tx_history_slots: None,
+            proof_snapshots: None,
             rpc: RpcOptions::default(),
         }
     }
@@ -218,7 +221,7 @@ impl Node {
         }
 
         let started = Instant::now();
-        let replayed = replay_data_dir_with(&data_dir, options.tx_history_slots, |_| {})?;
+        let replayed = replay_data_dir_opts(&data_dir, options.tx_history_slots, options.proof_snapshots, |_| {})?;
         if let Some(reason) = &replayed.torn_tail {
             warn!("dropping an incomplete last block record ({reason})");
         }

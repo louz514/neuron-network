@@ -53,6 +53,9 @@ pub struct Config {
     pub genesis: GenesisConfig,
     #[serde(default)]
     pub settlement: Option<SettlementConfig>,
+    /// The deposit relayer for `neuron_bridge` (needs `[settlement]`: same Solana RPC and chain id).
+    #[serde(default)]
+    pub bridge: Option<BridgeConfig>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -82,6 +85,11 @@ pub struct GenesisAccount {
 pub struct GenesisProgram {
     pub program_id: String,
     pub path: PathBuf,
+    /// Recorded as the program's upgrade authority (base58 pubkey). The rollup
+    /// refuses upgrades, so it only lets that key run the program's one-time setup
+    /// (e.g. `neuron_bridge`'s `rollup_initialize`), as the upgrade authority can on Solana.
+    #[serde(default)]
+    pub upgrade_authority: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +108,23 @@ pub struct SettlementConfig {
     /// providers), e.g. `{ "x-api-key" = "${PROVIDER_KEY}" }`. Values are never logged.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Keep the state root's leaves at this many recent checkpoint slots (multiples
+    /// of `every_blocks`), so accounts can be proven against them (`getAccountProof`).
+    /// Memory: 64 bytes per account per snapshot.
+    #[serde(default = "default_proof_snapshots")]
+    pub proof_snapshots: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BridgeConfig {
+    /// Signs `rollup_relay_deposit` on the rollup and pays for wrapped mints and
+    /// recipients' token accounts there: fund it at genesis. Must be the relayer
+    /// set by `rollup_initialize`. Its own key, not the sequencer's or the faucet's.
+    pub relayer_keypair: PathBuf,
+    /// How often to look for new deposits on Solana (read at finalized commitment).
+    #[serde(default = "default_bridge_poll_ms")]
+    pub poll_ms: u64,
 }
 
 fn default_rpc_addr() -> SocketAddr {
@@ -116,6 +141,12 @@ fn default_airdrop_max_lamports() -> u64 {
 }
 fn default_every_blocks() -> u64 {
     10
+}
+fn default_proof_snapshots() -> usize {
+    32
+}
+fn default_bridge_poll_ms() -> u64 {
+    2_000
 }
 
 impl Config {
@@ -152,6 +183,9 @@ impl Config {
                 *value = expand_env(value).with_context(|| format!("settlement.headers.{name}"))?;
             }
         }
+        if let Some(b) = &mut self.bridge {
+            b.relayer_keypair = expand_env_path(&b.relayer_keypair).context("bridge.relayer_keypair")?;
+        }
         Ok(())
     }
 
@@ -170,6 +204,9 @@ impl Config {
         }
         if let Some(s) = &mut self.settlement {
             s.sequencer_keypair = resolve_path(base, &s.sequencer_keypair);
+        }
+        if let Some(b) = &mut self.bridge {
+            b.relayer_keypair = resolve_path(base, &b.relayer_keypair);
         }
     }
 
@@ -193,6 +230,14 @@ impl Config {
         for a in &self.genesis.accounts {
             if a.pubkey.is_some() == a.keypair.is_some() {
                 bail!("each genesis account needs exactly one of `pubkey` or `keypair`");
+            }
+        }
+        if let Some(b) = &self.bridge {
+            if self.settlement.is_none() {
+                bail!("[bridge] needs a [settlement] section (it uses its solana_rpc_url and chain_id)");
+            }
+            if b.poll_ms == 0 {
+                bail!("bridge.poll_ms must be > 0");
             }
         }
         if let Some(s) = &self.settlement {

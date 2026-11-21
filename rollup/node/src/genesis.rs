@@ -68,6 +68,10 @@ pub struct ProgramRecord {
     /// The copy inside the data dir, relative to it.
     pub file: String,
     pub sha256: String,
+    /// Upgrade authority recorded in its programdata (base58). Absent in older
+    /// genesis files, which means none: their state root is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_authority: Option<String>,
 }
 
 impl Genesis {
@@ -144,6 +148,10 @@ impl Genesis {
         let mut programs = Vec::new();
         for p in &config.programs {
             let program_id = Pubkey::from_str(&p.program_id).with_context(|| format!("program_id {}", p.program_id))?;
+            let upgrade_authority = match &p.upgrade_authority {
+                Some(a) => Some(Pubkey::from_str(a).with_context(|| format!("upgrade_authority {a}"))?.to_string()),
+                None => None,
+            };
             let elf = std::fs::read(&p.path).with_context(|| format!("reading program {}", p.path.display()))?;
             let file = format!("{PROGRAMS_DIR}/{program_id}.so");
             write_synced(&data_dir.join(&file), &elf)?;
@@ -152,6 +160,7 @@ impl Genesis {
                 source: p.path.display().to_string(),
                 file,
                 sha256: hex::encode(Sha256::digest(&elf)),
+                upgrade_authority,
             });
         }
 
@@ -193,9 +202,10 @@ impl Genesis {
             if sha != p.sha256 {
                 bail!("{} has sha256 {sha}, genesis says {}", path.display(), p.sha256);
             }
-            programs.push((program_id, elf));
+            let authority = p.upgrade_authority.as_deref().map(Pubkey::from_str).transpose()?;
+            programs.push((program_id, elf, authority));
         }
-        rollup.deploy_programs(programs.iter().map(|(id, elf)| (*id, elf.as_slice())));
+        rollup.deploy_programs_with_authority(programs.iter().map(|(id, elf, authority)| (*id, elf.as_slice(), *authority)));
         for a in &self.accounts {
             rollup.airdrop(&Pubkey::from_str(&a.pubkey)?, a.lamports);
         }

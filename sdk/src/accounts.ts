@@ -7,17 +7,20 @@ import { getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-tok
 import { PublicKey } from "@solana/web3.js";
 import { createHash } from "crypto";
 import allowanceIdl from "../idl/neuron_allowance.json";
+import bridgeIdl from "../idl/neuron_bridge.json";
 import receiptsIdl from "../idl/neuron_receipts.json";
 import settlementIdl from "../idl/neuron_settlement.json";
 import type { NeuronAllowance } from "../idl/neuron_allowance";
+import type { NeuronBridge } from "../idl/neuron_bridge";
 import type { NeuronReceipts } from "../idl/neuron_receipts";
 import type { NeuronSettlement } from "../idl/neuron_settlement";
 
-export type { NeuronAllowance, NeuronReceipts, NeuronSettlement };
+export type { NeuronAllowance, NeuronBridge, NeuronReceipts, NeuronSettlement };
 
 export const ALLOWANCE_PROGRAM_ID = new PublicKey(allowanceIdl.address);
 export const RECEIPTS_PROGRAM_ID = new PublicKey(receiptsIdl.address);
 export const SETTLEMENT_PROGRAM_ID = new PublicKey(settlementIdl.address);
+export const BRIDGE_PROGRAM_ID = new PublicKey(bridgeIdl.address);
 
 /** Stable 32-byte assistant id shared by its allowance and receipt log. */
 export const agentIdFor = (runtimeAgentId: string): Buffer =>
@@ -66,5 +69,12 @@ export const receiptsProgram = (provider: AnchorProvider, programId?: PublicKey)
 export const settlementProgram = (provider: AnchorProvider, programId?: PublicKey) =>
   new Program<NeuronSettlement>(
     { ...(settlementIdl as unknown as NeuronSettlement), ...(programId ? { address: programId.toBase58() } : {}) },
+    provider
+  );
+
+/** The bridge program, on Solana or (with a provider for the rollup's RPC) on the rollup. */
+export const bridgeProgram = (provider: AnchorProvider, programId?: PublicKey) =>
+  new Program<NeuronBridge>(
+    { ...(bridgeIdl as unknown as NeuronBridge), ...(programId ? { address: programId.toBase58() } : {}) },
     provider
   );

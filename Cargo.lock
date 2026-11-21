@@ -959,6 +959,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuron_bridge"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "anchor-spl",
+ "neuron_settlement",
+ "solana-sha256-hasher",
+]
+
+[[package]]
 name = "neuron_receipts"
 version = "0.1.0"
 dependencies = [

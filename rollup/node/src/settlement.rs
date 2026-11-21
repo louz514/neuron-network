@@ -362,6 +362,20 @@ pub async fn run_poster(config: SettlementConfig, sequencer: Keypair, mut tips: 
             }
         };
         let Some(mut tip) = tip else { return };
+        // Post the latest block at a multiple of every_blocks: the node keeps proof
+        // snapshots there (getAccountProof, bridge withdrawals). It is past the last
+        // checkpoint, since the tip is at least every_blocks past it.
+        let aligned = tip.slot - tip.slot % config.every_blocks;
+        if aligned != tip.slot {
+            match local_block(aligned) {
+                Some((blockhash, state_root)) => tip = Tip { slot: aligned, blockhash, state_root },
+                None => {
+                    error!("settlement: no local block at slot {aligned}");
+                    sleep_then(&mut backoff).await;
+                    continue;
+                }
+            }
+        }
         // The program rejects a checkpoint too far past the last one (after a long
         // outage): post the furthest block it accepts, then catch up from there.
         if tip.slot - latest_slot > MAX_SLOT_GAP {
@@ -413,6 +427,7 @@ mod tests {
             sequencer_keypair: "unused.json".into(),
             every_blocks: 10,
             headers: [("x-api-key".to_string(), "HEADER-SECRET-9876".to_string())].into(),
+            proof_snapshots: 32,
         }
     }
 

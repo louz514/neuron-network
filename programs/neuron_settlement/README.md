@@ -5,7 +5,7 @@ Records the Neuron rollup's history on Solana. The sequencer posts a **checkpoin
 - **Forward only:** each checkpoint's slot must be greater than the last.
 - **Linked:** each checkpoint names the previous checkpoint's blockhash (the first one names the rollup's genesis blockhash).
 - **Tamper-evident:** every checkpoint is folded into a hash chain, `chain = sha256("neuron-settlement-chain-v1" ‖ prev ‖ slot ‖ blockhash ‖ state_root)`. Replaying the `CheckpointPosted` events must reproduce `RollupState.chain` (`sdk/src/settlement.ts`).
-- **Recent roots on chain:** the last 8 `(slot, state_root)` pairs, so `verify_state_root` can be checked on chain. That's what the bridge will prove withdrawals against.
+- **Recent roots on chain:** the last 8 `(slot, state_root)` pairs, so `verify_state_root` can be checked on chain. [`neuron_bridge`](../neuron_bridge/README.md) proves withdrawals against them (by CPI). Keep the challenge period under ~7 checkpoint intervals, or no recent checkpoint is ever old enough to verify.
 
 One `RollupState` PDA per rollup: `["rollup", chain_id u64 LE]`.
 
@@ -23,7 +23,7 @@ One `RollupState` PDA per rollup: `["rollup", chain_id u64 LE]`.
 
 ## Trust model today
 
-A checkpoint is the sequencer's *claim*. The program guarantees the claims form one consistent, append-only chain signed by the sequencer key, but not that each state root is correct. That needs the next layer: a challenge window plus fraud proofs that re-execute a disputed block (the node's `replay` is the off-chain half), or validity proofs. Until then, treat rollup state as trusted-sequencer state and keep the bridge (when built) conservative: delayed withdrawals and limits.
+A checkpoint is the sequencer's *claim*. The program guarantees the claims form one consistent, append-only chain signed by the sequencer key, but not that each state root is correct. That needs the next layer: a challenge window plus fraud proofs that re-execute a disputed block (the node's `replay` is the off-chain half), or validity proofs. Until then, treat rollup state as trusted-sequencer state. The bridge is kept conservative to match: withdrawals wait out the challenge period, and deposits have per-asset caps and a pause switch.
 
 
 ## Tests

@@ -3,8 +3,8 @@
 //! The sequencer posts (slot, blockhash, state root) for rollup blocks. Each
 //! checkpoint must move forward and name the previous checkpoint's blockhash, and
 //! all of them are folded into a hash chain, so the posted history is one
-//! unbroken, tamper-evident line. Recent state roots stay on chain for a future
-//! bridge to prove withdrawals against. (Fraud proofs and a challenge window come later.)
+//! unbroken, tamper-evident line. Recent state roots stay on chain for neuron_bridge
+//! to prove withdrawals against, once past the challenge window. (Fraud proofs come later.)
 
 pub mod constants;
 pub mod error;

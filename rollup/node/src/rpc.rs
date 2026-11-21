@@ -232,6 +232,19 @@ pub fn call(node: &Node, method: &str, params: &Value) -> RpcResult {
         "getTransaction" => get_transaction(&node.chain(), p),
         "requestAirdrop" => request_airdrop(node, p),
 
+        // state proofs (non-standard): accounts against posted state roots
+        "getProofSnapshots" => {
+            let chain = node.chain();
+            let snapshots: Vec<Value> = chain
+                .proof_snapshot_slots()
+                .into_iter()
+                .filter_map(|slot| chain.proof_snapshot(slot))
+                .map(|s| json!({"slot": s.slot, "stateRoot": hex::encode(s.state_root)}))
+                .collect();
+            Ok(json!(snapshots))
+        }
+        "getAccountProof" => get_account_proof(node, p),
+
         _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("Method not found: {method}"))),
     }
 }
@@ -525,6 +538,56 @@ fn get_program_accounts(node: &Node, p: Params) -> RpcResult {
     result?;
     let value = Value::Array(out);
     Ok(if config.bool("withContext") { with_context(&chain, value) } else { value })
+}
+
+/// `getAccountProof(pubkey, {slot?})`: the account's leaf, position and sibling
+/// path in the state root of a snapshot slot (the newest if `slot` is omitted),
+/// plus the account itself. The account is today's, and only returned if it is
+/// unchanged since that slot (its leaf still matches): otherwise use a later slot.
+/// What `neuron_bridge`'s `finalize_withdrawal` checks on Solana.
+fn get_account_proof(node: &Node, p: Params) -> RpcResult {
+    let pubkey = p.pubkey_at(0)?;
+    let slot = p.config(1).get("slot").map(|v| v.as_u64().ok_or_else(|| RpcError::invalid_params("Invalid slot"))).transpose()?;
+    let _permit = node.heavy_permit().map_err(busy)?;
+    // Take what we need under the chain lock, then build the proof (O(accounts)
+    // hashing) without holding it, so block production never waits on a proof.
+    let (snapshot, current) = {
+        let chain = node.chain();
+        let snapshot = match slot {
+            Some(slot) => chain.proof_snapshot(slot),
+            None => chain.latest_proof_snapshot(),
+        };
+        let Some(snapshot) = snapshot else {
+            let kept = chain.proof_snapshot_slots();
+            let message = match slot {
+                Some(slot) => format!("No proof snapshot for slot {slot}; snapshots are kept for slots {kept:?}"),
+                None => "No proof snapshots: the node keeps them at settlement checkpoint slots ([settlement] in its config)".into(),
+            };
+            return Err(RpcError::new(BLOCK_NOT_AVAILABLE, message));
+        };
+        (snapshot, chain.rollup.get_account(&pubkey))
+    };
+    let Some(proof) = snapshot.prove(&pubkey) else {
+        return Err(RpcError::invalid_params(format!("Account {pubkey} is not in the state at slot {}", snapshot.slot)));
+    };
+    let unchanged = current.as_ref().is_some_and(|a| neuron_sequencer::state_root::account_hash(&pubkey, a) == proof.leaf);
+    let Some(account) = current.filter(|_| unchanged) else {
+        return Err(RpcError::invalid_params(format!(
+            "Account {pubkey} changed after slot {}; prove it against a later snapshot",
+            snapshot.slot
+        )));
+    };
+    // No config: base64, whole account.
+    let enc = AccountEncoding::from_config(Config(None))?;
+    Ok(json!({
+        "slot": proof.slot,
+        "stateRoot": hex::encode(proof.state_root),
+        "leaf": hex::encode(proof.leaf),
+        "leafIndex": proof.leaf_index,
+        "leafCount": proof.leaf_count,
+        "proof": proof.proof.iter().map(hex::encode).collect::<Vec<_>>(),
+        "account": encode_account(&account, &enc),
+    }))
 }
 
 fn busy(e: crate::node::Busy) -> RpcError {

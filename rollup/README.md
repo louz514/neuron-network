@@ -15,6 +15,7 @@ A single-sequencer SVM chain built on Anza's [`solana-svm`](https://docs.rs/sola
 | `sol_infer_attn_i8`: one attention head of the Neuron LLM, run natively by calling the same `neuron-llm-core` function (`attend_head`) the program's bytecode build runs, so both give identical results. Charged `100 + ⌈t_len · (2·hs + 16) / 64⌉` CU | `sequencer/src/infer.rs`, `llm/core` |
 | Demo SBF program calling the syscall, plus the same matmul in plain bytecode for comparison | `programs/infer_demo` |
 | The runnable node: block loop, append-only block log, replay, Solana-compatible JSON-RPC + PubSub, settlement checkpoints | `node/` (`neuron-node`) |
+| The bridge's node side: proof snapshots at checkpoint slots, `getAccountProof`, and the deposit relayer for [`neuron_bridge`](../programs/neuron_bridge/README.md) | `node/src/chain.rs`, `rpc.rs`, `bridge.rs` |
 
 ## Measured: what a multiply-add costs
 
@@ -40,6 +41,7 @@ npm run rollup:test                             # sequencer + node tests, prints
 npm run rollup:test-security                    # just the security regression tests
 npm run rollup:smoke                            # real web3.js / spl-token / Anchor against neuron-node
 npm run rollup:settlement-e2e                   # checkpoints on solana-test-validator (port 18899)
+npm run rollup:bridge-e2e                       # deposit → relay → withdraw → settle → finalize, plus a restart
 ```
 
 ## The node (`neuron-node`)
@@ -80,7 +82,12 @@ Point any Solana client at `http://127.0.0.1:8999` (`solana -u http://127.0.0.1:
   - **WebSocket:** signatureSubscribe (notifies immediately if already processed), slotSubscribe, logsSubscribe, and their unsubscribes.
   - Legacy transactions only (v0 is rejected with a clear error).
   - **Limits:** see "Admission checks and limits" below. Batches of up to 100 requests; at most `max_concurrent_heavy` simulations and account scans at once (busy: `-32603`); getProgramAccounts, getTokenAccountsByOwner and getMultipleAccounts return at most 16 MiB of account data (`-32012`, narrow with filters or `dataSlice`); WebSocket: 1,024 connections, 100 subscriptions per connection, 64 KiB messages. A panic in a handler is answered as JSON-RPC `-32603`.
-- **Settlement:** with a `[settlement]` section, a background task posts `post_checkpoint(slot, blockhash, state_root, prev)` to `neuron_settlement` (`GkewMsEjtawJfjikMb3EajZFgfSQdZpLXBxxVKTv3yqu`, state PDA `["rollup", chain_id LE]`) every `every_blocks` blocks. It is off the block path: retries (resyncs included) back off from 1s up to 60s, it resyncs from `RollupState` on restart and on WrongParent/SlotNotIncreasing, it caps each checkpoint at a 1,000,000-slot gap, and it refuses to extend an on-chain checkpoint that isn't one of its own blocks. The node refuses to start if `sequencer_keypair` can't be read. `solana_rpc_url` is typically a private provider URL with an API key (`https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`; `headers` for header-auth providers): every settlement log line and error is redacted (userinfo, query values, long path tokens and header values become `***`). Use separate keys for the faucet, the genesis funds and the sequencer.
+- **Bridge:** `[bridge]` (`relayer_keypair`, `poll_ms`, default 2000; needs `[settlement]` for the Solana RPC and chain id) runs the deposit relayer. It reads the Solana bridge's deposits at finalized commitment and submits `rollup_relay_deposit` for each one, in order, straight into the mempool. The relayer must be funded at genesis (it pays for wrapped mints and recipients' token accounts) and be the key `rollup_initialize` set. `--no-bridge` turns it off. `[[genesis.programs]]` takes an optional `upgrade_authority` (base58), recorded in the programdata like a Solana deploy: the rollup still refuses upgrades, so it only gates one-time setup such as `rollup_initialize`.
+- **Account proofs (non-standard RPC):** with `[settlement]`, the node keeps the state root's leaves every `every_blocks` slots, the last `proof_snapshots` (default 32) of them; replay rebuilds them. That costs 64 bytes per account per snapshot. The poster checkpoints exactly those slots.
+  - `getProofSnapshots` returns `[{slot, stateRoot}]`, oldest first.
+  - `getAccountProof(pubkey, {slot?})` returns `{slot, stateRoot, leaf, leafIndex, leafCount, proof: [hex], account}` against that snapshot (the newest if `slot` is omitted).
+  - The account is today's, and is only returned if it hasn't changed since that slot; otherwise prove it against a later snapshot. This is what `finalize_withdrawal` checks on Solana.
+- **Settlement:** with a `[settlement]` section, a background task posts `post_checkpoint(slot, blockhash, state_root, prev)` to `neuron_settlement` (`GkewMsEjtawJfjikMb3EajZFgfSQdZpLXBxxVKTv3yqu`, state PDA `["rollup", chain_id LE]`) every `every_blocks` blocks, always at a slot that is a multiple of `every_blocks` (where the proof snapshots are). It is off the block path: retries (resyncs included) back off from 1s up to 60s, it resyncs from `RollupState` on restart and on WrongParent/SlotNotIncreasing, it caps each checkpoint at a 1,000,000-slot gap, and it refuses to extend an on-chain checkpoint that isn't one of its own blocks. The node refuses to start if `sequencer_keypair` can't be read. `solana_rpc_url` is typically a private provider URL with an API key (`https://mainnet.helius-rpc.com/?api-key=${HELIUS_API_KEY}`; `headers` for header-auth providers): every settlement log line and error is redacted (userinfo, query values, long path tokens and header values become `***`). Use separate keys for the faucet, the genesis funds and the sequencer.
 
 ## Admission checks and limits
 
@@ -135,8 +142,8 @@ Known limits, not yet addressed: account scans and the state root are O(all acco
 
 ## Not yet (next milestones)
 
-1. **Bridge:** deposit USDC/SOL on Solana and mint it on the rollup; withdraw with a proof against a posted state root.
-2. **Fraud proofs:** `replay` re-executes from genesis today; next is proving a single disputed block against a posted state root.
+1. **Fraud proofs:** `replay` re-executes from genesis today; next is proving a single disputed block against a posted state root. The bridge is built ([`neuron_bridge`](../programs/neuron_bridge/README.md)), so this is what makes its withdrawals trustless rather than trusted-sequencer.
+2. **Bridge follow-ups:** a proof buffer for rollups past 262,144 accounts (proofs deeper than 18 levels don't fit one transaction), and closing relayed `Deposit` records and old claims to return rent.
 3. **RPC gaps:** versioned (v0) transactions and address lookup tables, parsed (jsonParsed) account and instruction data, memo parsing in getSignaturesForAddress, token balances in transaction meta, and history beyond what's in memory (pruned slots are served only from `blocks.jsonl` by replay).
 4. **More `sol_infer`:** activations and requantize/scale (attention is done: `sol_infer_attn_i8`), then a bigger model (Tier 2), then the GPU path (Tier 3).
 5. **In-rollup program deploys:** v0 deploys programs at genesis/admin level only, and refuses top-level loader-v3 instructions. The program cache already follows deploys, upgrades and closes (including by CPI), so enabling them is mostly a policy decision (who may deploy, and fees for it).

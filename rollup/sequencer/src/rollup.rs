@@ -388,6 +388,10 @@ impl Rollup {
     pub fn state_root(&self) -> [u8; 32] {
         self.state_root
     }
+    /// The current state root's leaves in tree order (for account proofs).
+    pub fn state_leaves(&self) -> Vec<(Pubkey, [u8; 32])> {
+        self.accounts.with_all(state_root::state_leaves)
+    }
     pub fn latest_blockhash(&self) -> Hash {
         self.blockhash
     }
@@ -518,13 +522,24 @@ impl Rollup {
 
     /// Genesis/admin only: deploy several programs, recomputing the state root once.
     pub fn deploy_programs<'a>(&mut self, programs: impl IntoIterator<Item = (Pubkey, &'a [u8])>) {
-        for (program_id, elf) in programs {
-            self.store_program(program_id, elf);
+        self.deploy_programs_with_authority(programs.into_iter().map(|(id, elf)| (id, elf, None)));
+    }
+
+    /// `deploy_programs`, recording an upgrade authority in each program's
+    /// programdata. The rollup still refuses loader-v3 upgrades, so the authority
+    /// is only a marker: programs check it to gate one-time setup (an Anchor
+    /// `initialize` that only the upgrade authority may call), exactly as on Solana.
+    pub fn deploy_programs_with_authority<'a>(
+        &mut self,
+        programs: impl IntoIterator<Item = (Pubkey, &'a [u8], Option<Pubkey>)>,
+    ) {
+        for (program_id, elf, authority) in programs {
+            self.store_program(program_id, elf, authority);
         }
         self.admin_changed();
     }
 
-    fn store_program(&mut self, program_id: Pubkey, elf: &[u8]) {
+    fn store_program(&mut self, program_id: Pubkey, elf: &[u8], upgrade_authority_address: Option<Pubkey>) {
         let rent = Rent::default();
         let programdata_address = get_program_data_address(&program_id);
 
@@ -538,7 +553,7 @@ impl Rollup {
         // (`check_program_modification_slot`), so a redeploy takes effect next block.
         let mut programdata_bytes = bincode::serialize(&UpgradeableLoaderState::ProgramData {
             slot: self.slot,
-            upgrade_authority_address: None,
+            upgrade_authority_address,
         })
         .expect("programdata state serializes");
         programdata_bytes.resize(UpgradeableLoaderState::size_of_programdata_metadata(), 0);

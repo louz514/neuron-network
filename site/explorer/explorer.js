@@ -145,7 +145,7 @@
     Sysvar1nstructions1111111111111111111111111: "Instructions sysvar",
     SysvarEpochSchedu1e111111111111111111111111: "Epoch Schedule sysvar",
   };
-  const NICE = { neuron_allowance: "Neuron Allowance", neuron_receipts: "Neuron Receipts", neuron_settlement: "Neuron Settlement" };
+  const NICE = { neuron_allowance: "Neuron Allowance", neuron_bridge: "Neuron Bridge", neuron_receipts: "Neuron Receipts", neuron_settlement: "Neuron Settlement" };
 
   async function loadIdls() {
     await Promise.all(Object.keys(NICE).map(async (name) => {

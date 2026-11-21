@@ -5,6 +5,8 @@ use {
     clap::{Args, Parser, Subcommand},
     log::{error, info},
     neuron_node::{
+        bridge,
+        chain::ProofSnapshotOptions,
         config::Config,
         genesis::Genesis,
         replay_data_dir,
@@ -75,6 +77,9 @@ struct RunArgs {
     /// Refuse requestAirdrop (same as airdrop_max_lamports = 0).
     #[arg(long)]
     no_airdrop: bool,
+    /// Don't start the bridge's deposit relayer even if the config has a bridge section.
+    #[arg(long)]
+    no_bridge: bool,
 }
 
 #[derive(Args)]
@@ -141,6 +146,10 @@ fn run(args: RunArgs) -> Result<()> {
             .unwrap_or(neuron_node::config::DEFAULT_EMPTY_BLOCK_MS),
         airdrop_max_lamports,
         tx_history_slots: config.as_ref().and_then(|c| c.tx_history_slots),
+        proof_snapshots: config
+            .as_ref()
+            .and_then(|c| c.settlement.as_ref())
+            .map(|s| ProofSnapshotOptions { every: s.every_blocks, keep: s.proof_snapshots }),
         rpc: RpcOptions {
             auth_token: config.as_ref().and_then(|c| c.rpc_auth_token.clone()),
             cors_origins: config.as_ref().map(|c| c.rpc_cors_origins.clone()).unwrap_or_default(),
@@ -160,6 +169,17 @@ fn run(args: RunArgs) -> Result<()> {
         Some(s) => {
             let sequencer = read_keypair(&s.sequencer_keypair).context("settlement.sequencer_keypair")?;
             Some((s, sequencer))
+        }
+        None => None,
+    };
+    let relayer = match config.as_ref().and_then(|c| c.bridge.clone().zip(c.settlement.clone())) {
+        Some(_) if args.no_bridge => {
+            info!("bridge relayer disabled (--no-bridge)");
+            None
+        }
+        Some((b, s)) => {
+            let relayer = read_keypair(&b.relayer_keypair).context("bridge.relayer_keypair")?;
+            Some((s, b, relayer))
         }
         None => None,
     };
@@ -188,6 +208,9 @@ fn run(args: RunArgs) -> Result<()> {
             let lookup: settlement::LocalBlock =
                 Arc::new(move |slot| lookup_node.chain().header(slot).map(|h| (h.blockhash, h.state_root)));
             tokio::spawn(settlement::run_poster(settlement, sequencer, node.subscribe_tip(), lookup));
+        }
+        if let Some((settlement, bridge_config, relayer)) = relayer {
+            tokio::spawn(bridge::run_relayer(settlement, bridge_config, relayer, node.clone()));
         }
 
         let shutdown = async {
@@ -258,6 +281,11 @@ fn print_info(args: ChainArgs) -> Result<()> {
     if let Some(s) = config.as_ref().and_then(|c| c.settlement.as_ref()) {
         println!("settlement program  {}", settlement::PROGRAM_ID);
         println!("rollup state (PDA)  {} (chain_id {})", rollup_pda(s.chain_id).0, s.chain_id);
+        if config.as_ref().is_some_and(|c| c.bridge.is_some()) {
+            println!("bridge program      {}", bridge::PROGRAM_ID);
+            println!("bridge (Solana)     {}", bridge::bridge_pda(s.chain_id));
+            println!("rollup bridge       {}", bridge::rollup_bridge_pda(s.chain_id));
+        }
     }
     Ok(())
 }

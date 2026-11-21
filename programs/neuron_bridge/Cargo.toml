@@ -1,0 +1,34 @@
+[package]
+name = "neuron_bridge"
+version = "0.1.0"
+description = "Neuron Network: the bridge between Solana and the Neuron rollup (deposits, wrapped tokens, withdrawals proven against settled state roots)"
+edition = "2021"
+# Solana platform-tools v1.51 ships rustc/cargo 1.84; resolve deps that support it.
+rust-version = "1.84"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "neuron_bridge"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "neuron_settlement/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+
+[dependencies]
+anchor-lang = { version = "0.32.1", features = ["init-if-needed"] }
+anchor-spl = "0.32.1"
+solana-sha256-hasher = { version = "2.3", features = ["sha2"] }
+# Withdrawals are proven against state roots this program checkpoints (CPI to verify_state_root).
+neuron_settlement = { path = "../neuron_settlement", features = ["cpi"] }
+
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

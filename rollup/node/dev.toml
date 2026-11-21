@@ -56,6 +56,13 @@ path = "../fixtures/spl_associated_token_account.so"
 # program_id = "2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh"
 # path = "../../target/deploy/neuron_allowance.so"
 
+# The bridge's rollup side (programs/neuron_bridge). upgrade_authority is the only key
+# that can run rollup_initialize (the rollup refuses upgrades; it's just the marker).
+# [[genesis.programs]]
+# program_id = "3a9bnLetTB5TRzRmLW3c6tcKQ6Qcb9cU73BhaS4Qc4ji"
+# path = "../../target/deploy/neuron_bridge.so"
+# upgrade_authority = "<base58 admin pubkey>"
+
 # Post checkpoints to neuron_settlement on Solana. Set up once with
 #   neuron-node init-settlement --config rollup/node/dev.toml --admin <upgrade-authority keypair>
 # The node refuses to start if sequencer_keypair can't be read (use --no-settlement to
@@ -70,3 +77,11 @@ path = "../fixtures/spl_associated_token_account.so"
 # # Its own key: not the faucet's, not the genesis treasury's.
 # sequencer_keypair = "${NEURON_SEQUENCER_KEYPAIR}"
 # every_blocks = 10
+# # Proof snapshots for getAccountProof (bridge withdrawals), at checkpoint slots:
+# proof_snapshots = 32
+
+# The bridge's deposit relayer (needs [settlement]). Fund the relayer at genesis: it pays
+# for wrapped mints and recipients' token accounts on the rollup. Its own key.
+# [bridge]
+# relayer_keypair = "${NEURON_RELAYER_KEYPAIR}"
+# poll_ms = 2000

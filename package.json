@@ -12,6 +12,7 @@
     "rollup:node": "cargo run --manifest-path rollup/Cargo.toml -p neuron-node -- --config rollup/node/dev.toml",
     "rollup:smoke": "cargo build --manifest-path rollup/Cargo.toml -p neuron-node && node rollup/node/tests/smoke.cjs",
     "rollup:settlement-e2e": "cargo test --manifest-path rollup/Cargo.toml -p neuron-node --test settlement_e2e -- --ignored --nocapture",
+    "rollup:bridge-e2e": "cargo build --manifest-path rollup/Cargo.toml -p neuron-node && ts-mocha -p ./tsconfig.json -t 600000 --exit rollup/node/tests/bridge_e2e.ts",
     "llm:fetch": "sh llm/fetch.sh",
     "llm": "cargo run --release --manifest-path llm/Cargo.toml -p neuron-llm --",
     "llm:build-programs": "cargo build-sbf --manifest-path rollup/programs/neuron_llm/Cargo.toml --sbf-out-dir rollup/target/deploy && cargo build-sbf --manifest-path rollup/programs/neuron_llm/Cargo.toml --features sol-infer --sbf-out-dir rollup/target/deploy/rollup-variant && cp rollup/target/deploy/rollup-variant/neuron_llm.so rollup/target/deploy/neuron_llm_rollup.so",

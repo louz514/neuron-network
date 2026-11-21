@@ -54,6 +54,7 @@ sha2 = "0.10"
 thiserror = "2"
 
 [dev-dependencies]
+hex = "0.4"
 solana-compute-budget-interface = "3.0.0"
 # The Neuron LLM core (host features: checkpoint conversion and the integer reference).
 neuron-llm-core = { path = "../../llm/core", features = ["host"] }

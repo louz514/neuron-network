@@ -61,6 +61,50 @@ pub struct TxStatus {
     pub err: Option<TransactionError>,
 }
 
+/// Keep the state root's leaves every `every` slots (the slots the settlement
+/// poster checkpoints), the last `keep` of them, so accounts can be proven against
+/// posted state roots (`getAccountProof`, the bridge's withdrawals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProofSnapshotOptions {
+    pub every: u64,
+    pub keep: usize,
+}
+
+/// Every live account's leaf at one slot, in tree order (pubkey order).
+#[derive(Debug)]
+pub struct ProofSnapshot {
+    pub slot: Slot,
+    pub state_root: [u8; 32],
+    pub leaves: Vec<(Pubkey, [u8; 32])>,
+}
+
+/// An account's place in a snapshot's state root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountProof {
+    pub slot: Slot,
+    pub state_root: [u8; 32],
+    pub leaf: [u8; 32],
+    pub leaf_index: u32,
+    pub leaf_count: u32,
+    pub proof: Vec<[u8; 32]>,
+}
+
+impl ProofSnapshot {
+    /// `None` if the account wasn't live at this slot.
+    pub fn prove(&self, pubkey: &Pubkey) -> Option<AccountProof> {
+        let index = self.leaves.binary_search_by(|(k, _)| k.cmp(pubkey)).ok()?;
+        let hashes: Vec<[u8; 32]> = self.leaves.iter().map(|(_, leaf)| *leaf).collect();
+        Some(AccountProof {
+            slot: self.slot,
+            state_root: self.state_root,
+            leaf: hashes[index],
+            leaf_index: index as u32,
+            leaf_count: hashes.len() as u32,
+            proof: neuron_sequencer::state_root::merkle_proof(&hashes, index),
+        })
+    }
+}
+
 pub struct Chain {
     pub rollup: Rollup,
     pub genesis: Genesis,
@@ -80,6 +124,9 @@ pub struct Chain {
     rejected: HashMap<Signature, TxStatus>,
     rejected_order: VecDeque<(Slot, Signature)>,
     transaction_count: u64,
+    proof_options: Option<ProofSnapshotOptions>,
+    /// Oldest first.
+    proof_snapshots: VecDeque<Arc<ProofSnapshot>>,
 }
 
 /// A block whose re-execution doesn't match what was recorded.
@@ -119,7 +166,45 @@ impl Chain {
             rejected: HashMap::new(),
             rejected_order: VecDeque::new(),
             transaction_count: 0,
+            proof_options: None,
+            proof_snapshots: VecDeque::new(),
         })
+    }
+
+    /// Start keeping proof snapshots (from the next block; set it before replay).
+    pub fn set_proof_snapshots(&mut self, options: Option<ProofSnapshotOptions>) {
+        self.proof_options = options.filter(|o| o.every > 0 && o.keep > 0);
+    }
+
+    /// The snapshot at `slot`, if one is kept.
+    pub fn proof_snapshot(&self, slot: Slot) -> Option<Arc<ProofSnapshot>> {
+        self.proof_snapshots.iter().find(|s| s.slot == slot).cloned()
+    }
+
+    /// The newest snapshot.
+    pub fn latest_proof_snapshot(&self) -> Option<Arc<ProofSnapshot>> {
+        self.proof_snapshots.back().cloned()
+    }
+
+    /// Slots with a snapshot, oldest first.
+    pub fn proof_snapshot_slots(&self) -> Vec<Slot> {
+        self.proof_snapshots.iter().map(|s| s.slot).collect()
+    }
+
+    fn snapshot_if_due(&mut self, slot: Slot, state_root: [u8; 32]) {
+        let Some(options) = self.proof_options else { return };
+        if slot % options.every != 0 {
+            return;
+        }
+        let leaves = self.rollup.state_leaves();
+        debug_assert_eq!(
+            neuron_sequencer::state_root::merkle_root(leaves.iter().map(|(_, l)| *l).collect()),
+            state_root
+        );
+        self.proof_snapshots.push_back(Arc::new(ProofSnapshot { slot, state_root, leaves }));
+        while self.proof_snapshots.len() > options.keep {
+            self.proof_snapshots.pop_front();
+        }
     }
 
     /// Keep landed transactions for only this many slots (`None`: all).
@@ -246,6 +331,7 @@ impl Chain {
             state_root: block.state_root,
             transactions_root: block.transactions_root,
         });
+        self.snapshot_if_due(block.slot, block.state_root);
         let mut landed = Vec::new();
         for (tx, outcome) in txs.into_iter().zip(&block.transactions) {
             let signature = outcome.signature;
@@ -383,11 +469,22 @@ pub fn replay_data_dir(data_dir: &Path, on_block: impl FnMut(&Block)) -> Result<
 }
 
 /// `replay_data_dir`, keeping landed transactions for only `tx_history_slots`.
-pub fn replay_data_dir_with(data_dir: &Path, tx_history_slots: Option<u64>, mut on_block: impl FnMut(&Block)) -> Result<Replayed> {
+pub fn replay_data_dir_with(data_dir: &Path, tx_history_slots: Option<u64>, on_block: impl FnMut(&Block)) -> Result<Replayed> {
+    replay_data_dir_opts(data_dir, tx_history_slots, None, on_block)
+}
+
+/// `replay_data_dir_with`, also rebuilding proof snapshots as blocks replay.
+pub fn replay_data_dir_opts(
+    data_dir: &Path,
+    tx_history_slots: Option<u64>,
+    proof_snapshots: Option<ProofSnapshotOptions>,
+    mut on_block: impl FnMut(&Block),
+) -> Result<Replayed> {
     let genesis = Genesis::load(data_dir)?
         .ok_or_else(|| anyhow::anyhow!("{} has no genesis.json", data_dir.display()))?;
     let mut chain = Chain::new(genesis, data_dir)?;
     chain.set_tx_history_slots(tx_history_slots);
+    chain.set_proof_snapshots(proof_snapshots);
     let scanned = for_each_block(data_dir, |record| {
         let block = chain.replay(&record)?;
         on_block(&block);

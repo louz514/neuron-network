@@ -59,8 +59,8 @@ pub fn genesis_config(dir: &PathBuf) -> GenesisConfig {
             GenesisAccount { pubkey: None, keypair: Some(faucet_path.clone()), lamports: 1_000 * SOL },
         ],
         programs: vec![
-            GenesisProgram { program_id: TOKEN.to_string(), path: rollup_dir().join("fixtures/spl_token.so") },
-            GenesisProgram { program_id: ATA.to_string(), path: rollup_dir().join("fixtures/spl_associated_token_account.so") },
+            GenesisProgram { program_id: TOKEN.to_string(), path: rollup_dir().join("fixtures/spl_token.so"), upgrade_authority: None },
+            GenesisProgram { program_id: ATA.to_string(), path: rollup_dir().join("fixtures/spl_associated_token_account.so"), upgrade_authority: None },
         ],
         faucet_keypair: Some(faucet_path),
     }

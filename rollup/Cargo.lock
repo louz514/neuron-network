@@ -2212,6 +2212,7 @@ dependencies = [
  "agave-reserved-account-keys",
  "agave-syscalls",
  "bincode",
+ "hex",
  "neuron-llm-core",
  "serde",
  "sha2 0.10.9",

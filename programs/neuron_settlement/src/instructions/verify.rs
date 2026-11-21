@@ -1,5 +1,5 @@
 //! On-chain check that a state root was checkpointed, is still valid, and is past
-//! its challenge window. A future bridge proves withdrawals against these roots.
+//! its challenge window. neuron_bridge proves withdrawals against these roots (CPI).
 //! Callers (including CPI callers) must pin the RollupState address they trust:
 //! derive it from the chain id and check `admin` / `chain_id` as needed.
 
