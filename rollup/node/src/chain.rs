@@ -2,9 +2,11 @@
 //! signature index. Every state change goes through `produce`, which is also what
 //! replay re-runs.
 //!
-//! Memory: headers are kept for every slot (112 bytes each, for getBlockTime and the
-//! settlement poster); landed transactions are kept for `tx_history_slots` (all of
-//! them by default); statuses of rejected transactions for 150 slots.
+//! Memory: headers are kept for every slot (144 bytes each, for getBlockTime,
+//! getBlocks and the settlement poster); landed transactions, and the address index
+//! over them (getSignaturesForAddress: 16 bytes per account key of each landed
+//! transaction), are kept for `tx_history_slots` (all of them by default); statuses
+//! of rejected transactions for 150 slots.
 
 use {
     crate::{
@@ -15,6 +17,7 @@ use {
     neuron_sequencer::{Block, Rollup, TxOutcome, MAX_RECENT_BLOCKHASHES},
     solana_clock::Slot,
     solana_hash::Hash,
+    solana_pubkey::Pubkey,
     solana_signature::Signature,
     solana_transaction::Transaction,
     solana_transaction_error::TransactionError,
@@ -39,6 +42,8 @@ pub struct Header {
     pub parent_blockhash: Hash,
     pub blockhash: Hash,
     pub state_root: [u8; 32],
+    /// Merkle root over the block's landed transactions (all zeros when there are none).
+    pub transactions_root: [u8; 32],
 }
 
 /// A transaction that landed in a block.
@@ -62,8 +67,13 @@ pub struct Chain {
     /// headers[slot]; headers[0] is genesis.
     headers: Vec<Header>,
     landed: HashMap<Signature, Arc<IndexedTx>>,
-    /// Landed signatures by slot, oldest first, for `tx_history_slots`.
+    /// Landed signatures by slot, in block order, oldest slot first (slots without
+    /// landed transactions have no entry). Pruned with `tx_history_slots`.
     landed_by_slot: VecDeque<(Slot, Vec<Signature>)>,
+    /// Every account key of every landed transaction → where those transactions are,
+    /// as (slot, position in the block's landed transactions), oldest first. Pruned
+    /// with `landed_by_slot`.
+    by_address: HashMap<Pubkey, VecDeque<(Slot, u32)>>,
     tx_history_slots: Option<u64>,
     /// Rejected before execution (never landed). Reported by getSignatureStatuses so
     /// clients that skipped preflight fail fast instead of waiting for expiry.
@@ -96,6 +106,7 @@ impl Chain {
             parent_blockhash: Hash::default(),
             blockhash: rollup.latest_blockhash(),
             state_root: rollup.state_root(),
+            transactions_root: [0; 32],
         };
         Ok(Chain {
             rollup,
@@ -103,6 +114,7 @@ impl Chain {
             headers: vec![header],
             landed: HashMap::new(),
             landed_by_slot: VecDeque::new(),
+            by_address: HashMap::new(),
             tx_history_slots: None,
             rejected: HashMap::new(),
             rejected_order: VecDeque::new(),
@@ -140,6 +152,71 @@ impl Chain {
         self.landed.get(signature).cloned()
     }
 
+    /// The oldest slot whose transactions are still held (0 unless `tx_history_slots`
+    /// prunes them). Every slot from here to the tip has a block.
+    pub fn first_available_slot(&self) -> Slot {
+        match self.tx_history_slots {
+            Some(keep) => self.slot().saturating_sub(keep),
+            None => 0,
+        }
+    }
+
+    /// The transactions that landed in `slot`, in block order (empty for an empty
+    /// block, or a slot older than `first_available_slot`).
+    pub fn block_transactions(&self, slot: Slot) -> Vec<Arc<IndexedTx>> {
+        match self.landed_by_slot.binary_search_by_key(&slot, |(s, _)| *s) {
+            Ok(i) => self.landed_by_slot[i].1.iter().filter_map(|sig| self.landed.get(sig).cloned()).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Where a held landed transaction sits: (slot, position among the block's landed
+    /// transactions).
+    fn position(&self, signature: &Signature) -> Option<(Slot, u32)> {
+        let slot = self.landed.get(signature)?.slot;
+        let i = self.landed_by_slot.binary_search_by_key(&slot, |(s, _)| *s).ok()?;
+        let index = self.landed_by_slot[i].1.iter().position(|s| s == signature)?;
+        Some((slot, index as u32))
+    }
+
+    fn at_position(&self, (slot, index): (Slot, u32)) -> Option<Arc<IndexedTx>> {
+        let i = self.landed_by_slot.binary_search_by_key(&slot, |(s, _)| *s).ok()?;
+        let signature = self.landed_by_slot[i].1.get(index as usize)?;
+        self.landed.get(signature).cloned()
+    }
+
+    /// Landed transactions that include `address` as an account key, newest first
+    /// (later slot first, then later in the block), at most `limit`. `before`: only
+    /// transactions older than that one (nothing if it isn't held). `until`: stop at
+    /// that one, excluding it (ignored if it isn't held). Both are positions, so they
+    /// may be transactions that don't involve `address`.
+    pub fn signatures_for_address(
+        &self,
+        address: &Pubkey,
+        limit: usize,
+        before: Option<&Signature>,
+        until: Option<&Signature>,
+    ) -> Vec<Arc<IndexedTx>> {
+        let Some(list) = self.by_address.get(address) else { return Vec::new() };
+        let end = match before {
+            None => list.len(),
+            Some(sig) => match self.position(sig) {
+                Some(pos) => list.partition_point(|e| *e < pos),
+                None => return Vec::new(),
+            },
+        };
+        let start = match until.and_then(|sig| self.position(sig)) {
+            Some(pos) => list.partition_point(|e| *e <= pos),
+            None => 0,
+        };
+        (start..end).rev().take(limit).filter_map(|i| self.at_position(list[i])).collect()
+    }
+
+    /// Number of addresses in the getSignaturesForAddress index.
+    pub fn indexed_address_count(&self) -> usize {
+        self.by_address.len()
+    }
+
     pub fn status(&self, signature: &Signature) -> Option<TxStatus> {
         if let Some(t) = self.landed.get(signature) {
             return Some(TxStatus { slot: t.slot, err: t.outcome.status.clone().err() });
@@ -167,6 +244,7 @@ impl Chain {
             parent_blockhash: block.parent_blockhash,
             blockhash: block.blockhash,
             state_root: block.state_root,
+            transactions_root: block.transactions_root,
         });
         let mut landed = Vec::new();
         for (tx, outcome) in txs.into_iter().zip(&block.transactions) {
@@ -174,6 +252,10 @@ impl Chain {
             if outcome.processed {
                 self.transaction_count += 1;
                 self.rejected.remove(&signature);
+                let position = (block.slot, landed.len() as u32);
+                for key in unique_keys(&tx) {
+                    self.by_address.entry(key).or_default().push_back(position);
+                }
                 self.landed.insert(
                     signature,
                     Arc::new(IndexedTx { slot: block.slot, block_time: block.unix_timestamp, tx, outcome: outcome.clone() }),
@@ -216,7 +298,18 @@ impl Chain {
             }
             let (_, signatures) = self.landed_by_slot.pop_front().unwrap();
             for signature in signatures {
-                self.landed.remove(&signature);
+                let Some(t) = self.landed.remove(&signature) else { continue };
+                // This slot is the oldest held, so its entries are at the front.
+                for key in unique_keys(&t.tx) {
+                    if let Some(list) = self.by_address.get_mut(&key) {
+                        while list.front().is_some_and(|(s, _)| *s < oldest) {
+                            list.pop_front();
+                        }
+                        if list.is_empty() {
+                            self.by_address.remove(&key);
+                        }
+                    }
+                }
             }
         }
     }
@@ -260,6 +353,18 @@ impl Chain {
             Err(mismatch(details))
         }
     }
+}
+
+/// A transaction's account keys, each once (sanitized messages have no duplicates;
+/// this doesn't rely on it).
+fn unique_keys(tx: &Transaction) -> Vec<Pubkey> {
+    let mut keys: Vec<Pubkey> = Vec::with_capacity(tx.message.account_keys.len());
+    for key in &tx.message.account_keys {
+        if !keys.contains(key) {
+            keys.push(*key);
+        }
+    }
+    keys
 }
 
 pub struct Replayed {

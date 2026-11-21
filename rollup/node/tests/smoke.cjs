@@ -279,7 +279,7 @@ async function main() {
       const program = new anchor.Program(idl, provider);
       const usd = (n) => new anchor.BN(Math.round(n * 1_000_000));
       const agent = Keypair.generate();
-      const agentId = sha256("openhermit:rollup-smoke");
+      const agentId = sha256("neuron:rollup-smoke");
       const [allowance] = PublicKey.findProgramAddressSync(
         [Buffer.from("allowance"), wallet.publicKey.toBuffer(), Buffer.from(agentId)],
         program.programId
@@ -362,6 +362,80 @@ async function main() {
   } else {
     console.log("  skip Anchor check: build target/deploy/neuron_allowance.so with `anchor build`");
   }
+
+  await check("explorer: getBlock / getBlocks / getSignaturesForAddress / getParsedTransaction", async () => {
+    // Two transfers to a fresh address: its history is exactly these, newest first.
+    const fresh = Keypair.generate().publicKey;
+    const send = (lamports) =>
+      web3.sendAndConfirmTransaction(
+        connection,
+        new Transaction().add(SystemProgram.transfer({ fromPubkey: wallet.publicKey, toPubkey: fresh, lamports })),
+        [wallet]
+      );
+    const first = await send(sol(0.01));
+    const second = await send(sol(0.02));
+
+    const history = await connection.getSignaturesForAddress(fresh);
+    assert.deepEqual(history.map((h) => h.signature), [second, first]);
+    for (const h of history) {
+      assert.equal(h.err, null);
+      assert.equal(h.memo, null);
+      assert.equal(h.confirmationStatus, "finalized");
+      assert.ok(h.blockTime > 1_700_000_000);
+    }
+    assert.ok(history[0].slot > history[1].slot);
+    assert.deepEqual((await connection.getSignaturesForAddress(fresh, { limit: 1 })).map((h) => h.signature), [second]);
+    assert.deepEqual((await connection.getSignaturesForAddress(fresh, { before: second })).map((h) => h.signature), [first]);
+    assert.deepEqual((await connection.getSignaturesForAddress(fresh, { until: first })).map((h) => h.signature), [second]);
+    const walletHistory = await connection.getSignaturesForAddress(wallet.publicKey, { limit: 1000 });
+    assert.ok(walletHistory.length >= 10, `wallet history ${walletHistory.length}`);
+
+    // getBlock (full, legacy messages decoded by web3.js) for the block with `second`.
+    const slot = history[0].slot;
+    const block = await connection.getBlock(slot, { maxSupportedTransactionVersion: 0, transactionDetails: "full", rewards: false });
+    assert.equal(block.parentSlot, slot - 1);
+    assert.equal(block.blockHeight, slot);
+    assert.equal(block.blockTime, history[0].blockTime);
+    const prev = await connection.getBlock(slot - 1, { maxSupportedTransactionVersion: 0, transactionDetails: "none" });
+    assert.equal(block.previousBlockhash, prev.blockhash);
+    const entry = block.transactions.find((t) => t.transaction.signatures[0] === second);
+    assert.ok(entry, "the transfer is in its block");
+    assert.ok(entry.transaction.message.staticAccountKeys[1].equals(fresh));
+    assert.equal(entry.meta.err, null);
+    assert.ok(entry.meta.logMessages.length >= 2);
+    // The non-standard field survives web3.js's response parsing.
+    assert.match(block.neuron.stateRoot, /^[0-9a-f]{64}$/);
+    assert.match(block.neuron.txRoot, /^[0-9a-f]{64}$/);
+
+    // An empty heartbeat block (slot 1 is produced before any transaction).
+    const empty = await connection.getBlock(1, { maxSupportedTransactionVersion: 0 });
+    assert.deepEqual(empty.transactions, []);
+    assert.equal(empty.neuron.txRoot, "0".repeat(64));
+
+    const signatures = await connection.getBlockSignatures(slot);
+    assert.ok(signatures.signatures.includes(second));
+    const parsedBlock = await connection.getParsedBlock(slot, { maxSupportedTransactionVersion: 0 });
+    assert.ok(parsedBlock.transactions[0].transaction.message.accountKeys[0].pubkey instanceof PublicKey);
+
+    const blocks = await connection.getBlocks(0);
+    assert.equal(blocks[0], 0);
+    assert.ok(blocks.includes(slot));
+    assert.deepEqual(blocks, blocks.map((_, i) => i), "every slot has a block");
+    assert.deepEqual(await connection.getBlocks(slot - 1, slot), [slot - 1, slot]);
+    const limited = await connection._rpcRequest("getBlocksWithLimit", [slot - 1, 2]);
+    assert.deepEqual(limited.result, [slot - 1, slot]);
+    let missing;
+    try {
+      await connection.getBlock(1_000_000_000, { maxSupportedTransactionVersion: 0 });
+    } catch (e) {
+      missing = e;
+    }
+    assert.ok(missing && /-32004/.test(String(missing.code ?? missing.message)), `expected -32004, got ${missing}`);
+
+    const parsed = await connection.getParsedTransaction(second, { maxSupportedTransactionVersion: 0 });
+    assert.ok(parsed.transaction.message.instructions[0].programId.equals(SystemProgram.programId));
+    assert.equal(parsed.slot, slot);
+  });
 
   // Stop the node and re-execute its data dir from genesis.
   node.kill("SIGINT");

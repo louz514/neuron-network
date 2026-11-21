@@ -18,8 +18,8 @@ empty_block_ms = 2000
 # websocket) on every JSON-RPC and PubSub request. At least 16 characters.
 # rpc_auth_token = "${NEURON_RPC_TOKEN}"
 # Browser origins allowed to use the RPC. None by default: no CORS headers, and browser
-# websocket connections are refused.
-# rpc_cors_origins = ["http://localhost:3000"]
+# websocket connections are refused. The local block explorer page runs on :4173.
+rpc_cors_origins = ["http://localhost:4173", "http://127.0.0.1:4173"]
 # Largest requestAirdrop (lamports); 0 disables airdrops (or run with --no-airdrop).
 airdrop_max_lamports = 10_000_000_000  # 10 SOL
 # Keep only the last N slots of transactions in memory for getTransaction /

@@ -170,6 +170,59 @@ async fn cors_is_off_unless_an_origin_is_allowed() {
     assert!(tokio_tungstenite::connect_async(request).await.is_ok());
 }
 
+/// The local block explorer (a browser page on :4173) is allowed by `node/dev.toml`:
+/// CORS preflight and responses for both of its origins, and its WebSocket origin.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dev_config_allows_the_local_explorer() {
+    let config = neuron_node::Config::load(&rollup_dir().join("node/dev.toml")).unwrap();
+    let explorer = ["http://localhost:4173", "http://127.0.0.1:4173"];
+    for origin in explorer {
+        assert!(config.rpc_cors_origins.iter().any(|o| o == origin), "dev.toml must allow {origin}");
+    }
+    let rpc = RpcOptions { cors_origins: config.rpc_cors_origins.clone(), ..RpcOptions::default() };
+    let (_node, addr) = serve_node("explorer-cors", rpc, |_| {}).await;
+    let get_block = r#"{"jsonrpc":"2.0","id":1,"method":"getBlock","params":[1,{"transactionDetails":"signatures"}]}"#;
+
+    for origin in explorer {
+        // What a browser sends before web3.js's POST (content-type + solana-client headers).
+        let preflight = [
+            ("Origin", origin),
+            ("Access-Control-Request-Method", "POST"),
+            ("Access-Control-Request-Headers", "content-type,solana-client"),
+        ];
+        let r = http(addr, "OPTIONS", "/", &preflight, "").await;
+        assert!(r.status < 300, "{origin}: preflight status {}", r.status);
+        assert_eq!(r.header("access-control-allow-origin"), Some(origin));
+        assert!(r.header("access-control-allow-methods").is_some_and(|m| m.contains("POST")), "{origin}: {:?}", r.headers);
+        assert!(r.header("access-control-allow-headers").is_some());
+
+        let r = http(addr, "POST", "/", &[("Origin", origin)], get_block).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("access-control-allow-origin"), Some(origin));
+        assert!(r.json()["result"]["blockhash"].is_string(), "{}", r.body);
+
+        // Browser WebSocket: the Origin is checked against the same list.
+        let mut request = format!("ws://127.0.0.1:{}", addr.port() + 1).into_client_request().unwrap();
+        request.headers_mut().insert("origin", origin.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap_or_else(|e| panic!("{origin}: websocket refused: {e}"));
+        ws.send(WsMessage::text(json!({"jsonrpc": "2.0", "id": 1, "method": "slotSubscribe"}).to_string())).await.unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+        let reply: Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert!(reply["result"].is_u64(), "{origin}: {reply}");
+    }
+
+    // Anything else, e.g. another local dev port, is still refused.
+    let other = "http://localhost:5173";
+    let r = http(addr, "OPTIONS", "/", &[("Origin", other), ("Access-Control-Request-Method", "POST")], "").await;
+    assert_eq!(r.header("access-control-allow-origin"), None);
+    let mut request = format!("ws://127.0.0.1:{}", addr.port() + 1).into_client_request().unwrap();
+    request.headers_mut().insert("origin", other.parse().unwrap());
+    match tokio_tungstenite::connect_async(request).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => assert_eq!(response.status(), 403),
+        other => panic!("expected 403, got {:?}", other.map(|_| ())),
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_use_is_bounded() {
     let rpc = RpcOptions { max_ws_subscriptions: 3, max_ws_message_bytes: 1024, max_ws_connections: 2, ..RpcOptions::default() };

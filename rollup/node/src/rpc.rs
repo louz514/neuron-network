@@ -40,10 +40,14 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
+pub const BLOCK_CLEANED_UP: i64 = -32001;
 pub const SEND_TRANSACTION_PREFLIGHT_FAILURE: i64 = -32002;
 pub const TRANSACTION_SIGNATURE_VERIFICATION_FAILURE: i64 = -32003;
 pub const BLOCK_NOT_AVAILABLE: i64 = -32004;
 pub const NODE_UNHEALTHY: i64 = -32005;
+/// Agave's "slot was skipped, or missing" (never returned: this chain has a block at
+/// every slot up to the tip; later slots get BLOCK_NOT_AVAILABLE).
+pub const SLOT_SKIPPED: i64 = -32007;
 pub const SCAN_ERROR: i64 = -32012;
 pub const TRANSACTION_SIGNATURE_LEN_MISMATCH: i64 = -32013;
 
@@ -57,6 +61,13 @@ pub const MAX_BASE64_SIZE: usize = MAX_TRANSACTION_SIZE.div_ceil(3) * 4;
 pub const MAX_ACCOUNT_DATA_LEN: u64 = 10 * 1024 * 1024;
 /// Counted per account against `max_response_bytes`, besides its data.
 const ACCOUNT_RESPONSE_OVERHEAD: usize = 128;
+/// getBlocks / getBlocksWithLimit range cap (Agave's MAX_GET_CONFIRMED_BLOCKS_RANGE).
+pub const MAX_BLOCKS_RANGE: u64 = 500_000;
+/// getSignaturesForAddress default and maximum `limit` (Agave's).
+pub const MAX_SIGNATURES_FOR_ADDRESS: u64 = 1_000;
+/// Counted per transaction against `max_response_bytes` in getBlock, besides its
+/// wire bytes and logs.
+const TX_RESPONSE_OVERHEAD: usize = 512;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -155,7 +166,7 @@ pub fn call(node: &Node, method: &str, params: &Value) -> RpcResult {
         "getFeeForMessage" => get_fee_for_message(&node.chain(), p),
         "getRecentPrioritizationFees" => Ok(json!([])),
         "getTransactionCount" => Ok(json!(node.chain().transaction_count())),
-        "getFirstAvailableBlock" | "minimumLedgerSlot" => Ok(json!(0)),
+        "getFirstAvailableBlock" | "minimumLedgerSlot" => Ok(json!(node.chain().first_available_slot())),
         "getBlockTime" => {
             let slot = p.u64_at(0)?;
             let chain = node.chain();
@@ -165,6 +176,12 @@ pub fn call(node: &Node, method: &str, params: &Value) -> RpcResult {
             }
         }
         "getIdentity" => Ok(json!({"identity": node.faucet_pubkey().unwrap_or_default().to_string()})),
+
+        // blocks (what a block explorer needs)
+        "getBlock" => get_block(node, p),
+        "getBlocks" => get_blocks(&node.chain(), p, false),
+        "getBlocksWithLimit" => get_blocks(&node.chain(), p, true),
+        "getSignaturesForAddress" => get_signatures_for_address(&node.chain(), p),
 
         // accounts
         "getBalance" => {
@@ -825,6 +842,14 @@ fn get_transaction(chain: &Chain, p: Params) -> RpcResult {
 
 /// `getTransaction` shape (what web3.js's `GetTransactionRpcResult` expects).
 pub fn transaction_json(t: &IndexedTx, encoding: &str) -> RpcResult {
+    let mut v = transaction_with_meta_json(t, encoding)?;
+    v["slot"] = json!(t.slot);
+    v["blockTime"] = json!(t.block_time);
+    Ok(v)
+}
+
+/// One transaction as getTransaction and getBlock show it: `{transaction, meta, version}`.
+pub fn transaction_with_meta_json(t: &IndexedTx, encoding: &str) -> RpcResult {
     let o = &t.outcome;
     let message = &t.tx.message;
     let inner = inner_instructions_json(&o.inner_instructions, message, encoding == "jsonParsed");
@@ -859,8 +884,6 @@ pub fn transaction_json(t: &IndexedTx, encoding: &str) -> RpcResult {
         meta["returnData"] = json!({"programId": r.program_id.to_string(), "data": [b64(&r.data), "base64"]});
     }
     Ok(json!({
-        "slot": t.slot,
-        "blockTime": t.block_time,
         "version": "legacy",
         "transaction": transaction,
         "meta": meta,
@@ -923,15 +946,28 @@ fn message_json(m: &Message) -> Value {
     })
 }
 
+/// `[{pubkey, signer, writable, source}]`, as jsonParsed and getBlock's accounts mode show keys.
+fn annotated_account_keys(m: &Message) -> Value {
+    Value::Array(
+        m.account_keys
+            .iter()
+            .enumerate()
+            .map(|(i, k)| {
+                json!({
+                    "pubkey": k.to_string(),
+                    "signer": m.is_signer(i),
+                    "writable": m.is_maybe_writable(i, Some(reserved_account_keys())),
+                    "source": "transaction",
+                })
+            })
+            .collect(),
+    )
+}
+
 /// jsonParsed without program-specific parsers: every instruction partially decoded.
 fn parsed_message_json(m: &Message) -> Value {
     json!({
-        "accountKeys": m.account_keys.iter().enumerate().map(|(i, k)| json!({
-            "pubkey": k.to_string(),
-            "signer": m.is_signer(i),
-            "writable": m.is_maybe_writable(i, Some(reserved_account_keys())),
-            "source": "transaction",
-        })).collect::<Vec<_>>(),
+        "accountKeys": annotated_account_keys(m),
         "instructions": m.instructions.iter().map(|ix| json!({
             "programId": m.account_keys[ix.program_id_index as usize].to_string(),
             "accounts": ix.accounts.iter().map(|&a| m.account_keys[a as usize].to_string()).collect::<Vec<_>>(),
@@ -940,6 +976,228 @@ fn parsed_message_json(m: &Message) -> Value {
         })).collect::<Vec<_>>(),
         "recentBlockhash": m.recent_blockhash.to_string(),
     })
+}
+
+// ---------- blocks ----------
+
+#[derive(Clone, Copy, PartialEq)]
+enum TransactionDetails {
+    Full,
+    Accounts,
+    Signatures,
+    None,
+}
+
+fn block_cleaned_up(slot: u64, first_available: u64) -> RpcError {
+    RpcError::new(
+        BLOCK_CLEANED_UP,
+        format!("Block {slot} cleaned up, does not exist on node. First available block: {first_available}"),
+    )
+}
+
+/// getBlock, shaped like Agave's (and what web3.js's getBlock / getParsedBlock /
+/// getBlockSignatures parse), plus `neuron: {stateRoot, txRoot}` (hex): with them the
+/// blockhash can be recomputed as sha256("neuron-block-v2" || previousBlockhash ||
+/// slot LE || blockTime LE || stateRoot || txRoot). Every slot from genesis to the tip
+/// is a block, empty heartbeat blocks included.
+fn get_block(node: &Node, p: Params) -> RpcResult {
+    let slot = p.u64_at(0)?;
+    // A config object, or (deprecated) an encoding string.
+    let (encoding, config) = match p.at(1) {
+        Some(Value::String(s)) => (s.as_str(), Config(None)),
+        _ => {
+            let c = p.config(1);
+            (c.str("encoding").unwrap_or("json"), c)
+        }
+    };
+    if !matches!(encoding, "json" | "jsonParsed" | "base64" | "base58") {
+        return Err(RpcError::invalid_params(format!("Invalid encoding: {encoding}. Supported: json, jsonParsed, base58, base64")));
+    }
+    let details = match config.str("transactionDetails").unwrap_or("full") {
+        "full" => TransactionDetails::Full,
+        "accounts" => TransactionDetails::Accounts,
+        "signatures" => TransactionDetails::Signatures,
+        "none" => TransactionDetails::None,
+        other => {
+            return Err(RpcError::invalid_params(format!(
+                "Invalid transactionDetails: {other}. Supported: full, accounts, signatures, none"
+            )))
+        }
+    };
+    let rewards = config.get("rewards").and_then(Value::as_bool).unwrap_or(true);
+
+    // Take what's needed under the chain lock; encode after releasing it.
+    let (header, txs) = {
+        let chain = node.chain();
+        if slot > chain.slot() {
+            return Err(RpcError::new(BLOCK_NOT_AVAILABLE, format!("Block not available for slot {slot}")));
+        }
+        let first = chain.first_available_slot();
+        if slot < first {
+            return Err(block_cleaned_up(slot, first));
+        }
+        let header = chain.header(slot).cloned().expect("a header for every slot up to the tip");
+        let txs = if details == TransactionDetails::None { Vec::new() } else { chain.block_transactions(slot) };
+        (header, txs)
+    };
+
+    let mut block = json!({
+        "blockhash": header.blockhash.to_string(),
+        "previousBlockhash": header.parent_blockhash.to_string(),
+        "parentSlot": slot.saturating_sub(1),
+        "blockHeight": slot,
+        "blockTime": header.unix_timestamp,
+        "neuron": {
+            "stateRoot": hex::encode(header.state_root),
+            "txRoot": hex::encode(header.transactions_root),
+        },
+    });
+    match details {
+        TransactionDetails::Full => {
+            // A block can hold 2,000 transactions of up to 64 KiB each: bound the response.
+            let limit = node.options.rpc.max_response_bytes;
+            let size: usize = txs
+                .iter()
+                .map(|t| {
+                    let wire = bincode::serialized_size(&t.tx).unwrap_or(0) as usize;
+                    let logs: usize = t.outcome.logs.iter().map(String::len).sum();
+                    wire + logs + TX_RESPONSE_OVERHEAD
+                })
+                .sum();
+            if size > limit {
+                return Err(RpcError::new(
+                    SCAN_ERROR,
+                    format!(
+                        "Block {slot} is too large to return with transactionDetails \"full\" (over {limit} bytes); \
+                         use \"signatures\" and getTransaction"
+                    ),
+                ));
+            }
+            let transactions = txs.iter().map(|t| transaction_with_meta_json(t, encoding)).collect::<Result<Vec<_>, _>>()?;
+            block["transactions"] = Value::Array(transactions);
+        }
+        TransactionDetails::Accounts => {
+            block["transactions"] = Value::Array(txs.iter().map(|t| accounts_mode_json(t)).collect());
+        }
+        TransactionDetails::Signatures => {
+            block["signatures"] = json!(txs.iter().map(|t| t.outcome.signature.to_string()).collect::<Vec<_>>());
+        }
+        TransactionDetails::None => {}
+    }
+    if rewards {
+        block["rewards"] = json!([]);
+    }
+    Ok(block)
+}
+
+/// getBlock's `transactionDetails: "accounts"`: keys and balances, no instructions.
+fn accounts_mode_json(t: &IndexedTx) -> Value {
+    let o = &t.outcome;
+    json!({
+        "transaction": {
+            "accountKeys": annotated_account_keys(&t.tx.message),
+            "signatures": t.tx.signatures.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        },
+        "meta": {
+            "err": err_value(&o.status),
+            "status": status_value(&o.status),
+            "fee": o.fee,
+            "preBalances": o.pre_balances,
+            "postBalances": o.post_balances,
+            "preTokenBalances": [],
+            "postTokenBalances": [],
+        },
+        "version": "legacy",
+    })
+}
+
+/// getBlocks(start, end?) and getBlocksWithLimit(start, limit): the slots with a block,
+/// which here is every slot from `first_available_slot` to the tip.
+fn get_blocks(chain: &Chain, p: Params, with_limit: bool) -> RpcResult {
+    let start = p.u64_at(0)?;
+    let end = if with_limit {
+        BlocksEnd::Limit(p.u64_at(1)?)
+    } else {
+        // The second param is the end slot, or the config object when it's omitted.
+        match p.at(1) {
+            Some(v) if v.is_number() => BlocksEnd::Slot(Some(
+                v.as_u64().ok_or_else(|| RpcError::invalid_params("Invalid params: expected an integer at position 1"))?,
+            )),
+            _ => BlocksEnd::Slot(None),
+        }
+    };
+    Ok(match block_range(start, end, chain.slot(), chain.first_available_slot())? {
+        Some((first, last)) => json!((first..=last).collect::<Vec<u64>>()),
+        None => json!([]),
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BlocksEnd {
+    /// getBlocks' end slot (inclusive); `None`: start + 500,000.
+    Slot(Option<u64>),
+    /// getBlocksWithLimit's limit.
+    Limit(u64),
+}
+
+/// The inclusive slot range getBlocks / getBlocksWithLimit return (`None`: empty), with
+/// Agave's checks: `end` is clamped to the tip *before* the 500,000-slot range check,
+/// and a limit over 500,000 is refused. Slots before `first` (pruned) are left out.
+pub fn block_range(start: u64, end: BlocksEnd, tip: u64, first: u64) -> Result<Option<(u64, u64)>, RpcError> {
+    let end = match end {
+        BlocksEnd::Limit(limit) => {
+            if limit > MAX_BLOCKS_RANGE {
+                return Err(RpcError::invalid_params(format!("Limit too large; max {MAX_BLOCKS_RANGE}")));
+            }
+            if limit == 0 {
+                return Ok(None);
+            }
+            start.max(first).saturating_add(limit - 1).min(tip)
+        }
+        BlocksEnd::Slot(end) => {
+            let end = end.unwrap_or_else(|| start.saturating_add(MAX_BLOCKS_RANGE)).min(tip);
+            if end < start {
+                return Ok(None);
+            }
+            if end - start > MAX_BLOCKS_RANGE {
+                return Err(RpcError::invalid_params(format!("Slot range too large; max {MAX_BLOCKS_RANGE}")));
+            }
+            end
+        }
+    };
+    let start = start.max(first);
+    Ok((start <= end).then_some((start, end)))
+}
+
+/// getSignaturesForAddress: landed transactions with `address` among their account
+/// keys, newest first. `memo` is always null (memo program instructions aren't parsed).
+fn get_signatures_for_address(chain: &Chain, p: Params) -> RpcResult {
+    let address = p.pubkey_at(0)?;
+    let config = p.config(1);
+    let limit = match config.get("limit") {
+        None => MAX_SIGNATURES_FOR_ADDRESS,
+        Some(v) => v.as_u64().ok_or_else(|| RpcError::invalid_params(format!("Invalid limit; max {MAX_SIGNATURES_FOR_ADDRESS}")))?,
+    };
+    if limit == 0 || limit > MAX_SIGNATURES_FOR_ADDRESS {
+        return Err(RpcError::invalid_params(format!("Invalid limit; max {MAX_SIGNATURES_FOR_ADDRESS}")));
+    }
+    let before = config.get("before").map(parse_signature).transpose()?;
+    let until = config.get("until").map(parse_signature).transpose()?;
+    let txs = chain.signatures_for_address(&address, limit as usize, before.as_ref(), until.as_ref());
+    Ok(Value::Array(
+        txs.iter()
+            .map(|t| {
+                json!({
+                    "signature": t.outcome.signature.to_string(),
+                    "slot": t.slot,
+                    "err": err_value(&t.outcome.status),
+                    "memo": null,
+                    "blockTime": t.block_time,
+                    "confirmationStatus": "finalized",
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn request_airdrop(node: &Node, p: Params) -> RpcResult {
@@ -965,6 +1223,38 @@ mod tests {
         assert_eq!(ui_token_amount(0, 2)["uiAmountString"], "0");
         assert_eq!(ui_token_amount(42, 0)["uiAmountString"], "42");
         assert_eq!(ui_token_amount(1_500_000, 6)["amount"], "1500000");
+    }
+
+    #[test]
+    fn block_ranges_follow_agave() {
+        let tip = 2_000_000;
+        let range = |start, end| block_range(start, BlocksEnd::Slot(end), tip, 0);
+        assert_eq!(range(10, Some(20)).unwrap(), Some((10, 20)));
+        assert_eq!(range(10, Some(10)).unwrap(), Some((10, 10)));
+        assert_eq!(range(20, Some(10)).unwrap(), None);
+        // The cap: at most 500,000 slots past start (500,001 slots), else -32602.
+        assert_eq!(range(0, Some(500_000)).unwrap(), Some((0, 500_000)));
+        let err = range(0, Some(500_001)).unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), (INVALID_PARAMS, "Slot range too large; max 500000"));
+        // No end: start + 500,000.
+        assert_eq!(range(7, None).unwrap(), Some((7, 500_007)));
+        // `end` is clamped to the tip before the check, as Agave does.
+        assert_eq!(block_range(0, BlocksEnd::Slot(Some(u64::MAX)), 100, 0).unwrap(), Some((0, 100)));
+        assert_eq!(block_range(1_999_000, BlocksEnd::Slot(Some(5_000_000)), tip, 0).unwrap(), Some((1_999_000, tip)));
+        assert!(block_range(0, BlocksEnd::Slot(Some(5_000_000)), tip, 0).is_err());
+        assert_eq!(block_range(tip + 1, BlocksEnd::Slot(None), tip, 0).unwrap(), None);
+        // Pruned slots are left out.
+        assert_eq!(block_range(0, BlocksEnd::Slot(Some(50)), 100, 40).unwrap(), Some((40, 50)));
+        assert_eq!(block_range(0, BlocksEnd::Slot(Some(30)), 100, 40).unwrap(), None);
+
+        let limit = |start, limit| block_range(start, BlocksEnd::Limit(limit), tip, 0);
+        assert_eq!(limit(5, 3).unwrap(), Some((5, 7)));
+        assert_eq!(limit(5, 0).unwrap(), None);
+        assert_eq!(limit(tip - 1, 10).unwrap(), Some((tip - 1, tip)));
+        assert_eq!(limit(0, 500_000).unwrap(), Some((0, 499_999)));
+        let err = limit(0, 500_001).unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), (INVALID_PARAMS, "Limit too large; max 500000"));
+        assert_eq!(block_range(0, BlocksEnd::Limit(5), 100, 40).unwrap(), Some((40, 44)));
     }
 
     #[test]
