@@ -13,7 +13,7 @@
 
 use neuron_llm_core::{
     host::{
-        convert::convert,
+        convert::{convert, part_lens},
         decode,
         eval::{float_bits, int_bits, story_stats},
         float_ref, generate_int,
@@ -44,7 +44,33 @@ impl Args {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    // Small, dependency-free SHA-256 for printing the model fingerprint.
+    sha256(bytes).iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A Solana account holds at most 10 MiB. The model account keeps a 96-byte header plus one
+/// 32-byte address per later part (room for all 7 is reserved); a part keeps a 48-byte header.
+const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
+const FIRST_PART_MAX: usize = MAX_ACCOUNT - 96 - 32 * 7;
+const PART_MAX: usize = MAX_ACCOUNT - 48;
+
+/// The fingerprint the program stores when a model is finalized: SHA-256 of the blob for a
+/// one-part model; for a model in parts, h = SHA-256(h ‖ chunk) over 1 MiB chunks from 32
+/// zero bytes (SealModel's chain).
+fn fingerprint_hex(blob: &[u8], n_parts: usize) -> String {
+    if n_parts == 1 {
+        return sha256_hex(blob);
+    }
+    let mut h = [0u8; 32];
+    for c in blob.chunks(1 << 20) {
+        let mut m = h.to_vec();
+        m.extend_from_slice(c);
+        h = sha256(&m);
+    }
+    h.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    // Small, dependency-free SHA-256 for the model fingerprint.
     let k: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
         0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
@@ -83,7 +109,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
             h[i] = h[i].wrapping_add(v[i]);
         }
     }
-    h.iter().map(|x| format!("{x:08x}")).collect()
+    let mut out = [0u8; 32];
+    for (i, x) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&x.to_be_bytes());
+    }
+    out
 }
 
 /// Runs `f` over `items` on every core, keeping the order.
@@ -318,11 +348,16 @@ fn main() {
             // client can encode text exactly like llama2.c.
             let raw: Vec<String> = tok.pieces.iter().map(|p| format!("[{}]", p.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(","))).collect();
             let scores: Vec<String> = tok.scores.iter().map(|s| format!("{s:?}")).collect();
+            // Bigger than one account: the parts (cut between regions) and the fingerprint the
+            // program will store for them.
+            let parts = part_lens(&blob, FIRST_PART_MAX, PART_MAX).expect("the model fits in parts");
             println!(
-                "{{\"blob\":\"{}\",\"blob_len\":{},\"sha256\":\"{}\",\"max_seq\":{},\"session_len\":{},\"tokens_offset\":{},\"bos\":{},\"prompt\":[{}],\"tok_pieces\":[{}],\"tok_scores\":[{}],\"vocab\":[{}]}}",
+                "{{\"name\":\"{stem}\",\"blob\":\"{}\",\"blob_len\":{},\"sha256\":\"{}\",\"parts\":[{}],\"fingerprint\":\"{}\",\"max_seq\":{},\"session_len\":{},\"tokens_offset\":{},\"bos\":{},\"prompt\":[{}],\"tok_pieces\":[{}],\"tok_scores\":[{}],\"vocab\":[{}]}}",
                 out.display(),
                 blob.len(),
                 sha256_hex(&blob),
+                parts.iter().map(|l| l.to_string()).collect::<Vec<_>>().join(","),
+                fingerprint_hex(&blob, parts.len()),
                 steps,
                 lay.len,
                 lay.tokens,

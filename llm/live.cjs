@@ -1,7 +1,8 @@
 // Live run: the Neuron LLM on a throwaway neuron-node, streaming a story while every block
 // is kept full of Step transactions.
 //
-//   npm run llm:live [-- --prompt "Once upon a time" --tokens 256 --per-block 34 --greedy --seed 7]
+//   npm run llm:live [-- --prompt "Once upon a time" --tokens 256 --per-block 34 --greedy --seed 7
+//                       --model stories15M]
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -23,14 +24,16 @@ async function main() {
   const seed = arg("seed", null) !== null ? BigInt(arg("seed")) : crypto.randomBytes(8).readBigUInt64LE();
   const sampling = { greedy, temp: Number(arg("temp", 0.8)), minP: Number(arg("min-p", 0.1)), seed };
 
-  const info = loadInfo(maxSeq);
+  const info = loadInfo(maxSeq, arg("model", "stories260K"));
   const tok = new Tokenizer(info);
   const node = await startLocalNode({ work: path.join(ROLLUP, "target/llm-live"), programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so") });
-  const llm = new Llm(node.connection, node.payer, node.program, info);
+  // The Neuron rollup admits transactions up to 64 KiB: model uploads use big writes.
+  const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
 
   const t0 = Date.now();
   const up = await llm.uploadModel(fs.readFileSync(info.blob));
-  console.error(`model: ${info.blob_len} bytes in ${up.writes} transactions, ${((Date.now() - t0) / 1000).toFixed(1)} s, sha256 ${up.hash.slice(0, 16)}… (locked on chain)`);
+  const parts = up.parts ? `, ${up.parts.length + 1} accounts` : "";
+  console.error(`model ${info.name}: ${info.blob_len} bytes${parts} in ${up.writes} transactions, ${((Date.now() - t0) / 1000).toFixed(1)} s, fingerprint ${up.hash.slice(0, 16)}… (locked on chain)`);
   const ids = tok.encode(prompt === true ? "" : prompt);
   const { session } = await llm.createSession(up.model, maxSeq, info.session_len, ids, sampling);
   console.error(`session: ${maxSeq} tokens, ${greedy ? "greedy" : `temp ${sampling.temp}, min-p ${sampling.minP}, seed ${seed}`}, ${perBlock} Step transactions per block\n`);

@@ -33,6 +33,9 @@ function arg(name, fallback) {
   return v === undefined || v.startsWith("--") ? true : v;
 }
 
+// Which model the characters run on (chain.cjs MODELS): stories260K, or stories15M, which
+// is 60 times bigger and needs two accounts. NEURON_MODEL on the server.
+const MODEL = arg("model", process.env.NEURON_MODEL || "stories260K");
 const MAX_SEQ = 256;
 const PROMPT_BUDGET = 176; // tokens of prompt; the rest of the session is room to answer
 const MAX_LINE_TOKENS = 56;
@@ -273,13 +276,14 @@ async function bootChain(info) {
     corsOrigins: ["http://localhost:4173", "http://127.0.0.1:4173"],
     txHistorySlots: TX_HISTORY_SLOTS,
   });
-  const llm = new Llm(node.connection, node.payer, node.program, info);
+  // The Neuron rollup admits transactions up to 64 KiB: model uploads use big writes.
+  const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
   const up = await llm.uploadModel(fs.readFileSync(info.blob));
   return { node, llm, up };
 }
 
 async function main() {
-  const info = loadInfo(MAX_SEQ);
+  const info = loadInfo(MAX_SEQ, MODEL);
   const tok = new Tokenizer(info);
   let chain = await bootChain(info);
   let chainNo = 1;
@@ -294,8 +298,11 @@ async function main() {
   };
   await openSessions();
   const modelInfo = () => ({
+    name: info.name,
     sha256: chain.up.hash,
     bytes: info.blob_len,
+    // A model bigger than one account: the accounts holding its later parts, in order.
+    parts: (chain.up.parts || []).map((p) => p.toBase58()),
     program: chain.node.program.toBase58(),
     modelAccount: chain.up.model.toBase58(),
     rpc: chain.node.url,
@@ -315,6 +322,8 @@ async function main() {
     chain: chainNo,
     program: chain.node.program.toBase58(),
     model: chain.up.model.toBase58(),
+    modelName: info.name,
+    parts: (chain.up.parts || []).map((p) => p.toBase58()),
     sha256: chain.up.hash,
     // `lines` counts every chain since the server started; `linesOnChain` and `turnsOnChain`
     // start again at 0 on each fresh chain.
@@ -378,10 +387,19 @@ async function main() {
 
     let r;
     let promptTx;
+    let line = "";
     try {
-      promptTx = await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed });
-      const limit = (t) => (narrate ? narrationDone(t) : speechDone(t)) || tok.encode(t, false).length >= MAX_LINE_TOKENS;
-      r = await stream(chain.llm, tok, who.session, chain.up.model, { perBlock: 34, shouldStop: limit, onText: (t) => emit({ type: "text", n, text: t }) });
+      // A turn whose text cuts to nothing (the model ended the story at once, or closed the
+      // quote straight away) is written again with another seed, so the feed shows the model's
+      // own words rather than a stand-in.
+      for (let attempt = 0; attempt < 3 && !line; attempt++) {
+        const s = (seed + attempt * 104729) >>> 0;
+        if (attempt) emit({ type: "retry", n, seed: s });
+        promptTx = await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed: s });
+        const limit = (t) => (narrate ? narrationDone(t) : speechDone(t)) || tok.encode(t, false).length >= MAX_LINE_TOKENS;
+        r = await stream(chain.llm, tok, who.session, chain.up.model, { perBlock: 34, shouldStop: limit, onText: (t) => emit({ type: "text", n, text: t }) });
+        line = narrate ? cutNarration(r.text) : cutSpeech(r.text);
+      }
     } catch (e) {
       failures += 1;
       console.error(`turn ${n} failed (${failures}/${MAX_FAILURES}): ${e && e.message ? e.message : e}`);
@@ -392,9 +410,21 @@ async function main() {
       continue;
     }
     failures = 0;
+    if (!line) {
+      // Three seeds and the model still wrote nothing for this turn. Nothing stands in for it:
+      // every line on the feed is the model's. For the narrator, it means the story ended,
+      // so the next turn starts a new chapter.
+      emit({ type: "pass", n, who: who.id, stepTxs: r.sent, slots: r.slots, session: who.session.toBase58(), promptTx });
+      console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} (no line after 3 tries)`);
+      if (narrate) {
+        chapter += 1;
+        chapterStart = lines.length;
+        emit({ type: "chapter", chapter });
+      }
+      if (PAUSE_MS) await sleep(PAUSE_MS);
+      continue;
+    }
     turnsOnChain += 1;
-    let line = narrate ? cutNarration(r.text) : cutSpeech(r.text);
-    if (!line) line = narrate ? "They looked at each other." : "Hmm.";
     lines.push({ who: who.id, name: who.name, text: line });
     who.lines.push(line);
     who.spoken = (who.spoken || 0) + 1;
@@ -419,8 +449,10 @@ async function main() {
       }
       if (changed.length) emit({ type: "cast", changed, cast: hello().cast });
     }
-    // Chapters keep the story going without the context filling with old lines.
-    if (lines.length - chapterStart >= 24) {
+    // Chapters keep the story going without the context filling with old lines. A narrator
+    // line that ends the story ("...happily ever after.") starts the next one too: the bigger
+    // model likes to finish its stories.
+    if (lines.length - chapterStart >= 24 || (narrate && /happily ever after|\bthe end\b/i.test(line))) {
       chapter += 1;
       chapterStart = lines.length;
       emit({ type: "chapter", chapter });

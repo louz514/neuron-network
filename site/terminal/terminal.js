@@ -88,7 +88,7 @@
         renderCast();
         renderIntro();
         showModel(ev.model, ev.chain);
-        sys(`model ${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes)`);
+        sys(`model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`);
         sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`);
         break;
       }
@@ -115,6 +115,31 @@
         if (!t) break;
         t.raw += ev.text;
         keepScrolled(() => ($(".l__body", t.el).textContent = cutDisplay(t.raw, t.kind)));
+        break;
+      }
+      case "retry": {
+        // The model's text for this turn cut to nothing; it's being written again.
+        const t = turns.get(ev.n);
+        if (!t) break;
+        t.raw = "";
+        $(".l__body", t.el).textContent = "";
+        break;
+      }
+      case "pass": {
+        // The model wrote nothing for this turn, three times; nothing stands in for it.
+        const t = turns.get(ev.n);
+        if (t) {
+          const body = $(".l__body", t.el);
+          body.classList.remove("thinking");
+          body.textContent = "(nothing to add this turn)";
+          t.el.classList.add("l--sys");
+          turns.delete(ev.n);
+        }
+        const c = cast.get(ev.who);
+        if (c) {
+          c.speaking = false;
+          renderCast();
+        }
         break;
       }
       case "end": {
@@ -198,7 +223,7 @@
   }
 
   function showModel(model, chain) {
-    footModel.textContent = `model ${model.sha256.slice(0, 12)}… · ${model.bytes.toLocaleString("en-US")} bytes · program ${short(model.program)}${chain ? ` · chain #${chain}` : ""}`;
+    footModel.textContent = `model ${model.name ? `${model.name} ` : ""}${model.sha256.slice(0, 12)}… · ${model.bytes.toLocaleString("en-US")} bytes · program ${short(model.program)}${chain ? ` · chain #${chain}` : ""}`;
   }
 
   /** Personas, sessions and counts from a hello or chain event, without touching the log. */

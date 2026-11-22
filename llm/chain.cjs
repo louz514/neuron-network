@@ -1,6 +1,7 @@
 // Neuron LLM client library: drive the neuron_llm program from Node.js.
 //
-//   loadInfo(maxSeq)            converted model + layout + vocabulary (from the neuron-llm CLI)
+//   loadInfo(maxSeq, model)     converted model + layout + vocabulary (from the neuron-llm CLI);
+//                               model is a name in MODELS (stories260K by default)
 //   Tokenizer                   llama2.c's BPE encoder, and llama2.c-style decoding
 //   startLocalNode(opts)        a throwaway neuron-node with the program at genesis
 //   Llm                         upload/finalize a model, start sessions, send Step batches, read state
@@ -9,6 +10,7 @@
 // the program's instructions and accounts are the same.
 
 const { spawn, execFileSync } = require("child_process");
+const crypto = require("crypto");
 const fs = require("fs");
 const net = require("net");
 const path = require("path");
@@ -21,9 +23,23 @@ const CLI = path.join(REPO, "llm/target/release/neuron-llm");
 const NODE_BIN = process.env.NEURON_NODE_BIN || path.join(ROLLUP, "target/release/neuron-node");
 
 const MODEL_HEADER = 96;
+const PART_HEADER = 48;
 const SESSION_PREFIX = 32;
 const CHUNK = 960; // keeps every upload transaction under Solana's 1,232-byte packet limit
 const STEP_CU = 1_400_000;
+// SealModel's work for a model in parts (rollup/programs/neuron_llm): 1 MiB hash chunks, then
+// vocabulary checks of 8,192 offsets. Two units fit in one transaction.
+const SEAL_CHUNK = 1 << 20;
+const SEAL_VOCAB_BATCH = 8192;
+const SEAL_UNITS_PER_TX = 2;
+// A vocabulary this big needs the 256 KB heap (ComputeBudget RequestHeapFrame) in Step.
+const BIG_VOCAB = 4096;
+
+// The models the CLI can convert: checkpoint and tokenizer in llm/weights (llm/fetch.sh).
+const MODELS = {
+  stories260K: { ckpt: "stories260K.bin", tok: "tok512.bin" },
+  stories15M: { ckpt: "stories15M.bin", tok: "tokenizer.bin" },
+};
 // Session header fields (offsets into the session body, after the 32-byte authority).
 const H = { pos: 8, layer: 12, nTokens: 16, nPrompt: 20, done: 24 };
 
@@ -44,9 +60,68 @@ const u64 = (v) => {
   return b;
 };
 
-function loadInfo(maxSeq = 256) {
+/** Solana's compact-u16 length prefix ("shortvec"). */
+function shortvec(n) {
+  const out = [];
+  for (;;) {
+    const b = n & 0x7f;
+    n >>= 7;
+    if (!n) {
+      out.push(b);
+      return Buffer.from(out);
+    }
+    out.push(b | 0x80);
+  }
+}
+
+const ED25519_PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex");
+
+/**
+ * A legacy transaction with one instruction, signed by `payer` alone, encoded by hand.
+ * web3.js caps a transaction at Solana's 1,232-byte packet, but the Neuron rollup admits up to
+ * 64 KiB, so a model upload can use far fewer, bigger writes there. The payer is the fee
+ * payer (writable signer); every other account is a non-signer.
+ */
+function rawTransaction(payer, programId, keys, data, blockhash) {
+  const payerKey = payer.publicKey.toBase58();
+  const writable = [];
+  const readonly = [];
+  for (const k of keys) {
+    const b = k.pubkey.toBase58();
+    if (b === payerKey) continue;
+    if (k.isSigner) throw new Error("rawTransaction: only the payer may sign");
+    const list = k.isWritable ? writable : readonly;
+    if (!list.includes(b)) list.push(b);
+  }
+  const prog = programId.toBase58();
+  const ro = [...readonly, prog].filter((b, i, a) => !writable.includes(b) && a.indexOf(b) === i);
+  const order = [payerKey, ...writable, ...ro];
+  const at = (b) => order.indexOf(b);
+  const ix = Buffer.concat([
+    Buffer.from([at(prog)]),
+    shortvec(keys.length),
+    Buffer.from(keys.map((k) => at(k.pubkey.toBase58()))),
+    shortvec(data.length),
+    data,
+  ]);
+  const message = Buffer.concat([
+    Buffer.from([1, 0, ro.length]), // 1 signature; no read-only signers; read-only non-signers
+    shortvec(order.length),
+    ...order.map((b) => new PublicKey(b).toBuffer()),
+    new PublicKey(blockhash).toBuffer(), // a blockhash is 32 bytes in base58, like a key
+    shortvec(1),
+    ix,
+  ]);
+  const key = crypto.createPrivateKey({ key: Buffer.concat([ED25519_PKCS8, Buffer.from(payer.secretKey.subarray(0, 32))]), format: "der", type: "pkcs8" });
+  return Buffer.concat([shortvec(1), crypto.sign(null, message, key), message]);
+}
+
+function loadInfo(maxSeq = 256, model = "stories260K") {
   if (!fs.existsSync(CLI)) throw new Error(`${CLI} not found: cargo build --release --manifest-path llm/Cargo.toml`);
-  return JSON.parse(execFileSync(CLI, ["client-info", "--steps", String(maxSeq), "--prompt", ""], { maxBuffer: 64 << 20 }).toString());
+  const m = MODELS[model];
+  if (!m) throw new Error(`unknown model ${model}; one of ${Object.keys(MODELS).join(", ")}`);
+  const args = ["client-info", "--steps", String(maxSeq), "--prompt", "", "--ckpt", m.ckpt, "--tok", m.tok];
+  return JSON.parse(execFileSync(CLI, args, { maxBuffer: 256 << 20 }).toString());
 }
 
 /** llama2.c's tokenizer: BPE over UTF-8 code points with byte fallback (run.c `encode`). */
@@ -204,6 +279,8 @@ class Llm {
    * @param payer Keypair paying fees and rent (and the session/model authority)
    * @param program PublicKey of the neuron_llm program
    * @param opts.concurrency parallel sends (public RPCs rate-limit; the local node doesn't)
+   * @param opts.maxTxBytes the largest transaction the network admits: 1,232 on Solana (the
+   *   default), 64 KiB on the Neuron rollup, where model uploads then use ~60 KB writes
    */
   constructor(connection, payer, program, info, opts = {}) {
     this.connection = connection;
@@ -216,6 +293,16 @@ class Llm {
     this.pollMs = opts.pollMs || 500;
     this.priorityMicroLamports = opts.priorityMicroLamports || 0;
     this.nonce = Math.floor(Math.random() * 1e9);
+    // model address -> its part accounts (parts 1..), for models bigger than one account.
+    this.parts = new Map();
+    // Bytes of model per write: packet-sized on Solana, ~60 KB where big transactions are
+    // admitted (encoded by rawTransaction, leaving room for keys and the signature).
+    this.chunk = (opts.maxTxBytes || 1232) > 1232 ? Math.min(opts.maxTxBytes - 1024, 60 * 1024) : CHUNK;
+  }
+
+  /** The part accounts a Step on `model` must pass, read-only and in order. */
+  partKeys(model) {
+    return (this.parts.get(new PublicKey(model).toBase58()) || []).map((pubkey) => ({ pubkey, isSigner: false, isWritable: false }));
   }
 
   ix(tag, body, keys) {
@@ -304,6 +391,10 @@ class Llm {
    * already on chain are written, so an interrupted upload picks up where it stopped.
    */
   async uploadModel(blob, { onProgress, onCreated, resume } = {}) {
+    if ((this.info.parts || []).length > 1) {
+      if (resume) throw new Error("resuming an upload in parts isn't supported");
+      return this.uploadParts(blob, this.info.parts, { onProgress, onCreated });
+    }
     let model;
     let lamports = 0;
     let onChain = null;
@@ -347,12 +438,13 @@ class Llm {
    * The account itself is the record of progress, so dropped transactions, rate limits and
    * restarts don't matter. Returns how many write transactions were sent.
    */
-  async writeMissing(model, blob, keys, onProgress) {
+  async writeMissing(model, blob, keys, onProgress, { header = MODEL_HEADER, base = 0 } = {}) {
+    const CHUNK = this.chunk;
     const total = Math.ceil(blob.length / CHUNK);
     let sent = 0;
     for (let round = 0; round < 60; round++) {
       const acct = await this.connection.getAccountInfo(model, "confirmed");
-      const onChain = acct.data.subarray(MODEL_HEADER);
+      const onChain = acct.data.subarray(header);
       const missing = [];
       for (let off = 0; off < blob.length; off += CHUNK) {
         const chunk = blob.subarray(off, off + CHUNK);
@@ -372,9 +464,10 @@ class Llm {
         const started = Date.now();
         await Promise.all(
           missing.slice(i, i + this.concurrency).map((off) => {
-            const tx = this.build([this.ix(1, Buffer.concat([u32(off), blob.subarray(off, off + CHUNK)]), keys)], [], blockhash);
+            const body = Buffer.concat([Buffer.from([1]), u32(base + off), blob.subarray(off, off + CHUNK)]);
+            const wire = CHUNK > 960 ? rawTransaction(this.payer, this.program, keys, body, blockhash) : this.build([new TransactionInstruction({ programId: this.program, keys, data: body })], [], blockhash).serialize();
             sent += 1;
-            return this.connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 3 }).catch(() => null);
+            return this.connection.sendRawTransaction(wire, { skipPreflight: true, maxRetries: 3 }).catch(() => null);
           })
         );
         if (this.sendsPerSecond) {
@@ -385,6 +478,63 @@ class Llm {
       await sleep(this.sendsPerSecond ? 10_000 : 1_500); // let the last ones land before diffing again
     }
     throw new Error("upload: chunks still missing after 60 rounds");
+  }
+
+  /**
+   * A model bigger than one account (10 MiB), in `lens` consecutive parts: creates the model
+   * account and one account per later part, initializes them in one transaction, uploads
+   * each part, seals (hashing and checking in steps, two units per transaction) and
+   * finalizes. The stored fingerprint must equal `info.fingerprint`.
+   */
+  async uploadParts(blob, lens, { onProgress, onCreated } = {}) {
+    const n = lens.length;
+    const modelKp = Keypair.generate();
+    const partKps = lens.slice(1).map(() => Keypair.generate());
+    const model = modelKp.publicKey;
+    const partKeys = partKps.map((k) => k.publicKey);
+    const spaces = [MODEL_HEADER + 32 * (n - 1) + lens[0], ...lens.slice(1).map((l) => PART_HEADER + l)];
+    const rents = await Promise.all(spaces.map((space) => this.connection.getMinimumBalanceForRentExemption(space)));
+    const creates = [modelKp, ...partKps].map((kp, i) =>
+      SystemProgram.createAccount({ fromPubkey: this.payer.publicKey, newAccountPubkey: kp.publicKey, lamports: rents[i], space: spaces[i], programId: this.program })
+    );
+    const initKeys = [...this.modelKeys(model), ...partKeys.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true }))];
+    const init = this.ix(0, Buffer.concat([u32(blob.length), Buffer.from([n])]), initKeys);
+    // Not idempotent (a second create fails), so send once and confirm.
+    await this.sendAll([() => [[...creates, init], [modelKp, ...partKps]]], "create model", { resendMs: 60_000 });
+    if (onCreated) onCreated(model, partKeys);
+
+    // Each part's bytes; offsets are into the whole blob.
+    let writes = 0;
+    let start = 0;
+    for (let i = 0; i < n; i++) {
+      const acct = i === 0 ? model : partKeys[i - 1];
+      const keys = i === 0 ? this.modelKeys(model) : [
+        { pubkey: model, isSigner: false, isWritable: false },
+        { pubkey: this.payer.publicKey, isSigner: true, isWritable: false },
+        { pubkey: acct, isSigner: false, isWritable: true },
+      ];
+      const header = i === 0 ? MODEL_HEADER + 32 * (n - 1) : PART_HEADER;
+      writes += await this.writeMissing(acct, blob.subarray(start, start + lens[i]), keys, onProgress, { header, base: start });
+      start += lens[i];
+    }
+
+    // Seal, reading progress from the model account: a resent transaction that lands twice
+    // only does work that's left, so the account is the record.
+    const sealKeys = [...this.modelKeys(model), ...partKeys.map((pubkey) => ({ pubkey, isSigner: false, isWritable: false }))];
+    const units = Math.ceil(blob.length / SEAL_CHUNK) + Math.ceil((this.info.vocab.length + 1) / SEAL_VOCAB_BATCH);
+    const sealed = async () => (await this.connection.getAccountInfo(model, "confirmed")).data.readUInt32LE(80);
+    for (let tries = 0; (await sealed()) < units; tries++) {
+      if (tries > 4 * units) throw new Error("seal: no progress");
+      await this.sendAll([() => [[ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU }), this.ix(7, u16(SEAL_UNITS_PER_TX), sealKeys)]]], "seal", { resendMs: 30_000 });
+      writes += 1;
+    }
+    await this.sendAll([() => [[ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU }), this.ix(2, Buffer.alloc(0), sealKeys)]]], "finalize", { resendMs: 60_000 });
+    const acct = await this.connection.getAccountInfo(model, "confirmed");
+    if (acct.data.readUInt32LE(4) !== 1) throw new Error("finalize: the model isn't locked");
+    const hash = acct.data.subarray(48, 80).toString("hex");
+    if (this.info.fingerprint && hash !== this.info.fingerprint) throw new Error(`model fingerprint ${hash} != ${this.info.fingerprint}`);
+    this.parts.set(model.toBase58(), partKeys);
+    return { model, parts: partKeys, hash, writes: writes + 1, lamports: rents.reduce((a, b) => a + b, 0) };
   }
 
   startBody(maxSeq, prompt, sampling) {
@@ -423,12 +573,15 @@ class Llm {
     const keys = [
       { pubkey: session, isSigner: false, isWritable: true },
       { pubkey: model, isSigner: false, isWritable: false },
+      ...this.partKeys(model),
     ];
+    const budget = [ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU })];
+    if (this.info.vocab.length > BIG_VOCAB) budget.push(ComputeBudgetProgram.requestHeapFrame({ bytes: 256 * 1024 }));
     const sends = [];
     for (let i = 0; i < n; i++) {
       this.nonce += 1;
       const body = Buffer.concat([u16(0xffff), u32(0), u32(this.nonce)]);
-      const tx = this.build([ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU }), this.ix(4, body, keys)], [], blockhash);
+      const tx = this.build([...budget, this.ix(4, body, keys)], [], blockhash);
       sends.push(this.connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 0 }).catch(() => null));
     }
     return Promise.all(sends);
@@ -503,4 +656,4 @@ function readKeypair(file) {
   return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(p, "utf8"))));
 }
 
-module.exports = { loadInfo, Tokenizer, startLocalNode, Llm, stream, readKeypair, sleep, REPO, ROLLUP, CLI, MODEL_HEADER, SESSION_PREFIX };
+module.exports = { loadInfo, MODELS, Tokenizer, startLocalNode, Llm, stream, readKeypair, sleep, REPO, ROLLUP, CLI, MODEL_HEADER, PART_HEADER, SESSION_PREFIX };

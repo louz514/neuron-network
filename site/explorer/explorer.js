@@ -188,6 +188,7 @@
     status: "Status", written: "Written so far", model: "Model", authority: "Authority", max_length: "Longest story",
     // The LLM's own accounts say what their authority can do (decodeLlmAccount).
     restart_authority: "Can restart it", upload_authority: "Uploaded and locked by",
+    parts: "Stored in", fingerprint: "Fingerprint", part: "Part", starts_at: "Starts at byte",
     sampling: "How it picks words", size: "Size", sha256: "Fingerprint (SHA-256)", prompt_tokens: "Prompt length",
     max_units: "Most units per Step", budget: "Compute budget", offset: "Offset", length: "Length",
     lamports: "Amount (lamports)", space: "Space (bytes)", units: "Compute units", microLamports: "Priority fee (micro-lamports per unit)",
@@ -218,9 +219,10 @@
     4: ["Step", "Run part of the model and write the next word pieces", ["session", "model"]],
     5: ["CloseModel", "Delete an unfinished model upload and return its deposit", ["model", "authority", "recipient"]],
     6: ["CloseSession", "Close a story session and return its deposit", ["session", "authority", "recipient"]],
+    7: ["SealModel", "Hash and check part of a big model before it's locked", ["model", "authority"]],
   };
   const LLM_SUMMARY = /^units (\d+) tokens (\d+) pos (\d+) done (\d+)$/;
-  const LLM_NOT_TEXT = /^(sha256 [0-9a-f]{64}|Neuron LLM model: .*|prof\|.*)$/;
+  const LLM_NOT_TEXT = /^(sha256 [0-9a-f]{64}|fingerprint [0-9a-f]{64}.*|Neuron LLM model: .*|prof\|.*)$/;
 
   /** What the LLM program logged in one transaction: the word pieces it wrote, in order, and
    *  its Step summary. Learns the program's address from the summary line on the way. */
@@ -250,7 +252,8 @@
     const def = LLM_IX[data[0]];
     if (!def) { out.name = `instruction ${data[0] ?? "?"}`; return out; }
     [out.name, out.plain] = def;
-    out.accounts = accountKeys.map((key, i) => ({ key, name: def[2][i] }));
+    // Accounts past the named ones are the model's later parts (a model bigger than one account).
+    out.accounts = accountKeys.map((key, i) => ({ key, name: def[2][i] ?? "model part" }));
     try {
       const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
       if (data[0] === 0) out.args = { size: `${num(dv.getUint32(1, true))} bytes` };
@@ -278,12 +281,32 @@
     const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
     if (data.length >= 96 && ascii(0, 4) === "NMDL") {
       learnLlm(owner);
-      const locked = dv.getUint32(4, true) === 1;
-      return { kind: "model", locked, size: dv.getUint32(8, true), fields: {
-        status: locked ? "Locked. Nobody can change it." : "Still uploading",
+      const state = dv.getUint32(4, true), locked = state === 1;
+      const n = Math.max(1, dv.getUint32(12, true));
+      const fields = {
+        status: locked ? "Locked. Nobody can change it." : state === 2 ? "Being checked before it's locked" : "Still uploading",
         size: `${num(dv.getUint32(8, true))} bytes`,
         upload_authority: { pubkey: b58encode(data.slice(16, 48)) },
-        sha256: locked ? hex(data.slice(48, 80)) : "—",
+      };
+      // A model bigger than one account (10 MiB) lists the accounts holding its later parts, and
+      // its fingerprint is SHA-256 chained over 1 MiB chunks rather than one SHA-256.
+      if (n > 1) {
+        fields.parts = `${n} accounts: this one and ${plural(n - 1, "part")}`;
+        for (let i = 1; i < n && data.length >= 96 + 32 * i; i++) fields[`part ${i + 1}`] = { pubkey: b58encode(data.slice(96 + 32 * (i - 1), 96 + 32 * i)) };
+        fields.fingerprint = locked ? `${hex(data.slice(48, 80))} (SHA-256 chained over 1 MiB chunks)` : "—";
+      } else {
+        fields.sha256 = locked ? hex(data.slice(48, 80)) : "—";
+      }
+      return { kind: "model", locked, size: dv.getUint32(8, true), parts: n, fields };
+    }
+    if (data.length >= 48 && ascii(0, 4) === "NMPT") {
+      learnLlm(owner);
+      const index = dv.getUint32(4, true);
+      return { kind: "part", index, fields: {
+        part: `Part ${index + 1} of a model's weights`,
+        model: { pubkey: b58encode(data.slice(16, 48)) },
+        starts_at: num(dv.getUint32(8, true)),
+        size: `${num(dv.getUint32(12, true))} bytes`,
       } };
     }
     if (data.length >= 128 && ascii(32, 36) === "NSS1") {
@@ -656,6 +679,7 @@
     live = info;
     learnLlm(info.program);
     LABELS[info.model] = "Neuron LLM model";
+    (info.parts || []).forEach((p, i) => { LABELS[p] = `Neuron LLM model, part ${i + 2}`; });
     live.bySession = new Map(info.cast.map((c) => [c.session, c]));
     for (const c of info.cast) LABELS[c.session] = `${c.name}'s session`;
     // The sessions' authority is the terminal: it signs every prompt and pays every fee.
@@ -1208,6 +1232,10 @@
       text = `${who ? `${esc(who.name)}'s story session. Every turn, the terminal writes ${esc(who.name)}'s prompt here and the model adds the line.` : "A story session. It holds a prompt, the words the model wrote after it and the model's working memory."} ${state}`;
       body += await storyPanel(addr, llmAcc.fields.model.pubkey, Boolean(who));
       body += section("Details", "", panel(fieldList(llmAcc.fields)));
+    } else if (llmAcc?.kind === "part") {
+      title = name || "Neuron LLM model part";
+      text = `Part ${esc(num(llmAcc.index + 1))} of a Neuron LLM model too big for one account. It holds ${esc(llmAcc.fields.size)} of the weights, locked together with the model.`;
+      body += section("Details", "", panel(fieldList(llmAcc.fields)));
     } else if (llmAcc?.kind === "model") {
       title = name || "Neuron LLM model";
       text = llmAcc.locked ? `The Neuron LLM's model. Its ${esc(num(llmAcc.size))} bytes of weights are locked, so nobody can change them. Every story on this network is written with them.` : "A Neuron LLM model that's still being uploaded. It can't write until it's checked and locked.";
@@ -1271,13 +1299,17 @@
   // dozens of transactions, and exactly what the program wrote.
   const align8 = (x) => (x + 7) & ~7;
   const vocabs = new Map();
-  const HEAD = { encoding: "base64", dataSlice: { offset: 0, length: 160 } }; // model header + config, session header
+  // Model header, part table (up to 7 addresses) and config; or a session's header.
+  const HEAD = { encoding: "base64", dataSlice: { offset: 0, length: 96 + 32 * 7 + 64 } };
   async function llmVocab(model, head) {
     if (vocabs.has(model)) return vocabs.get(model);
     head ||= b64bytes((await rpc("getAccountInfo", [model, HEAD])).value.data[0]);
     const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
     const blobLen = dv.getUint32(8, true);
-    const u = (o) => dv.getUint32(96 + o, true);
+    // A model in parts: the blob starts after the part table, and later parts are accounts.
+    const nParts = Math.max(1, dv.getUint32(12, true));
+    const ds = 96 + 32 * (nParts - 1);
+    const u = (o) => dv.getUint32(ds + o, true);
     const c = { dim: u(4), hidden: u(8), layers: u(12), heads: u(16), kvHeads: u(20), vocab: u(24), seq: u(28), bos: u(36) };
     const hs = c.dim / c.heads, kv = c.kvHeads * hs;
     let cur = 0;
@@ -1289,7 +1321,20 @@
     cur = 64; // model blob header
     take(stride * c.layers); take(c.dim * 4); mat(c.dim, c.vocab); take(c.seq * (hs / 2) * 8);
     const vocabOff = take((c.vocab + 1) * 4), piecesAt = cur - vocabOff;
-    const tail = b64bytes((await rpc("getAccountInfo", [model, { encoding: "base64", dataSlice: { offset: 96 + vocabOff, length: blobLen - vocabOff } }])).value.data[0]);
+    // The vocabulary is the blob's last region, so it's in the last part that starts at or
+    // before it (each part's header says where it starts).
+    let src = model, at = ds + vocabOff;
+    if (nParts > 1) {
+      const keys = Array.from({ length: nParts - 1 }, (_, i) => b58encode(head.slice(96 + 32 * i, 128 + 32 * i)));
+      const heads = (await rpc("getMultipleAccounts", [keys, { encoding: "base64", dataSlice: { offset: 0, length: 48 } }])).value;
+      heads.forEach((a, i) => {
+        if (!a) return;
+        const h = b64bytes(a.data[0]);
+        const start = new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(8, true);
+        if (start <= vocabOff) { src = keys[i]; at = 48 + vocabOff - start; }
+      });
+    }
+    const tail = b64bytes((await rpc("getAccountInfo", [src, { encoding: "base64", dataSlice: { offset: at, length: blobLen - vocabOff } }])).value.data[0]);
     const tv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
     const pieces = Array.from({ length: c.vocab }, (_, i) => tail.slice(piecesAt + tv.getUint32(i * 4, true), piecesAt + tv.getUint32(i * 4 + 4, true)));
     const v = { cfg: c, pieces };
