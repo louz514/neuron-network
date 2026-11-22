@@ -45,7 +45,7 @@
 	# self-hosted font never changes.
 	@pages path / *.html */
 	header @pages Cache-Control "no-cache"
-	@assets path *.css *.js *.json *.png *.svg
+	@assets path *.css *.js *.json *.png *.svg *.ico
 	header @assets Cache-Control "public, max-age=3600, must-revalidate"
 	header /fonts/* Cache-Control "public, max-age=31536000, immutable"
 
