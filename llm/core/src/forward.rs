@@ -4,7 +4,7 @@
 
 use crate::{
     fixed::{as_i8, as_i8_mut, div0, exp2_neg_q16, exp_q16, mul_div_q16, quantize, rd_i32, rescale, rmsnorm, sat32, silu, wr_i32, LOG2E_Q16},
-    layout::{MatView, Model, Session, DONE_EOS, DONE_FULL, MAX_HEAD_SIZE},
+    layout::{xorshift_star, MatView, Model, Session, DONE_EOS, DONE_FULL, MAX_HEAD_SIZE},
     matmul::MatMul,
 };
 
@@ -353,23 +353,30 @@ fn weighted_values_8(scores: &[i32], max: i64, vals: &[u8], vscale: &[u8], acc: 
     total
 }
 
-/// Final norm and classifier for the position whose residual is in `s.x`: the logits, in
-/// Q16, land in `s.acc[..vocab]`. Returns the top token and its logit (the first maximum wins
-/// ties, as in llama2.c). [`classify`] picks the next token from these, and the host's
-/// scorecard reads them directly, so both see exactly the numbers the program computes.
+/// What the final unit of a position reads: its residual (Q16, `dim` values), the final norm
+/// weights, the classifier (the token embedding, `dim × vocab`) and how to pick the token.
+pub struct ClassifyIn<'a> {
+    pub x: &'a [i32],
+    pub rms: &'a [u8],
+    pub emb: MatView<'a>,
+    pub temp_q16: u32,
+    pub min_p_q16: u32,
+}
+
+/// Final norm and classifier on plain slices: the logits, in Q16, land in `acc[..vocab]`.
+/// Returns the top token and its logit (the first maximum wins ties, as in llama2.c).
+/// Scratch: `xb` and `qa` hold `dim` values, `acc` holds `vocab`.
 #[inline(always)]
-pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p: &mut P) -> (usize, i32) {
-    let c = model.cfg;
-    rmsnorm(s.xb, s.x, model.bytes(model.lay.rms_final, c.dim * 4));
-    let amax = quantize(s.xb, &mut s.qa[..c.dim]);
-    let e = model.mat(0, model.lay.emb);
-    mm.matmul(&s.qa[..c.dim], e.w, 1, e.k, e.n, &mut s.acc[..e.n], Some(e.s));
-    p.mark("classifier matmul");
+pub fn logits_slices<M: MatMul>(mm: &mut M, x: &[i32], rms: &[u8], e: &MatView, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> (usize, i32) {
+    let dim = e.k;
+    rmsnorm(&mut xb[..dim], &x[..dim], rms);
+    let amax = quantize(&xb[..dim], &mut qa[..dim]);
+    mm.matmul(&qa[..dim], e.w, 1, e.k, e.n, &mut acc[..e.n], Some(e.s));
     let mut best = 0;
     let mut best_v = i32::MIN;
     for j in 0..e.n {
-        let v = rescale(s.acc[j], rd_i32(e.m, j), amax);
-        s.acc[j] = v;
+        let v = rescale(acc[j], rd_i32(e.m, j), amax);
+        acc[j] = v;
         if v > best_v {
             best_v = v;
             best = j;
@@ -378,34 +385,63 @@ pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p
     (best, best_v)
 }
 
-/// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
-fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
-    let n = model.cfg.vocab;
-    let (best, best_v) = logits(model, s, mm, p);
-    let (temp, min_p) = ss.sampling();
-    p.mark("logits + pick");
+/// Picks the next token from logits `acc` (see [`crate::layout::Sampling`]): the top token
+/// when `temp` is 0, otherwise a draw that advances `rng`. Overwrites `acc` with weights.
+#[inline(always)]
+pub fn pick(acc: &mut [i32], best: usize, best_v: i32, temp: u32, min_p: u32, rng: &mut u64) -> u32 {
     if temp == 0 {
         return best as u32;
     }
     // Weights exp((l - max) / temp) in Q16 (the top token gets 1.0); drop those below min_p.
     let mut total: u64 = 0;
-    for j in 0..n {
-        let z = div0((s.acc[j] as i64 - best_v as i64) << 16, temp as i64);
+    for a in acc.iter_mut() {
+        let z = div0((*a as i64 - best_v as i64) << 16, temp as i64);
         let w = exp_q16(z);
         let w = if w < min_p as i64 { 0 } else { w };
-        s.acc[j] = w as i32;
+        *a = w as i32;
         total += w as u64;
     }
     // total >= 1.0 (the top token), so this is well defined.
-    let mut r = ss.next_random() % total;
-    for j in 0..n {
-        let w = s.acc[j] as u64;
+    let mut r = xorshift_star(rng) % total;
+    for (j, &a) in acc.iter().enumerate() {
+        let w = a as u64;
         if r < w {
             return j as u32;
         }
         r -= w;
     }
     best as u32
+}
+
+/// The whole final unit on plain slices: logits, then the pick. This is the single
+/// definition: the bytecode build runs it in the program, and the Neuron rollup's
+/// `sol_infer_classify_i8` syscall runs it natively, so both pick the same token.
+pub fn classify_slices<M: MatMul>(mm: &mut M, c: &ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32 {
+    let (best, best_v) = logits_slices(mm, c.x, c.rms, &c.emb, xb, qa, acc);
+    pick(&mut acc[..c.emb.n], best, best_v, c.temp_q16, c.min_p_q16, rng)
+}
+
+/// Final norm and classifier for the position whose residual is in `s.x`: the logits, in
+/// Q16, land in `s.acc[..vocab]`. The host's scorecard reads them, so it sees exactly the
+/// numbers the program computes before it picks a token.
+pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p: &mut P) -> (usize, i32) {
+    let c = model.cfg;
+    let r = logits_slices(mm, s.x, model.bytes(model.lay.rms_final, c.dim * 4), &model.mat(0, model.lay.emb), s.xb, s.qa, s.acc);
+    p.mark("classifier");
+    r
+}
+
+/// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
+/// The kernel may run this natively (`MatMul::classify`), with the same result.
+fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
+    let c = model.cfg;
+    let (temp_q16, min_p_q16) = ss.sampling();
+    let input = ClassifyIn { x: s.x, rms: model.bytes(model.lay.rms_final, c.dim * 4), emb: model.mat(0, model.lay.emb), temp_q16, min_p_q16 };
+    let mut rng = ss.rng();
+    let t = mm.classify(&input, &mut rng, s.xb, s.qa, s.acc);
+    ss.set_rng(rng);
+    p.mark("classifier");
+    t
 }
 
 #[cfg(test)]

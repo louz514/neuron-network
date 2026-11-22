@@ -14,7 +14,12 @@ mod common;
 use {
     common::*,
     neuron_llm_core::{
-        host::{convert::convert, generate_int, llama2c::Checkpoint, tokenizer::Tokenizer},
+        host::{
+            convert::{convert, part_lens},
+            generate_int,
+            llama2c::Checkpoint,
+            tokenizer::Tokenizer,
+        },
         layout::{Model, Sampling, SessionLayout},
         matmul::Reference,
     },
@@ -101,9 +106,12 @@ fn setup(so: &str, blob: &[u8]) -> (Env, usize) {
             assert_ok(&b, i);
         }
     }
-    let b = one(&[ix(e.program, 2, &[], accts())], &[], &mut e);
+    // Locking hashes the whole blob (about 0.5 CU per byte), so give it a full transaction.
+    let b = one(&[ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(e.program, 2, &[], accts())], &[], &mut e);
     assert_ok(&b, 0);
-    assert!(b.transactions[0].logs.iter().any(|l| l.contains("Neuron LLM model: dim 64 hidden 176 layers 5")));
+    let c = Model::parse(blob).unwrap().cfg;
+    let shape = format!("Neuron LLM model: dim {} hidden {} layers {}", c.dim, c.hidden, c.n_layers);
+    assert!(b.transactions[0].logs.iter().any(|l| l.contains(&shape)), "{shape}");
 
     // The account holds exactly the blob, locked with its SHA-256.
     let acct = e.rollup.get_account(&e.model.pubkey()).unwrap();
@@ -139,8 +147,13 @@ struct Run {
 
 /// Starts a session and sends Step transactions until it's done.
 fn generate(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, prompt: &[u16]) -> Run {
+    generate_with(e, blob, max_seq, sampling, prompt, &[], &keypair(11))
+}
+
+/// [`generate`] for a model stored in parts (`parts` = the part accounts 1..). A model with a
+/// 32,000-token vocabulary requests the 256 KB heap.
+fn generate_with(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, prompt: &[u16], parts: &[Pubkey], session: &Keypair) -> Run {
     let cfg = Model::parse(blob).unwrap().cfg;
-    let session = keypair(11);
     let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
     let start = [
         create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
@@ -151,14 +164,17 @@ fn generate(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, prompt
             vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
         ),
     ];
-    let b = one(&start, &[&session], e);
+    let b = one(&start, &[session], e);
     assert_ok(&b, 0);
 
     let mut run = Run { tokens: vec![], text: String::new(), step_txs: 0, total_cu: 0, max_tx_cu: 0 };
-    let step = [
-        ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
-        ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]),
-    ];
+    let mut step_accounts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)];
+    step_accounts.extend(parts.iter().map(|p| AccountMeta::new_readonly(*p, false)));
+    let mut step = vec![ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT)];
+    if cfg.vocab > 4096 {
+        step.push(ComputeBudgetInstruction::request_heap_frame(256 * 1024));
+    }
+    step.push(ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), step_accounts));
     let trace = std::env::var("LLM_TRACE").is_ok();
     loop {
         let b = one(&step, &[], e);
@@ -654,4 +670,365 @@ fn llm_bytecode_unit_costs() {
         assert_ok(&blk, 0);
         println!("{pos},{layer},{}", blk.transactions[0].compute_units);
     }
+}
+
+/// Experiment: what the classifier unit costs with a 32,000-token vocabulary (stories15M's),
+/// on a throwaway model with random weights, one small layer and the real tokenizer. Needs
+/// `neuron_llm_rollup_profile.so` (features profile,sol-infer) and llm/weights/tokenizer.bin.
+#[test]
+#[ignore]
+fn llm_vocab_32k_classifier_cost() {
+    use neuron_llm_core::host::llama2c::Shape;
+    let tok_bytes = read_program("llm/weights/tokenizer.bin");
+    let shape = Shape { dim: 32, hidden: 32, n_layers: 1, n_heads: 4, n_kv_heads: 4, vocab: 32000, seq_len: 64 };
+    let tok = Tokenizer::parse(&tok_bytes, shape.vocab).unwrap();
+    let mut x: u64 = 7;
+    let mut rnd = |n: usize| -> Vec<f32> {
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                ((x >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.2
+            })
+            .collect()
+    };
+    let (d, h, l, v) = (shape.dim, shape.hidden, shape.n_layers, shape.vocab);
+    let emb = rnd(v * d);
+    let ck = Checkpoint {
+        shape,
+        token_embedding: emb.clone(),
+        rms_att: vec![1.0; l * d],
+        wq: rnd(l * d * d),
+        wk: rnd(l * d * d),
+        wv: rnd(l * d * d),
+        wo: rnd(l * d * d),
+        rms_ffn: vec![1.0; l * d],
+        w1: rnd(l * d * h),
+        w2: rnd(l * h * d),
+        w3: rnd(l * d * h),
+        rms_final: vec![1.0; d],
+        wcls: emb,
+    };
+    let blob = convert(&ck, &tok);
+    println!("blob {} bytes", blob.len());
+    // Locking a model this size takes more than one transaction (hashing and checking 32,001
+    // vocabulary offsets), so the experiment places it already locked.
+    let mut rollup = Rollup::new(GENESIS);
+    let payer = keypair(9);
+    rollup.airdrop(&payer.pubkey(), 10_000 * SOL);
+    let program = Pubkey::new_from_array([77; 32]);
+    rollup.deploy_program(program, &read_program("rollup/target/deploy/neuron_llm_rollup_profile.so"));
+    let model = keypair(10);
+    let mut data = vec![0u8; MODEL_HEADER];
+    data[0..4].copy_from_slice(b"NMDL");
+    data[4..8].copy_from_slice(&1u32.to_le_bytes());
+    data[8..12].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+    data[16..48].copy_from_slice(payer.pubkey().as_ref());
+    data[48..80].copy_from_slice(Sha256::digest(&blob).as_slice());
+    data.extend_from_slice(&blob);
+    let mut acct = solana_account::AccountSharedData::new(Rent::default().minimum_balance(data.len()), data.len(), &program);
+    solana_account::WritableAccount::data_as_mut_slice(&mut acct).copy_from_slice(&data);
+    rollup.set_account(model.pubkey(), acct);
+    let mut e = Env { rollup, payer, program, model };
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let max_seq = 32;
+    let session = keypair(11);
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 7 };
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+        ix(
+            e.program,
+            3,
+            &start_body(max_seq as u16, sampling, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+    for heap in [None, Some(256 * 1024)] {
+        let mut ixs = vec![ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT)];
+        if let Some(bytes) = heap {
+            ixs.push(ComputeBudgetInstruction::request_heap_frame(bytes));
+        }
+        ixs.push(ix(e.program, 4, &[&1u16.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)]));
+        // Unit 1: the layer. Unit 2: the classifier (with sampling).
+        for unit in ["layer", "classifier"] {
+            let b = one(&ixs, &[], &mut e);
+            let t = &b.transactions[0];
+            println!("heap {heap:?}, {unit}: {:?}, {} CU", t.status, t.compute_units);
+            for l in &t.logs {
+                if l.contains("prof|") || l.contains("units ") || l.contains("rror") || l.contains("memory") {
+                    println!("    {l}");
+                }
+            }
+            if t.status.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+// ---- models in parts ---------------------------------------------------------------
+
+const PART_HEADER: usize = 48;
+const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
+const SEAL_CHUNK: usize = 1 << 20;
+
+/// The fingerprint SealModel computes for a model in parts: h = SHA-256(h ‖ chunk) over 1 MiB
+/// chunks of the whole blob, from 32 zero bytes.
+fn chained_fingerprint(blob: &[u8]) -> [u8; 32] {
+    let mut h = [0u8; 32];
+    for c in blob.chunks(SEAL_CHUNK) {
+        let mut d = Sha256::new();
+        d.update(h);
+        d.update(c);
+        h = d.finalize().into();
+    }
+    h
+}
+
+struct Parted {
+    env: Env,
+    parts: Vec<Keypair>,
+    lens: Vec<usize>,
+    n_writes: usize,
+    seal_txs: usize,
+}
+
+impl Parted {
+    fn keys(&self) -> Vec<Pubkey> {
+        self.parts.iter().map(|k| k.pubkey()).collect()
+    }
+}
+
+/// Deploys `so`, creates the model account and its parts (at most `first` / `rest` bytes of
+/// blob each), initializes them and uploads the blob in writes of `chunk` bytes. Stops
+/// before sealing. `CHUNK` keeps each write inside Solana's 1,232-byte packet; the Neuron
+/// rollup admits transactions up to 64 KiB, so a rollup-only model can use bigger writes.
+fn upload_parts(so: &str, blob: &[u8], first: usize, rest: usize, chunk: usize) -> Parted {
+    let lens = part_lens(blob, first, rest).unwrap();
+    let n = lens.len();
+    assert!(n >= 2, "{lens:?}");
+    let mut rollup = Rollup::new(GENESIS);
+    let payer = keypair(9);
+    rollup.airdrop(&payer.pubkey(), 10_000 * SOL);
+    let program = Pubkey::new_from_array([77; 32]);
+    rollup.deploy_program(program, &read_program(so));
+    let mut e = Env { rollup, payer, program, model: keypair(10) };
+    let parts: Vec<Keypair> = (1..n).map(|i| keypair(30 + i as u8)).collect();
+
+    let rent = |space: usize| Rent::default().minimum_balance(space);
+    let model_space = MODEL_HEADER + 32 * (n - 1) + lens[0];
+    let mut ixs = vec![create_account(&e.payer.pubkey(), &e.model.pubkey(), rent(model_space), model_space as u64, &e.program)];
+    for (p, &len) in parts.iter().zip(&lens[1..]) {
+        ixs.push(create_account(&e.payer.pubkey(), &p.pubkey(), rent(PART_HEADER + len), (PART_HEADER + len) as u64, &e.program));
+    }
+    let mut init_accts = vec![AccountMeta::new(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
+    init_accts.extend(parts.iter().map(|p| AccountMeta::new(p.pubkey(), false)));
+    let mut body = (blob.len() as u32).to_le_bytes().to_vec();
+    body.push(n as u8);
+    ixs.push(ix(e.program, 0, &body, init_accts));
+    let model_kp = keypair(10);
+    let mut signers: Vec<&Keypair> = vec![&model_kp];
+    signers.extend(parts.iter());
+    assert_ok(&one(&ixs, &signers, &mut e), 0);
+
+    // Writes, each inside one part: [model w, authority s] for part 0, [model, authority s,
+    // part w] for the rest.
+    let mut writes = vec![];
+    let mut start = 0;
+    for (i, &len) in lens.iter().enumerate() {
+        for (j, c) in blob[start..start + len].chunks(chunk).enumerate() {
+            let mut body = ((start + j * chunk) as u32).to_le_bytes().to_vec();
+            body.extend_from_slice(c);
+            let accts = if i == 0 {
+                vec![AccountMeta::new(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)]
+            } else {
+                vec![AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true), AccountMeta::new(parts[i - 1].pubkey(), false)]
+            };
+            let t = tx(&e.rollup, &e.payer, &[ix(e.program, 1, &body, accts)], &[]);
+            let limit = if chunk == CHUNK { 1232 } else { 64 * 1024 };
+            assert!(bincode_len(&t) <= limit, "write tx is {} bytes", bincode_len(&t));
+            writes.push(t);
+        }
+        start += len;
+    }
+    let n_writes = writes.len();
+    for batch in writes.chunks(200) {
+        let b = e.rollup.produce_block(batch.to_vec());
+        for i in 0..b.transactions.len() {
+            assert_ok(&b, i);
+        }
+    }
+    Parted { env: e, parts, lens, n_writes, seal_txs: 0 }
+}
+
+fn model_and_parts(p: &Parted, model_writable: bool) -> Vec<AccountMeta> {
+    let e = &p.env;
+    let mut a = vec![if model_writable { AccountMeta::new(e.model.pubkey(), false) } else { AccountMeta::new_readonly(e.model.pubkey(), false) }, AccountMeta::new_readonly(e.payer.pubkey(), true)];
+    a.extend(p.parts.iter().map(|k| AccountMeta::new_readonly(k.pubkey(), false)));
+    a
+}
+
+/// SealModel until it's done (two units per transaction), then FinalizeModel. Checks the
+/// fingerprint against the host's.
+fn seal_and_finalize(p: &mut Parted, blob: &[u8]) {
+    let cfg = Model::parse(blob).unwrap().cfg;
+    let units = blob.len().div_ceil(SEAL_CHUNK) + (cfg.vocab + 1).div_ceil(8192);
+    loop {
+        let sealed = u32::from_le_bytes(p.env.rollup.get_account(&p.env.model.pubkey()).unwrap().data()[80..84].try_into().unwrap()) as usize;
+        if sealed == units {
+            break;
+        }
+        let ixs = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(p.env.program, 7, &2u16.to_le_bytes(), model_and_parts(p, true))];
+        let b = one(&ixs, &[], &mut p.env);
+        assert_ok(&b, 0);
+        p.seal_txs += 1;
+        assert!(p.seal_txs < 100, "runaway seal");
+    }
+    let ixs = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(p.env.program, 2, &[], model_and_parts(p, true))];
+    let b = one(&ixs, &[], &mut p.env);
+    assert_ok(&b, 0);
+    let fp = chained_fingerprint(blob);
+    let hex: String = fp.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(b.transactions[0].logs.iter().any(|l| l.contains(&format!("fingerprint {hex}"))), "{:?}", b.transactions[0].logs);
+    let acct = p.env.rollup.get_account(&p.env.model.pubkey()).unwrap();
+    assert_eq!(u32::from_le_bytes(acct.data()[4..8].try_into().unwrap()), 1, "finalized");
+    assert_eq!(&acct.data()[48..80], &fp);
+    // Every part holds exactly its piece of the blob.
+    let n = p.lens.len();
+    assert_eq!(&acct.data()[MODEL_HEADER + 32 * (n - 1)..], &blob[..p.lens[0]]);
+    let mut start = p.lens[0];
+    for (k, &len) in p.parts.iter().zip(&p.lens[1..]) {
+        assert_eq!(&p.env.rollup.get_account(&k.pubkey()).unwrap().data()[PART_HEADER..], &blob[start..start + len]);
+        start += len;
+    }
+}
+
+fn in_parts_matches_the_host(so: &str) {
+    let blob = model_blob();
+    // Small parts, so stories260K splits into several (one layer is ~41 KB).
+    let mut p = upload_parts(so, &blob, 120_000, 100_000, CHUNK);
+    seal_and_finalize(&mut p, &blob);
+    let keys = p.keys();
+    for (i, sampling) in [Sampling::GREEDY, Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 7 }].into_iter().enumerate() {
+        let want = generate_int(&blob, &[1], 256, sampling, &mut Reference);
+        let got = generate_with(&mut p.env, &blob, 256, sampling, &[1], &keys, &keypair(40 + i as u8));
+        assert_eq!(got.tokens, want.tokens, "{} parts, {sampling:?}", p.lens.len());
+    }
+}
+
+#[test]
+fn llm_in_parts_matches_the_host_on_the_rollup() {
+    in_parts_matches_the_host("rollup/target/deploy/neuron_llm_rollup.so");
+}
+
+#[test]
+fn llm_in_parts_matches_the_host_in_bytecode() {
+    in_parts_matches_the_host("rollup/target/deploy/neuron_llm.so");
+}
+
+#[test]
+fn llm_parts_are_checked() {
+    let so = "rollup/target/deploy/neuron_llm_rollup.so";
+    let blob = model_blob();
+    let mut p = upload_parts(so, &blob, 120_000, 100_000, CHUNK);
+    let (program, model, payer) = (p.env.program, p.env.model.pubkey(), p.env.payer.pubkey());
+    let keys = p.keys();
+
+    // Finalize before sealing: NotSealed.
+    let fin = |p: &Parted| [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 2, &[], model_and_parts(p, true))];
+    let ixs = fin(&p);
+    assert!(failed_with(&one(&ixs, &[], &mut p.env), 0x4c0d));
+
+    // Sealing stops writes: NotLoading.
+    let ixs = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 7, &1u16.to_le_bytes(), model_and_parts(&p, true))];
+    assert_ok(&one(&ixs, &[], &mut p.env), 0);
+    let write = ix(program, 1, &[&0u32.to_le_bytes()[..], &[0u8; 8]].concat(), vec![AccountMeta::new(model, false), AccountMeta::new_readonly(payer, true)]);
+    assert!(failed_with(&one(&[write], &[], &mut p.env), 0x4c06));
+
+    seal_and_finalize(&mut p, &blob);
+
+    // A Step needs the model's own parts, in order.
+    let session = keypair(11);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, 64).unwrap().len;
+    let start = [
+        create_account(&payer, &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &program),
+        ix(program, 3, &start_body(64, Sampling::GREEDY, &[1]), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(model, false), AccountMeta::new_readonly(payer, true)]),
+    ];
+    assert_ok(&one(&start, &[&session], &mut p.env), 0);
+    let step = |parts: Vec<Pubkey>| {
+        let mut a = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(model, false)];
+        a.extend(parts.into_iter().map(|k| AccountMeta::new_readonly(k, false)));
+        [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 4, &[&1u16.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), a)]
+    };
+    const WRONG_PART: u32 = 0x4c0c;
+    let ixs = step(vec![]);
+    assert!(failed_with(&one(&ixs, &[], &mut p.env), WRONG_PART), "no parts");
+    let mut swapped = keys.clone();
+    swapped.reverse();
+    let ixs = step(swapped);
+    assert!(failed_with(&one(&ixs, &[], &mut p.env), WRONG_PART), "parts out of order");
+    // A copy of a part, owned by the program but not in the model's part table.
+    let fake = keypair(60);
+    let real = p.env.rollup.get_account(&keys[0]).unwrap();
+    p.env.rollup.set_account(fake.pubkey(), real.clone());
+    let mut faked = keys.clone();
+    faked[0] = fake.pubkey();
+    let ixs = step(faked);
+    assert!(failed_with(&one(&ixs, &[], &mut p.env), WRONG_PART), "a part not in the table");
+    let ixs = step(keys.clone());
+    assert_ok(&one(&ixs, &[], &mut p.env), 0);
+
+    // A finalized model in parts can't be closed.
+    let mut close = vec![AccountMeta::new(model, false), AccountMeta::new_readonly(payer, true), AccountMeta::new(payer, false)];
+    close.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
+    assert!(failed_with(&one(&[ix(program, 5, &[], close)], &[], &mut p.env), 0x4c06));
+}
+
+#[test]
+fn llm_unfinished_parts_return_their_deposits() {
+    let blob = model_blob();
+    let mut p = upload_parts("rollup/target/deploy/neuron_llm_rollup.so", &blob, 120_000, 100_000, CHUNK);
+    let (program, model, payer) = (p.env.program, p.env.model.pubkey(), p.env.payer.pubkey());
+    let keys = p.keys();
+    // Half sealed, then abandoned.
+    let ixs = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 7, &1u16.to_le_bytes(), model_and_parts(&p, true))];
+    assert_ok(&one(&ixs, &[], &mut p.env), 0);
+    let held: u64 = std::iter::once(model).chain(keys.iter().copied()).map(|k| p.env.rollup.balance(&k)).sum();
+    // Every part has to come along.
+    let mut close = vec![AccountMeta::new(model, false), AccountMeta::new_readonly(payer, true), AccountMeta::new(payer, false)];
+    assert!(failed_with(&one(&[ix(program, 5, &[], close.clone())], &[], &mut p.env), 0x4c0c));
+    // (That failed attempt still paid its fee, so count from here.)
+    let before = p.env.rollup.balance(&payer);
+    close.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
+    let b = one(&[ix(program, 5, &[], close)], &[], &mut p.env);
+    assert_ok(&b, 0);
+    assert_eq!(p.env.rollup.balance(&payer), before + held - b.transactions[0].fee);
+    assert!(is_gone(&p.env, &model));
+    for k in &keys {
+        assert!(is_gone(&p.env, k));
+    }
+}
+
+/// stories15M (15M parameters, a 32,000-token vocabulary, 15.96 MB: two accounts) end to
+/// end on the rollup: upload, seal, finalize, then a sampled story that must match the host
+/// token for token. Needs llm/weights/stories15M.bin and tokenizer.bin (llm/fetch.sh).
+#[test]
+#[ignore]
+fn llm_stories15m_on_the_rollup() {
+    let ck = Checkpoint::parse(&read_program("llm/weights/stories15M.bin")).expect("checkpoint");
+    let tok = Tokenizer::parse(&read_program("llm/weights/tokenizer.bin"), ck.shape.vocab).expect("tokenizer");
+    let blob = convert(&ck, &tok);
+    let first = MAX_ACCOUNT - MODEL_HEADER - 32 * 7;
+    let mut p = upload_parts("rollup/target/deploy/neuron_llm_rollup.so", &blob, first, MAX_ACCOUNT - PART_HEADER, 32 * 1024);
+    seal_and_finalize(&mut p, &blob);
+    println!("\n[stories15M] {} bytes in {} parts ({:?}); {} write txs, {} seal txs", blob.len(), p.lens.len(), p.lens, p.n_writes, p.seal_txs);
+    let keys = p.keys();
+    let prompt: Vec<u16> = tok.encode("Once upon a time", true).into_iter().map(|t| t as u16).collect();
+    let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 7 };
+    let want = generate_int(&blob, &prompt, 256, sampling, &mut Reference);
+    let got = generate_with(&mut p.env, &blob, 256, sampling, &prompt, &keys, &keypair(11));
+    report("stories15M, rollup sol_infer", p.n_writes, &blob, &got);
+    assert_eq!(got.tokens, want.tokens);
 }

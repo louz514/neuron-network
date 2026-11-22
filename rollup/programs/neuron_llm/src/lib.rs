@@ -7,25 +7,44 @@
 //! - `sol-infer`: matmuls via the Neuron rollup's `sol_infer_matmul_i8` syscall.
 //!
 //! ## Accounts
-//! - **Model** (owned by this program): `[header 96 bytes][NLM1 blob]`. Header:
-//!   magic `NMDL`, state (0 loading, 1 final), blob length, authority, SHA-256 of the blob.
+//! - **Model** (owned by this program): `[header 96 bytes][part table][NLM1 blob, or its first
+//!   part]`. Header: magic `NMDL`, state (0 loading, 1 final, 2 sealing), blob length, number
+//!   of parts (0 or 1: one part), authority, fingerprint, sealing progress. The part table is
+//!   the addresses of parts 1.. (32 bytes each), empty for a one-part model.
+//! - **Part** (owned by this program), for a model bigger than one account (10 MiB):
+//!   `[header 48 bytes][bytes]`. Header: magic `NMPT`, index, start in the blob, length, the
+//!   model's address. Parts are consecutive pieces of the one blob, cut only between regions
+//!   (`neuron_llm_core::layout::regions`), so no matrix is ever split.
 //! - **Session** (owned by this program): `[authority 32 bytes][NSS1 session]`. The
 //!   session's tag holds the model's address.
 //!
 //! ## Instructions (first byte)
-//! - `0` InitModel `[blob_len u32]`: accounts `[model w, authority s]`.
-//! - `1` WriteModel `[offset u32][bytes]`: accounts `[model w, authority s]`. Loading only.
-//! - `2` FinalizeModel: accounts `[model w, authority s]`. Checks the blob, stores its
-//!   SHA-256, and locks it for good.
+//! - `0` InitModel `[blob_len u32]`, or `[blob_len u32][n_parts u8]`: accounts
+//!   `[model w, authority s, part 1 w, …]`. Each part's length is its account's size minus
+//!   its header; together they must make `blob_len`.
+//! - `1` WriteModel `[offset u32][bytes]` (offset in the whole blob): accounts
+//!   `[model w, authority s]`, or `[model, authority s, part w]` for bytes in that part.
+//!   Loading only; a write never crosses a part.
+//! - `2` FinalizeModel: accounts `[model w, authority s, part 1, …]`. One part: checks the
+//!   blob, stores its SHA-256 and locks it for good. Several parts: after SealModel has
+//!   finished, checks that no region crosses a part and locks the model and every part.
+//! - `7` SealModel `[max_units u16]`: accounts `[model w, authority s, part 1, …]`. Several
+//!   parts only. The first call stops all writes; each call then does up to `max_units` of
+//!   the work that's too big for one transaction: hashing the blob 1 MiB at a time
+//!   (fingerprint `h = SHA-256(h ‖ chunk)` from 32 zero bytes, chunk by chunk), then checking
+//!   the vocabulary offsets, 8,192 at a time.
 //! - `3` StartSession `[max_seq u16][temp_q16 u32][min_p_q16 u32][seed u64][prompt u16…]`:
 //!   accounts `[session w, model, authority s]`. A new session, or a restart by its authority.
-//! - `4` Step `[max_units u16][budget u32]`: accounts `[session w, model]`. Anyone may call
+//! - `4` Step `[max_units u16][budget u32]`: accounts `[session w, model, part 1, …]`. A model
+//!   with a 32,000-token vocabulary needs a bigger heap: request 256 KB with ComputeBudget
+//!   RequestHeapFrame (see `heap`). Anyone may call
 //!   it: it runs layers until the session is done, `max_units` ran, or the next unit wouldn't
 //!   fit. The plain-bytecode build budgets each unit with a conservative estimate (`budget` =
 //!   compute available for units, 0 for 1.35M); the rollup build reads the compute meter
 //!   (`budget` = minimum compute to keep in reserve). Each generated token is logged.
-//! - `5` CloseModel: accounts `[model w, authority s, recipient w]`. Loading only: returns the
-//!   deposit of an upload that won't be finished. A finalized model stays locked for good.
+//! - `5` CloseModel: accounts `[model w, authority s, recipient w, part 1 w, …]`. Loading or
+//!   sealing only: returns the deposits of an upload that won't be finished (every part too).
+//!   A finalized model stays locked for good.
 //! - `6` CloseSession: accounts `[session w, authority s, recipient w]`. The session's
 //!   authority takes its deposit back, at any point. The story stays in the transaction logs.
 //!
@@ -36,7 +55,7 @@ use {
     neuron_llm_core::{
         fixed::{rd_u32, wr_u32},
         forward::{step_probed, Probe, Scratch, Step},
-        layout::{Model, Sampling, Session, SessionLayout},
+        layout::{Config, Model, Sampling, Session, SessionLayout, MAX_PARTS},
     },
     solana_account_info::AccountInfo,
     solana_msg::msg,
@@ -47,19 +66,77 @@ use {
 
 entrypoint!(process_instruction);
 
+/// The program's allocator. The default one assumes a 32 KB heap and hands out memory from
+/// its top, so a transaction that requests a bigger heap frame can't use the extra room. This
+/// one bumps upward from the start of the heap, up to the 256 KB maximum frame: a model whose
+/// scratch fits in 32 KB (stories260K) needs no heap request, and a bigger one (a 32,000-token
+/// vocabulary needs ~140 KB) asks for a larger frame with ComputeBudget RequestHeapFrame.
+/// Memory is never freed: each transaction starts with a fresh, zeroed heap.
+#[cfg(target_os = "solana")]
+mod heap {
+    use core::alloc::{GlobalAlloc, Layout};
+
+    const START: usize = solana_program_entrypoint::HEAP_START_ADDRESS as usize;
+    const MAX: usize = 256 * 1024;
+
+    struct UpwardBump;
+
+    unsafe impl GlobalAlloc for UpwardBump {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // The first word of the heap holds the next free address (0 before the first call).
+            let next = START as *mut usize;
+            let free = if *next == 0 { START + core::mem::size_of::<usize>() } else { *next };
+            let at = (free + layout.align() - 1) & !(layout.align() - 1);
+            match at.checked_add(layout.size()) {
+                Some(end) if end <= START + MAX => {
+                    *next = end;
+                    at as *mut u8
+                }
+                _ => core::ptr::null_mut(),
+            }
+        }
+        unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: UpwardBump = UpwardBump;
+}
+
 pub const MODEL_ACCOUNT_HEADER: usize = 96;
 pub const MODEL_MAGIC: [u8; 4] = *b"NMDL";
 const STATE_LOADING: u32 = 0;
 const STATE_FINAL: u32 = 1;
+/// Several parts: writes have stopped and SealModel is hashing and checking the blob.
+const STATE_SEALING: u32 = 2;
 pub const SESSION_PREFIX: usize = 32;
 /// The System Program's address is 32 zero bytes.
 const SYSTEM_PROGRAM: Pubkey = Pubkey::new_from_array([0; 32]);
 
+pub const PART_MAGIC: [u8; 4] = *b"NMPT";
+pub const PART_HEADER: usize = 48;
+/// SealModel hashes the blob in chunks of this size (~0.5 CU per byte: two fit in a transaction).
+pub const SEAL_HASH_CHUNK: usize = 1 << 20;
+/// ...and checks this many vocabulary offsets per unit.
+pub const SEAL_VOCAB_BATCH: usize = 8192;
+
 mod mh {
     pub const STATE: usize = 4;
     pub const BLOB_LEN: usize = 8;
+    /// 0 or 1: one part (accounts made before parts existed have 0 here).
+    pub const N_PARTS: usize = 12;
     pub const AUTHORITY: usize = 16;
+    /// SHA-256 of the blob (one part), or the chunk-chained fingerprint (several), which is
+    /// the running hash while sealing.
     pub const HASH: usize = 48;
+    /// SealModel units done so far.
+    pub const SEALED: usize = 80;
+}
+
+mod ph {
+    pub const INDEX: usize = 4;
+    pub const START: usize = 8;
+    pub const LEN: usize = 12;
+    pub const MODEL: usize = 16;
 }
 
 #[repr(u32)]
@@ -77,6 +154,10 @@ pub enum LlmError {
     WrongModel,
     // New codes go at the end, so existing ones never change.
     BadRecipient,
+    /// A part account is missing, isn't the one the model lists, or doesn't belong to it.
+    WrongPart,
+    /// FinalizeModel before SealModel finished, or SealModel on a one-part model.
+    NotSealed,
 }
 
 impl From<LlmError> for ProgramError {
@@ -88,7 +169,10 @@ impl From<LlmError> for ProgramError {
 // ---- matmul backends -------------------------------------------------------------
 
 #[cfg(feature = "sol-infer")]
-use neuron_llm_core::{forward::Head, matmul::MatMul};
+use neuron_llm_core::{
+    forward::{ClassifyIn, Head},
+    matmul::MatMul,
+};
 
 #[cfg(feature = "sol-infer")]
 struct Kernel;
@@ -142,6 +226,40 @@ impl MatMul for Kernel {
         #[cfg(not(target_os = "solana"))]
         {
             neuron_llm_core::forward::attend_head(self, h, dots, att, out)
+        }
+    }
+
+    /// A position's final unit via `sol_infer_classify_i8`, which runs the same core function
+    /// (`classify_slices`) natively: with a 32,000-token vocabulary, the per-token loops alone
+    /// are more than a transaction's compute in bytecode.
+    fn classify(&mut self, c: &ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32 {
+        let (k, n) = (c.emb.k, c.emb.n);
+        assert!(c.x.len() >= k && c.rms.len() >= k * 4 && c.emb.w.len() >= k * n && c.emb.m.len() >= n * 4);
+        #[cfg(target_os = "solana")]
+        {
+            extern "C" {
+                fn sol_infer_classify_i8(args: *const u8) -> u64;
+            }
+            let _ = (xb, qa, acc);
+            let mut token: u32 = 0;
+            let mut args = [0u8; 72];
+            let ptrs = [c.x.as_ptr() as u64, c.rms.as_ptr() as u64, c.emb.w.as_ptr() as u64, c.emb.m.as_ptr() as u64, rng as *mut u64 as u64, &mut token as *mut u32 as u64];
+            for (i, v) in ptrs.iter().enumerate() {
+                args[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            for (i, v) in [k as u32, n as u32, c.temp_q16, c.min_p_q16, 0, 0].iter().enumerate() {
+                args[48 + i * 4..52 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            // SAFETY: every pointer is a live slice of the length the syscall derives from k and
+            // n (asserted above), and `rng`/`token` are writable; the syscall checks each
+            // against the VM memory map.
+            let rc = unsafe { sol_infer_classify_i8(args.as_ptr()) };
+            assert!(rc == 0);
+            token
+        }
+        #[cfg(not(target_os = "solana"))]
+        {
+            neuron_llm_core::forward::classify_slices(self, c, rng, xb, qa, acc)
         }
     }
 }
@@ -343,16 +461,86 @@ fn u64_at(d: &[u8], o: usize) -> Result<u64, ProgramError> {
         .ok_or(ProgramError::InvalidInstructionData)
 }
 
-/// The finalized model blob inside a model account.
-fn final_blob<'a>(data: &'a [u8]) -> Result<&'a [u8], ProgramError> {
+/// A model account's (state, blob length, number of parts).
+fn model_header(data: &[u8]) -> Result<(u32, usize, usize), ProgramError> {
     if data.len() < MODEL_ACCOUNT_HEADER || data[0..4] != MODEL_MAGIC {
         return Err(LlmError::BadModel.into());
     }
-    if rd_u32(data, mh::STATE) != STATE_FINAL {
+    // Accounts made before parts existed have 0 here: one part.
+    let n = (rd_u32(data, mh::N_PARTS) as usize).max(1);
+    if n > MAX_PARTS || data.len() < data_start(n) {
+        return Err(LlmError::BadModel.into());
+    }
+    Ok((rd_u32(data, mh::STATE), rd_u32(data, mh::BLOB_LEN) as usize, n))
+}
+
+/// Where the blob (or its first part) starts in a model account: after the header and the
+/// addresses of parts 1.. .
+fn data_start(n_parts: usize) -> usize {
+    MODEL_ACCOUNT_HEADER + 32 * (n_parts - 1)
+}
+
+/// The address of part `i` (1..) in the model's part table.
+fn table_key(data: &[u8], i: usize) -> &[u8] {
+    &data[MODEL_ACCOUNT_HEADER + 32 * (i - 1)..MODEL_ACCOUNT_HEADER + 32 * i]
+}
+
+/// The bytes of the model's first part in its own account.
+fn first_part(data: &[u8], blob_len: usize, n: usize) -> Result<&[u8], ProgramError> {
+    let ds = data_start(n);
+    // One part: exactly the blob. Several: the rest of the account.
+    let end = if n == 1 { ds + blob_len } else { data.len() };
+    data.get(ds..end).ok_or(LlmError::BadModel.into())
+}
+
+/// Borrows parts 1.. from `accounts`, in order, each checked against the model's part table
+/// and its own header.
+fn borrow_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u8], n: usize, accounts: &'b [AccountInfo<'_>]) -> Result<Vec<core::cell::Ref<'b, &'b mut [u8]>>, ProgramError> {
+    if accounts.len() < n - 1 {
+        return Err(LlmError::WrongPart.into());
+    }
+    let mut out = Vec::with_capacity(n - 1);
+    for i in 1..n {
+        let a = &accounts[i - 1];
+        if a.key.as_ref() != table_key(model_data, i) || a.owner != program_id {
+            return Err(LlmError::WrongPart.into());
+        }
+        let d = a.try_borrow_data()?;
+        let ok = d.len() >= PART_HEADER
+            && d[0..4] == PART_MAGIC
+            && rd_u32(&d, ph::INDEX) as usize == i
+            && &d[ph::MODEL..ph::MODEL + 32] == model.as_ref()
+            && d.len() == PART_HEADER + rd_u32(&d, ph::LEN) as usize;
+        if !ok {
+            return Err(LlmError::WrongPart.into());
+        }
+        out.push(d);
+    }
+    Ok(out)
+}
+
+/// The blob's parts as slices: the model account's, then each part account's.
+fn part_slices<'x>(first: &'x [u8], parts: &'x [core::cell::Ref<'_, &mut [u8]>]) -> ([&'x [u8]; MAX_PARTS], usize) {
+    let mut slices = [&[][..]; MAX_PARTS];
+    slices[0] = first;
+    for (i, p) in parts.iter().enumerate() {
+        slices[i + 1] = &p[PART_HEADER..];
+    }
+    (slices, parts.len() + 1)
+}
+
+/// The config of a finalized model (its header is at the start of the first part).
+fn final_cfg(data: &[u8]) -> Result<Config, ProgramError> {
+    let (state, blob_len, n) = model_header(data)?;
+    if state != STATE_FINAL {
         return Err(LlmError::NotFinal.into());
     }
-    let len = rd_u32(data, mh::BLOB_LEN) as usize;
-    data.get(MODEL_ACCOUNT_HEADER..MODEL_ACCOUNT_HEADER + len).ok_or(LlmError::BadModel.into())
+    Config::read(first_part(data, blob_len, n)?).map_err(|_| LlmError::BadModel.into())
+}
+
+/// SealModel's work: the hash chunks, then the vocabulary batches.
+fn seal_units(blob_len: usize, cfg: &Config) -> usize {
+    blob_len.div_ceil(SEAL_HASH_CHUNK) + (cfg.vocab + 1).div_ceil(SEAL_VOCAB_BATCH)
 }
 
 /// `units U tokens T pos P done D`, formatted by hand: `msg!`'s formatting machinery costs
@@ -406,34 +594,67 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
         4 => run_steps(program_id, accounts, rest),
         5 => close_model(program_id, accounts),
         6 => close_session(program_id, accounts),
+        7 => seal_model(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
 
 fn init_model(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
-    let [model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    let [model, authority, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(model, program_id)?;
     signer(authority)?;
     let blob_len = u32_at(d, 0)? as usize;
-    let mut data = model.try_borrow_mut_data()?;
-    if data.len() != MODEL_ACCOUNT_HEADER + blob_len {
+    let n = if d.len() > 4 { d[4] as usize } else { 1 };
+    if n == 0 || n > MAX_PARTS {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    if parts.len() < n - 1 {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    }
+    // Each part's length is its account's size past its header; together they make the blob.
+    let mut total = model.data_len().checked_sub(data_start(n)).ok_or(LlmError::BadLength)?;
+    for (i, p) in parts[..n - 1].iter().enumerate() {
+        writable_owned(p, program_id)?;
+        let mut pd = p.try_borrow_mut_data()?;
+        if pd.len() <= PART_HEADER {
+            return Err(LlmError::BadLength.into());
+        }
+        if pd[0..4] != [0; 4] {
+            return Err(LlmError::AlreadyInitialized.into());
+        }
+        let len = pd.len() - PART_HEADER;
+        pd[0..4].copy_from_slice(&PART_MAGIC);
+        wr_u32(&mut pd, ph::INDEX, (i + 1) as u32);
+        wr_u32(&mut pd, ph::START, total as u32);
+        wr_u32(&mut pd, ph::LEN, len as u32);
+        pd[ph::MODEL..ph::MODEL + 32].copy_from_slice(model.key.as_ref());
+        total += len;
+    }
+    if total != blob_len {
         return Err(LlmError::BadLength.into());
     }
+    let mut data = model.try_borrow_mut_data()?;
     if data[0..4] != [0; 4] {
         return Err(LlmError::AlreadyInitialized.into());
     }
     data[0..4].copy_from_slice(&MODEL_MAGIC);
     wr_u32(&mut data, mh::STATE, STATE_LOADING);
     wr_u32(&mut data, mh::BLOB_LEN, blob_len as u32);
+    if n > 1 {
+        wr_u32(&mut data, mh::N_PARTS, n as u32);
+    }
     data[mh::AUTHORITY..mh::AUTHORITY + 32].copy_from_slice(authority.key.as_ref());
+    for (i, p) in parts[..n - 1].iter().enumerate() {
+        data[MODEL_ACCOUNT_HEADER + 32 * i..MODEL_ACCOUNT_HEADER + 32 * (i + 1)].copy_from_slice(p.key.as_ref());
+    }
     Ok(())
 }
 
-fn check_loading_authority(data: &[u8], authority: &AccountInfo) -> ProgramResult {
-    if data.len() < MODEL_ACCOUNT_HEADER || data[0..4] != MODEL_MAGIC {
-        return Err(LlmError::BadModel.into());
-    }
-    if rd_u32(data, mh::STATE) != STATE_LOADING {
+/// The signer is the model's authority, and the model isn't finalized: loading, or (with
+/// `sealing_ok`) sealing.
+fn check_unlocked_authority(data: &[u8], authority: &AccountInfo, sealing_ok: bool) -> ProgramResult {
+    let (state, _, _) = model_header(data)?;
+    if state != STATE_LOADING && !(sealing_ok && state == STATE_SEALING) {
         return Err(LlmError::NotLoading.into());
     }
     signer(authority)?;
@@ -443,32 +664,56 @@ fn check_loading_authority(data: &[u8], authority: &AccountInfo) -> ProgramResul
     Ok(())
 }
 
+fn check_loading_authority(data: &[u8], authority: &AccountInfo) -> ProgramResult {
+    check_unlocked_authority(data, authority, false)
+}
+
 fn write_model(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
-    let [model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
-    writable_owned(model, program_id)?;
-    let mut data = model.try_borrow_mut_data()?;
-    check_loading_authority(&data, authority)?;
+    let [model, authority, rest @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    if model.owner != program_id {
+        return Err(LlmError::WrongOwner.into());
+    }
     let offset = u32_at(d, 0)? as usize;
     let bytes = &d[4..];
-    let blob_len = rd_u32(&data, mh::BLOB_LEN) as usize;
-    let end = offset.checked_add(bytes.len()).filter(|&e| e <= blob_len).ok_or(LlmError::BadLength)?;
-    data[MODEL_ACCOUNT_HEADER + offset..MODEL_ACCOUNT_HEADER + end].copy_from_slice(bytes);
+    let end = offset.checked_add(bytes.len()).ok_or(LlmError::BadLength)?;
+    let (n, len0) = {
+        let data = model.try_borrow_data()?;
+        check_loading_authority(&data, authority)?;
+        let (_, blob_len, n) = model_header(&data)?;
+        if end > blob_len {
+            return Err(LlmError::BadLength.into());
+        }
+        (n, first_part(&data, blob_len, n)?.len())
+    };
+    if end <= len0 {
+        // The model account's own part.
+        writable_owned(model, program_id)?;
+        let mut data = model.try_borrow_mut_data()?;
+        let ds = data_start(n);
+        data[ds + offset..ds + end].copy_from_slice(bytes);
+        return Ok(());
+    }
+    // A later part: the one named in the part table that holds these bytes.
+    let part = rest.first().ok_or(ProgramError::NotEnoughAccountKeys)?;
+    writable_owned(part, program_id)?;
+    let data = model.try_borrow_data()?;
+    let mut pd = part.try_borrow_mut_data()?;
+    if pd.len() < PART_HEADER || pd[0..4] != PART_MAGIC || &pd[ph::MODEL..ph::MODEL + 32] != model.key.as_ref() {
+        return Err(LlmError::WrongPart.into());
+    }
+    let i = rd_u32(&pd, ph::INDEX) as usize;
+    if i == 0 || i >= n || table_key(&data, i) != part.key.as_ref() {
+        return Err(LlmError::WrongPart.into());
+    }
+    let (start, len) = (rd_u32(&pd, ph::START) as usize, rd_u32(&pd, ph::LEN) as usize);
+    if offset < start || end > start + len {
+        return Err(LlmError::BadLength.into());
+    }
+    pd[PART_HEADER + offset - start..PART_HEADER + end - start].copy_from_slice(bytes);
     Ok(())
 }
 
-fn finalize_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
-    let [model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
-    writable_owned(model, program_id)?;
-    let mut data = model.try_borrow_mut_data()?;
-    check_loading_authority(&data, authority)?;
-    let blob_len = rd_u32(&data, mh::BLOB_LEN) as usize;
-    let blob = &data[MODEL_ACCOUNT_HEADER..MODEL_ACCOUNT_HEADER + blob_len];
-    let parsed = Model::parse(blob).map_err(|_| LlmError::BadModel)?;
-    if parsed.len() != blob_len {
-        return Err(LlmError::BadLength.into());
-    }
-    let hash = solana_sha256_hasher::hashv(&[blob]).to_bytes();
-    let c = parsed.cfg;
+fn log_model(c: &Config) {
     msg!(
         "Neuron LLM model: dim {} hidden {} layers {} heads {}/{} vocab {} seq {}",
         c.dim,
@@ -479,9 +724,105 @@ fn finalize_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResul
         c.vocab,
         c.seq_len
     );
-    data[mh::HASH..mh::HASH + 32].copy_from_slice(&hash);
+}
+
+fn finalize_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
+    let [model, authority, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    writable_owned(model, program_id)?;
+    let mut data = model.try_borrow_mut_data()?;
+    let (state, blob_len, n) = model_header(&data)?;
+    if n == 1 {
+        // One part: check and hash the whole blob in this transaction.
+        check_loading_authority(&data, authority)?;
+        let blob = &data[MODEL_ACCOUNT_HEADER..MODEL_ACCOUNT_HEADER + blob_len];
+        let parsed = Model::parse(blob).map_err(|_| LlmError::BadModel)?;
+        if parsed.len() != blob_len {
+            return Err(LlmError::BadLength.into());
+        }
+        let hash = solana_sha256_hasher::hashv(&[blob]).to_bytes();
+        log_model(&parsed.cfg);
+        data[mh::HASH..mh::HASH + 32].copy_from_slice(&hash);
+        wr_u32(&mut data, mh::STATE, STATE_FINAL);
+        msg!("sha256 {}", HexFmt(&hash));
+        return Ok(());
+    }
+    // Several parts: SealModel did the hashing and the vocabulary; check the rest and lock.
+    check_unlocked_authority(&data, authority, true)?;
+    if state != STATE_SEALING {
+        return Err(LlmError::NotSealed.into());
+    }
+    let cfg = {
+        let refs = borrow_parts(program_id, model.key, &data, n, parts)?;
+        let (slices, n) = part_slices(first_part(&data, blob_len, n)?, &refs);
+        let m = Model::parse_final_parts(&slices[..n]).map_err(|_| LlmError::BadModel)?;
+        if rd_u32(&data, mh::SEALED) as usize != seal_units(blob_len, &m.cfg) {
+            return Err(LlmError::NotSealed.into());
+        }
+        m.check_regions().map_err(|_| LlmError::BadModel)?;
+        if m.total_len() != blob_len || m.len() != blob_len {
+            return Err(LlmError::BadLength.into());
+        }
+        m.cfg
+    };
+    log_model(&cfg);
     wr_u32(&mut data, mh::STATE, STATE_FINAL);
-    msg!("sha256 {}", HexFmt(&hash));
+    msg!("fingerprint {} ({} parts, SHA-256 chained over 1 MiB chunks)", HexFmt(&data[mh::HASH..mh::HASH + 32]), n);
+    Ok(())
+}
+
+fn seal_model(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+    let [model, authority, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    writable_owned(model, program_id)?;
+    let max_units = u16_at(d, 0)? as usize;
+    let mut data = model.try_borrow_mut_data()?;
+    check_unlocked_authority(&data, authority, true)?;
+    let (state, blob_len, n) = model_header(&data)?;
+    if n == 1 {
+        return Err(LlmError::NotSealed.into());
+    }
+    if state == STATE_LOADING {
+        // Writes stop here, so what gets hashed can't change afterwards.
+        wr_u32(&mut data, mh::STATE, STATE_SEALING);
+        data[mh::HASH..mh::HASH + 32].fill(0);
+        wr_u32(&mut data, mh::SEALED, 0);
+    }
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&data[mh::HASH..mh::HASH + 32]);
+    let mut done = rd_u32(&data, mh::SEALED) as usize;
+    {
+        let refs = borrow_parts(program_id, model.key, &data, n, parts)?;
+        let (slices, n) = part_slices(first_part(&data, blob_len, n)?, &refs);
+        let m = Model::parse_final_parts(&slices[..n]).map_err(|_| LlmError::BadModel)?;
+        let n_chunks = blob_len.div_ceil(SEAL_HASH_CHUNK);
+        let total = seal_units(blob_len, &m.cfg);
+        let mut units = 0;
+        while units < max_units && done < total {
+            if done < n_chunks {
+                // h = SHA-256(h ‖ chunk), the chunk gathered from whichever parts hold it.
+                let (a, b) = (done * SEAL_HASH_CHUNK, ((done + 1) * SEAL_HASH_CHUNK).min(blob_len));
+                let mut pieces: [&[u8]; MAX_PARTS + 1] = [&[]; MAX_PARTS + 1];
+                pieces[0] = &h;
+                let (mut k, mut start) = (1, 0);
+                for sl in &slices[..n] {
+                    let end = start + sl.len();
+                    let (lo, hi) = (a.max(start), b.min(end));
+                    if lo < hi {
+                        pieces[k] = &sl[lo - start..hi - start];
+                        k += 1;
+                    }
+                    start = end;
+                }
+                h = solana_sha256_hasher::hashv(&pieces[..k]).to_bytes();
+            } else {
+                let j = done - n_chunks;
+                m.check_vocab(j * SEAL_VOCAB_BATCH, (j + 1) * SEAL_VOCAB_BATCH).map_err(|_| LlmError::BadModel)?;
+            }
+            done += 1;
+            units += 1;
+        }
+    }
+    data[mh::HASH..mh::HASH + 32].copy_from_slice(&h);
+    wr_u32(&mut data, mh::SEALED, done as u32);
     Ok(())
 }
 
@@ -503,7 +844,7 @@ fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Pro
     }
     signer(authority)?;
     let model_data = model.try_borrow_data()?;
-    let cfg = Model::parse_final(final_blob(&model_data)?).map_err(|_| LlmError::BadModel)?.cfg;
+    let cfg = final_cfg(&model_data)?;
 
     let max_seq = u16_at(d, 0)? as usize;
     let sampling = Sampling { temp_q16: u32_at(d, 2)?, min_p_q16: u32_at(d, 6)?, seed: u64_at(d, 10)? };
@@ -535,7 +876,7 @@ fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Pro
 
 fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
     let mut probe = CuProbe::new();
-    let [session, model, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    let [session, model, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(session, program_id)?;
     if model.owner != program_id {
         return Err(LlmError::WrongOwner.into());
@@ -544,7 +885,13 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     let min_reserve = u32_at(d, 2)? as u64;
 
     let model_data = model.try_borrow_data()?;
-    let parsed = Model::parse_final(final_blob(&model_data)?).map_err(|_| LlmError::BadModel)?;
+    let (state, blob_len, n) = model_header(&model_data)?;
+    if state != STATE_FINAL {
+        return Err(LlmError::NotFinal.into());
+    }
+    let refs = borrow_parts(program_id, model.key, &model_data, n, parts)?;
+    let (slices, n) = part_slices(first_part(&model_data, blob_len, n)?, &refs);
+    let parsed = Model::parse_final_parts(&slices[..n]).map_err(|_| LlmError::BadModel)?;
     let mut data = session.try_borrow_mut_data()?;
     let body = data.get_mut(SESSION_PREFIX..).ok_or(LlmError::BadSession)?;
     if Session::tag(body) != Some(model.key.as_ref()) {
@@ -615,11 +962,28 @@ fn close_account(account: &AccountInfo, recipient: &AccountInfo) -> ProgramResul
 }
 
 fn close_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
-    let [model, authority, recipient, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    let [model, authority, recipient, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(model, program_id)?;
-    // Loading only (NotLoading otherwise): a finalized model is locked for good, because
-    // sessions and replays depend on it never changing.
-    check_loading_authority(&model.try_borrow_data()?, authority)?;
+    // Loading or sealing only (NotLoading otherwise): a finalized model is locked for good,
+    // because sessions and replays depend on it never changing. Every part goes with it.
+    let n = {
+        let data = model.try_borrow_data()?;
+        check_unlocked_authority(&data, authority, true)?;
+        let (_, _, n) = model_header(&data)?;
+        if parts.len() < n - 1 {
+            return Err(LlmError::WrongPart.into());
+        }
+        for (i, p) in parts[..n - 1].iter().enumerate() {
+            writable_owned(p, program_id)?;
+            if table_key(&data, i + 1) != p.key.as_ref() {
+                return Err(LlmError::WrongPart.into());
+            }
+        }
+        n
+    };
+    for p in &parts[..n - 1] {
+        close_account(p, recipient)?;
+    }
     close_account(model, recipient)
 }
 

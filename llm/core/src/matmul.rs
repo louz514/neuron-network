@@ -28,6 +28,17 @@ pub trait MatMul {
     {
         crate::forward::attend_head(self, head, dots, att, out)
     }
+
+    /// A position's final unit: norm, classifier and pick (see
+    /// [`crate::forward::classify_slices`]). The default runs the core code with this
+    /// kernel's matmuls; a kernel may run it natively instead (the rollup's
+    /// `sol_infer_classify_i8`), as long as it picks the same token and leaves `rng` the same.
+    fn classify(&mut self, c: &crate::forward::ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32
+    where
+        Self: Sized,
+    {
+        crate::forward::classify_slices(self, c, rng, xb, qa, acc)
+    }
 }
 
 /// Plain i-t-j loop, identical to `rollup/sequencer/src/infer.rs`.

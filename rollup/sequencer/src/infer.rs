@@ -15,6 +15,11 @@
 //! The output is mapped (and must be writable VM memory) before any work is done,
 //! and results are written straight into it.
 //!
+//! Two more run whole pieces of the Neuron LLM natively, by calling the same
+//! `neuron-llm-core` functions the program's bytecode build runs: `sol_infer_attn_i8`
+//! (one attention head) and `sol_infer_classify_i8` (a position's final norm, classifier and
+//! token pick). Their argument layouts are below.
+//!
 //! Integer math on the CPU is bit-exact, so every node that re-executes a block
 //! gets identical bytes: deterministic by construction. `k` is capped so no
 //! accumulator can overflow, so results are exact, not wrapped.
@@ -22,7 +27,8 @@
 use {
     agave_syscalls::create_program_runtime_environment_v1,
     neuron_llm_core::{
-        forward::{attend_head, Head},
+        forward::{attend_head, classify_slices, ClassifyIn, Head},
+        layout::MatView,
         matmul::Reference,
     },
     solana_program_runtime::{execution_budget::SVMTransactionExecutionBudget, invoke_context::InvokeContext},
@@ -36,6 +42,7 @@ use {
 
 pub const SOL_INFER_MATMUL_I8: &str = "sol_infer_matmul_i8";
 pub const SOL_INFER_ATTN_I8: &str = "sol_infer_attn_i8";
+pub const SOL_INFER_CLASSIFY_I8: &str = "sol_infer_classify_i8";
 
 /// Fixed cost per call (argument checks, memory translation).
 pub const INFER_BASE_CU: u64 = 100;
@@ -64,6 +71,8 @@ pub enum InferError {
     UnsupportedFlags(u64),
     #[error("sol_infer_attn: head size {hs}, {ms} cache positions, {t_len} attended: need 1 <= hs <= 64, 1 <= t_len <= ms <= 4096")]
     BadAttention { hs: u32, ms: u32, t_len: u32 },
+    #[error("sol_infer_classify: dim {dim}, vocab {vocab}, min_p {min_p}, flags {flags:#x}: need 1 <= dim <= 4096, 2 <= vocab <= 65535, dim·vocab <= {MAX_MACS}, min_p <= 65536, flags 0")]
+    BadClassify { dim: u32, vocab: u32, min_p: u32, flags: u64 },
 }
 
 /// Validate dims; returns the number of multiply-adds. Exact for any u32 inputs
@@ -299,6 +308,133 @@ declare_builtin_function!(
     }
 );
 
+// ---- sol_infer_classify_i8 ---------------------------------------------------------
+//
+// A position's final unit of the Neuron LLM (`neuron_llm_core::forward::classify_slices`):
+// final norm, classifier and token pick, run natively. The program's bytecode build runs the
+// same function in the VM, so both pick the same token and leave the same generator state.
+// With a 32,000-token vocabulary the per-token loops alone are more than a transaction's
+// compute in bytecode. Arguments are a 72-byte struct in VM memory (all little-endian):
+//
+//   x, rms, w, m, rng, out                six u64 VM addresses
+//   dim, vocab, temp_q16, min_p_q16       u32
+//   flags, reserved                       u32, both 0
+//
+//   x    dim i32 (Q16)     rms  dim i32 (Q16)     w  dim × vocab int8     m  vocab i32
+//   rng  u64, the session's xorshift64* state (read, and written back advanced if it sampled)
+//   out  u32 (written: the token)
+
+pub const CLASSIFY_ARGS_LEN: u64 = 72;
+/// Per vocabulary entry, the equivalent of this many multiply-adds for the rescale, the
+/// exponent and the draw, charged at `MACS_PER_CU` with the classifier's dim·vocab.
+pub const CLASSIFY_TOKEN_MACS: u64 = 16;
+pub const MAX_CLASSIFY_DIM: u32 = 4096;
+pub const MAX_CLASSIFY_VOCAB: u32 = 65535;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassifyArgs {
+    pub x: u64,
+    pub rms: u64,
+    pub w: u64,
+    pub m: u64,
+    pub rng: u64,
+    pub out: u64,
+    pub dim: u32,
+    pub vocab: u32,
+    pub temp_q16: u32,
+    pub min_p_q16: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+impl ClassifyArgs {
+    pub fn parse(b: &[u8]) -> ClassifyArgs {
+        let u64_at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        ClassifyArgs {
+            x: u64_at(0),
+            rms: u64_at(8),
+            w: u64_at(16),
+            m: u64_at(24),
+            rng: u64_at(32),
+            out: u64_at(40),
+            dim: u32_at(48),
+            vocab: u32_at(52),
+            temp_q16: u32_at(56),
+            min_p_q16: u32_at(60),
+            flags: u32_at(64),
+            reserved: u32_at(68),
+        }
+    }
+
+    /// min_p above 1.0 could leave no token with any weight (the pick divides by the total),
+    /// so it's refused, as StartSession refuses it.
+    pub fn check(&self) -> Result<(), InferError> {
+        let ok = self.flags == 0
+            && self.reserved == 0
+            && (1..=MAX_CLASSIFY_DIM).contains(&self.dim)
+            && (2..=MAX_CLASSIFY_VOCAB).contains(&self.vocab)
+            && self.dim as u64 * self.vocab as u64 <= MAX_MACS
+            && self.min_p_q16 <= 1 << 16;
+        if ok {
+            Ok(())
+        } else {
+            Err(InferError::BadClassify { dim: self.dim, vocab: self.vocab, min_p: self.min_p_q16, flags: ((self.reserved as u64) << 32) | self.flags as u64 })
+        }
+    }
+}
+
+pub fn classify_cost(dim: u32, vocab: u32) -> u64 {
+    INFER_BASE_CU + (dim as u64 * vocab as u64 + vocab as u64 * CLASSIFY_TOKEN_MACS).div_ceil(MACS_PER_CU)
+}
+
+declare_builtin_function!(
+    /// A position's final norm, classifier and token pick; see the argument layout above.
+    SyscallInferClassifyI8,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        args_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        let a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN)?);
+        a.check()?;
+        // Charge before doing the work.
+        invoke_context.consume_checked(classify_cost(a.dim, a.vocab))?;
+
+        let (dim, vocab) = (a.dim as u64, a.vocab as u64);
+        // Map both outputs first: a call whose outputs aren't writable VM memory fails here.
+        let out_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Store, a.out, 4))?;
+        let rng_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Store, a.rng, 8))?;
+        // The small inputs are copied out. The classifier (up to 64 MiB) is read in place:
+        // nothing is written until the pick is done, so overlapping buffers can't change it.
+        let x: Vec<i32> = read_vm(memory_mapping, a.x, dim * 4)?.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
+        let rms = read_vm(memory_mapping, a.rms, dim * 4)?;
+        let mut rng = u64::from_le_bytes(read_vm(memory_mapping, a.rng, 8)?.try_into().unwrap());
+        let w_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, a.w, dim * vocab))?;
+        let m_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, a.m, vocab * 4))?;
+        // SAFETY: `map` checked that both ranges are readable VM regions and returned their
+        // host addresses; the VM doesn't run while the syscall does, and nothing below writes
+        // VM memory until these borrows end.
+        let (w, m) = unsafe { (std::slice::from_raw_parts(w_host as *const i8, (dim * vocab) as usize), std::slice::from_raw_parts(m_host as *const u8, (vocab * 4) as usize)) };
+
+        let (d, v) = (dim as usize, vocab as usize);
+        let input = ClassifyIn { x: &x, rms: &rms, emb: MatView { w, m, s: &[], k: d, n: v }, temp_q16: a.temp_q16, min_p_q16: a.min_p_q16 };
+        let (mut xb, mut qa, mut acc) = (vec![0i32; d], vec![0i8; d], vec![0i32; v]);
+        let token = classify_slices(&mut Reference, &input, &mut rng, &mut xb, &mut qa, &mut acc);
+        // SAFETY: `map` checked that [out, out+4) and [rng, rng+8) are writable VM regions;
+        // the borrows of VM memory above have ended.
+        unsafe {
+            std::slice::from_raw_parts_mut(out_host as *mut u8, 4).copy_from_slice(&token.to_le_bytes());
+            std::slice::from_raw_parts_mut(rng_host as *mut u8, 8).copy_from_slice(&rng.to_le_bytes());
+        }
+        Ok(0)
+    }
+);
+
 /// The standard Solana syscall set for this feature set, plus Neuron's `sol_infer` syscalls.
 pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<InvokeContext<'static>> {
     let budget = SVMTransactionExecutionBudget::new_with_defaults(feature_set.raise_cpi_nesting_limit_to_8);
@@ -308,6 +444,8 @@ pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<Invoke
         .expect("sol_infer_matmul_i8 registers");
     env.register_function(SOL_INFER_ATTN_I8, SyscallInferAttnI8::vm)
         .expect("sol_infer_attn_i8 registers");
+    env.register_function(SOL_INFER_CLASSIFY_I8, SyscallInferClassifyI8::vm)
+        .expect("sol_infer_classify_i8 registers");
     env
 }
 
@@ -386,6 +524,36 @@ mod tests {
         }
         assert_eq!(b.len() as u64, ATTN_ARGS_LEN);
         assert_eq!(AttnArgs::parse(&b), AttnArgs { q: 1, keys_t: 2, kam: 3, vals: 4, vscale: 5, out: 6, aq: -7, hs: 8, ms: 256, t_len: 9, flags: 0 });
+    }
+
+    #[test]
+    fn classify_args_are_checked() {
+        let ok = ClassifyArgs { x: 0, rms: 0, w: 0, m: 0, rng: 0, out: 0, dim: 288, vocab: 32000, temp_q16: 52429, min_p_q16: 6554, flags: 0, reserved: 0 };
+        assert!(ok.check().is_ok());
+        assert!(ClassifyArgs { min_p_q16: 1 << 16, ..ok }.check().is_ok());
+        for bad in [
+            ClassifyArgs { dim: 0, ..ok },
+            ClassifyArgs { dim: 4097, ..ok },
+            ClassifyArgs { vocab: 1, ..ok },
+            ClassifyArgs { vocab: 65536, ..ok },
+            ClassifyArgs { dim: 4096, vocab: 65535, ..ok },
+            // Above 1.0, no token could keep any weight: the pick would divide by zero.
+            ClassifyArgs { min_p_q16: (1 << 16) + 1, ..ok },
+            ClassifyArgs { flags: 1, ..ok },
+            ClassifyArgs { reserved: 1, ..ok },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        let bytes: Vec<u8> = [1u64, 2, 3, 4, 5, 6].iter().flat_map(|v| v.to_le_bytes()).chain([288u32, 32000, 7, 8, 0, 0].iter().flat_map(|v| v.to_le_bytes())).collect();
+        let p = ClassifyArgs::parse(&bytes);
+        assert_eq!((p.x, p.out, p.dim, p.vocab, p.temp_q16, p.min_p_q16), (1, 6, 288, 32000, 7, 8));
+    }
+
+    #[test]
+    fn classify_cost_covers_the_classifier() {
+        // stories15M: 288 × 32,000 multiply-adds plus 16 per token, at 64 per CU.
+        assert_eq!(classify_cost(288, 32000), INFER_BASE_CU + (288 * 32000 + 32000 * 16u64).div_ceil(64));
+        assert!(classify_cost(288, 32000) < 200_000);
     }
 
     #[test]

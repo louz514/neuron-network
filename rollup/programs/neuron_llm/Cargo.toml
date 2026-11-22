@@ -16,7 +16,9 @@ crate-type = ["cdylib", "lib"]
 sol-infer = []
 # Log the compute spent in each stage of a layer (for optimization work, not deployment).
 profile = []
-# Checked by the entrypoint! macro.
+# Checked by the entrypoint! macro. custom-heap is always on: the program brings its own
+# allocator (see `heap` in src/lib.rs), which grows upward so a bigger heap frame is usable.
+default = ["custom-heap"]
 custom-heap = []
 custom-panic = []
 

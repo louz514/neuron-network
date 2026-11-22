@@ -7,7 +7,7 @@
 use super::{llama2c::Checkpoint, tokenizer::Tokenizer};
 use crate::{
     fixed::{wr_i32, wr_u32, Q8_SQ},
-    layout::{Config, Layout, Mat, MODEL_HEADER},
+    layout::{regions, Config, Layout, Mat, Model, MAX_PARTS, MODEL_HEADER},
 };
 use std::vec::Vec;
 
@@ -122,4 +122,32 @@ pub fn convert(ck: &Checkpoint, tok: &Tokenizer) -> Vec<u8> {
     }
     wr_u32(&mut blob, lay.vocab_off + cfg.vocab * 4, off as u32);
     blob
+}
+
+/// How to store `blob` in parts of at most `first` bytes (the first part) and `rest` bytes
+/// (each later one), cutting only where a region starts, so no matrix, vector or table is
+/// split. Returns each part's length; one part if the blob fits in `first`.
+pub fn part_lens(blob: &[u8], first: usize, rest: usize) -> Result<Vec<usize>, std::string::String> {
+    let m = Model::parse(blob).map_err(|e| std::format!("bad blob: {e:?}"))?;
+    let total = blob.len();
+    let mut cuts: Vec<usize> = regions(&m.cfg, &m.lay, total).map(|(at, _)| at).collect();
+    cuts.push(total);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let (mut lens, mut start) = (Vec::new(), 0usize);
+    while start < total {
+        let cap = if lens.is_empty() { first } else { rest };
+        let end = cuts
+            .iter()
+            .copied()
+            .filter(|&c| c > start && c - start <= cap)
+            .max()
+            .ok_or_else(|| std::format!("the region at byte {start} doesn't fit in a part of {cap} bytes"))?;
+        lens.push(end - start);
+        start = end;
+    }
+    if lens.len() > MAX_PARTS {
+        return Err(std::format!("{} parts; at most {MAX_PARTS}", lens.len()));
+    }
+    Ok(lens)
 }

@@ -25,6 +25,8 @@ pub enum Error {
     TooShort,
     BadSession,
     BadPrompt,
+    /// No parts, more than [`MAX_PARTS`], or a region split across two parts.
+    BadParts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,76 +216,183 @@ pub struct MatView<'a> {
     pub n: usize,
 }
 
-/// A parsed, length-checked model blob.
+/// The most parts a model can be stored in. A Solana account holds at most 10 MiB, so a
+/// model bigger than that is split across several accounts.
+pub const MAX_PARTS: usize = 8;
+
+/// The blob's regions as (offset, length): the header, each whole layer, the final norm, the
+/// classifier's weights, multipliers and sums, the RoPE table, the vocabulary offsets and the
+/// piece bytes. Every read of a model stays inside one region, so a blob may be split into
+/// parts at any region's start (see `host::convert::part_lens`) and [`Model`] never reads
+/// across parts. `total` is the blob's full length.
+pub fn regions(c: &Config, lay: &Layout, total: usize) -> impl Iterator<Item = (usize, usize)> {
+    let (c, lay) = (*c, *lay);
+    let fixed = [
+        (0, MODEL_HEADER),
+        (lay.rms_final, c.dim * 4),
+        (lay.emb.w, lay.emb.k * lay.emb.n),
+        (lay.emb.m, lay.emb.n * 4),
+        (lay.emb.s, lay.emb.n * 4),
+        (lay.rope, c.seq_len * (c.head_size() / 2) * 8),
+        (lay.vocab_off, (c.vocab + 1) * 4),
+        (lay.vocab_bytes, total.saturating_sub(lay.vocab_bytes)),
+    ];
+    let layers = (0..c.n_layers).map(move |l| (lay.layer_base(l), lay.layer_stride));
+    fixed.into_iter().take(1).chain(layers).chain(fixed.into_iter().skip(1))
+}
+
+/// A parsed, length-checked model blob, in one part or several. Offsets are always into the
+/// whole blob; [`Model::span`] finds the part that holds them.
 pub struct Model<'a> {
     pub cfg: Config,
     pub lay: Layout,
-    pub blob: &'a [u8],
+    parts: [&'a [u8]; MAX_PARTS],
+    /// Where each part ends in the whole blob.
+    ends: [usize; MAX_PARTS],
+    n: usize,
 }
 
 impl<'a> Model<'a> {
-    pub fn parse(blob: &'a [u8]) -> Result<Model<'a>, Error> {
-        let cfg = Config::read(blob)?;
+    /// The parts, without checking more than the header and total length.
+    fn assemble(parts: &[&'a [u8]]) -> Result<Model<'a>, Error> {
+        if parts.is_empty() || parts.len() > MAX_PARTS {
+            return Err(Error::BadParts);
+        }
+        // The config header is the first region, so it's always in the first part.
+        let cfg = Config::read(parts[0])?;
         let lay = Layout::new(&cfg);
-        if blob.len() < lay.vocab_bytes {
+        let (mut ps, mut ends, mut end) = ([&[][..]; MAX_PARTS], [0usize; MAX_PARTS], 0usize);
+        for (i, p) in parts.iter().enumerate() {
+            ps[i] = p;
+            end += p.len();
+            ends[i] = end;
+        }
+        if end < lay.vocab_bytes {
             return Err(Error::TooShort);
         }
-        // Piece offsets must be non-decreasing and inside the blob.
-        let mut prev = 0;
-        for i in 0..=cfg.vocab {
-            let o = rd_u32(blob, lay.vocab_off + i * 4) as usize;
-            if o < prev || lay.vocab_bytes + o > blob.len() {
-                return Err(Error::TooShort);
-            }
-            prev = o;
-        }
-        Ok(Model { cfg, lay, blob })
+        Ok(Model { cfg, lay, parts: ps, ends, n: parts.len() })
+    }
+
+    pub fn parse(blob: &'a [u8]) -> Result<Model<'a>, Error> {
+        Self::parse_parts(&[blob])
+    }
+
+    /// Checks everything: no region crosses a part, and every vocabulary offset is in order
+    /// and inside the blob.
+    pub fn parse_parts(parts: &[&'a [u8]]) -> Result<Model<'a>, Error> {
+        let m = Self::assemble(parts)?;
+        m.check_regions()?;
+        m.check_vocab(0, m.cfg.vocab + 1)?;
+        Ok(m)
     }
 
     /// For a blob already checked by [`Model::parse`] and immutable since (a finalized model
     /// account): skips re-validating every vocabulary offset.
     pub fn parse_final(blob: &'a [u8]) -> Result<Model<'a>, Error> {
-        let cfg = Config::read(blob)?;
-        let lay = Layout::new(&cfg);
-        if blob.len() < lay.vocab_bytes {
-            return Err(Error::TooShort);
+        Self::assemble(&[blob])
+    }
+
+    /// [`Model::parse_final`] for a model in several parts, checked when it was finalized.
+    pub fn parse_final_parts(parts: &[&'a [u8]]) -> Result<Model<'a>, Error> {
+        Self::assemble(parts)
+    }
+
+    /// The whole blob's length (all parts).
+    pub fn total_len(&self) -> usize {
+        self.ends[self.n - 1]
+    }
+
+    /// Whether `len` bytes at `at` lie inside one part.
+    fn in_one_part(&self, at: usize, len: usize) -> bool {
+        let mut start = 0;
+        for &end in &self.ends[..self.n] {
+            if at < end || (len == 0 && at == end) {
+                return at >= start && at + len <= end;
+            }
+            start = end;
         }
-        Ok(Model { cfg, lay, blob })
+        false
+    }
+
+    /// Every region inside one part (always true for a single part of the right length).
+    pub fn check_regions(&self) -> Result<(), Error> {
+        let total = self.total_len();
+        for (at, len) in regions(&self.cfg, &self.lay, total) {
+            if !self.in_one_part(at, len) {
+                return Err(Error::BadParts);
+            }
+        }
+        Ok(())
+    }
+
+    /// Vocabulary offsets `from..to` (of `vocab + 1`) are non-decreasing and inside the blob.
+    /// Checkable in pieces: a range starts from the offset just before it.
+    pub fn check_vocab(&self, from: usize, to: usize) -> Result<(), Error> {
+        let (total, n) = (self.total_len(), self.cfg.vocab + 1);
+        if !self.in_one_part(self.lay.vocab_off, n * 4) {
+            return Err(Error::BadParts);
+        }
+        let t = self.span(self.lay.vocab_off, n * 4);
+        // rd_u32 takes a byte offset.
+        let mut prev = if from == 0 { 0 } else { rd_u32(t, (from - 1) * 4) as usize };
+        for i in from..to.min(n) {
+            let o = rd_u32(t, i * 4) as usize;
+            if o < prev || self.lay.vocab_bytes + o > total {
+                return Err(Error::TooShort);
+            }
+            prev = o;
+        }
+        Ok(())
+    }
+
+    /// The `len` bytes at offset `at` of the whole blob. Panics if they cross a part or run
+    /// past the end, which a checked model never does (every read stays in one region).
+    #[inline]
+    pub fn span(&self, at: usize, len: usize) -> &'a [u8] {
+        if self.n == 1 {
+            return &self.parts[0][at..at + len];
+        }
+        let mut start = 0;
+        for i in 0..self.n {
+            if at < self.ends[i] {
+                return &self.parts[i][at - start..at - start + len];
+            }
+            start = self.ends[i];
+        }
+        panic!("read past the end of the model");
     }
 
     /// Total blob length declared by the header and vocabulary.
     pub fn len(&self) -> usize {
-        self.lay.vocab_bytes + rd_u32(self.blob, self.lay.vocab_off + self.cfg.vocab * 4) as usize
+        self.lay.vocab_bytes + rd_u32(self.span(self.lay.vocab_off + self.cfg.vocab * 4, 4), 0) as usize
     }
 
     pub fn mat(&self, base: usize, m: Mat) -> MatView<'a> {
-        let b = self.blob;
         MatView {
-            w: crate::fixed::as_i8(&b[base + m.w..base + m.w + m.k * m.n]),
-            m: &b[base + m.m..base + m.m + m.n * 4],
-            s: &b[base + m.s..base + m.s + m.n * 4],
+            w: crate::fixed::as_i8(self.span(base + m.w, m.k * m.n)),
+            m: self.span(base + m.m, m.n * 4),
+            s: self.span(base + m.s, m.n * 4),
             k: m.k,
             n: m.n,
         }
     }
 
     pub fn bytes(&self, at: usize, len: usize) -> &'a [u8] {
-        &self.blob[at..at + len]
+        self.span(at, len)
     }
 
     /// (cos, sin) in Q30 for position `pos` and frequency index `f`.
     pub fn rope(&self, pos: usize, f: usize) -> (i32, i32) {
         let i = (pos * (self.cfg.head_size() / 2) + f) * 2;
-        let t = &self.blob[self.lay.rope..];
-        (rd_i32(t, i), rd_i32(t, i + 1))
+        let t = self.span(self.lay.rope + i * 4, 8);
+        (rd_i32(t, 0), rd_i32(t, 1))
     }
 
     /// The text of a token (raw bytes; byte-fallback tokens are already decoded).
     pub fn piece(&self, tok: u32) -> &'a [u8] {
-        let t = tok as usize;
-        let a = rd_u32(self.blob, self.lay.vocab_off + t * 4) as usize;
-        let b = rd_u32(self.blob, self.lay.vocab_off + t * 4 + 4) as usize;
-        &self.blob[self.lay.vocab_bytes + a..self.lay.vocab_bytes + b]
+        let t = self.span(self.lay.vocab_off + tok as usize * 4, 8);
+        let (a, b) = (rd_u32(t, 0) as usize, rd_u32(t, 4) as usize);
+        self.span(self.lay.vocab_bytes + a, b - a)
     }
 }
 
@@ -353,6 +462,16 @@ pub struct Sampling {
 
 impl Sampling {
     pub const GREEDY: Sampling = Sampling { temp_q16: 0, min_p_q16: 0, seed: 0 };
+}
+
+/// The sampling generator, xorshift64*: advances `state` and returns the next value.
+pub fn xorshift_star(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
 }
 
 /// Why a session stopped.
@@ -449,12 +568,17 @@ impl<'a> Session<'a> {
     }
     /// Next xorshift64* value; advances the state stored in the session.
     pub fn next_random(&mut self) -> u64 {
-        let mut x = u64::from_le_bytes(self.buf[h::RNG..h::RNG + 8].try_into().unwrap());
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
+        let mut x = self.rng();
+        let r = xorshift_star(&mut x);
+        self.set_rng(x);
+        r
+    }
+    /// The sampling generator's state.
+    pub fn rng(&self) -> u64 {
+        u64::from_le_bytes(self.buf[h::RNG..h::RNG + 8].try_into().unwrap())
+    }
+    pub fn set_rng(&mut self, x: u64) {
         self.buf[h::RNG..h::RNG + 8].copy_from_slice(&x.to_le_bytes());
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     pub fn done(&self) -> u32 {
         rd_u32(self.buf, h::DONE)

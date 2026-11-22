@@ -26,7 +26,12 @@ pub struct IntRun {
 
 /// Runs the exact unit loop the on-chain program runs, with the given matmul kernel.
 pub fn generate_int<M: MatMul>(blob: &[u8], prompt: &[u16], max_seq: usize, sampling: Sampling, mm: &mut M) -> IntRun {
-    let model = Model::parse(blob).expect("valid model blob");
+    generate_int_parts(&[blob], prompt, max_seq, sampling, mm)
+}
+
+/// [`generate_int`] for a blob stored in parts (see `convert::part_lens`).
+pub fn generate_int_parts<M: MatMul>(parts: &[&[u8]], prompt: &[u16], max_seq: usize, sampling: Sampling, mm: &mut M) -> IntRun {
+    let model = Model::parse_parts(parts).expect("valid model parts");
     let lay = SessionLayout::new(&model.cfg, max_seq).expect("max_seq fits the model");
     let mut buf = std::vec![0u8; lay.len];
     let mut ss = Session::init(model.cfg, &mut buf, max_seq, prompt, sampling, &[0; 32]).expect("valid prompt");
