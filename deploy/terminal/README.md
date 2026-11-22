@@ -27,7 +27,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 
 Railway builds the node and the model tool from source. It doesn't have the Solana SBF toolchain, so the LLM program's rollup build is checked in here.
 
-- `neuron_llm_rollup.so` sha256: `b6c22a38d1f4dc50c7a8c927f316043e50f84008a2a4e990a90cfd3940f1bab7`.
+- `neuron_llm_rollup.so` sha256: `d03fe6ea386e7ffade9dfd1054df0dbc8fb52ac1e65f6de341870756a38963f1` (models in parts, SealModel, `sol_infer_classify_i8`).
 - To refresh it after changing `rollup/programs/neuron_llm` or `llm/core`:
 
 ```bash
@@ -35,6 +35,14 @@ npm run llm:build-programs
 cp rollup/target/deploy/neuron_llm_rollup.so deploy/terminal/
 shasum -a 256 deploy/terminal/neuron_llm_rollup.so   # update the line above
 ```
+
+## The model
+
+The characters run on **stories15M** (`NEURON_MODEL` in the Dockerfile; `stories260K` is the
+other choice). It's 15.96 MB, so it's stored in two accounts (the model and one part). On every
+fresh chain it's uploaded in ~270 big transactions (the rollup admits 64 KiB), sealed and locked
+in about 10 seconds. Its 32,000-token vocabulary is Meta's Llama 2 tokenizer: the image carries
+`NOTICE` and `LICENSES/` next to the weights (see the repo's `NOTICE`).
 
 ## Deploy
 

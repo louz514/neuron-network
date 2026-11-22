@@ -20,8 +20,9 @@ npm run llm:build-programs
 npm run llm:test
 ```
 
-Measured: 1.91 transactions per token in plain bytecode (2.09M CU), 0.27 on the rollup
-(0.36M CU, with `sol_infer_attn_i8`). Details, the program's instructions and mainnet
+Measured: 1.91 transactions per token in plain bytecode (2.09M CU), 0.25 on the rollup
+(0.33M CU, with `sol_infer_attn_i8` and `sol_infer_classify_i8`). stories15M, which needs two
+accounts, runs on the rollup at 1.8 transactions (2.07M CU) per token. Details, the program's instructions and mainnet
 costs: `site/docs/llm.html`.
 
 ## Scorecard

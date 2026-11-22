@@ -44,7 +44,7 @@
           <tr><td>64×256×64 (1,048,576 multiply-adds)</td><td>Over the 1.4M CU transaction limit</td><td>18,255 CU</td></tr>
         </tbody>
       </table>
-      <p>Both figures include transaction overhead. At this naive rate, about 23 CU per multiply-add, an 8M-parameter model would need roughly 140 Solana transactions per token; on Neuron Network it's one. The 260K-parameter model we run today uses a faster packed kernel and takes about 2 transactions per token on Solana (<a href="llm.html#measured">measured</a>).</p>
+      <p>Both figures include transaction overhead. At this naive rate, about 23 CU per multiply-add, an 8M-parameter model would need roughly 140 Solana transactions per token; on Neuron Network it's one. The 260K-parameter model on Solana uses a faster packed kernel and takes about 2 transactions per token there (<a href="llm.html#measured">measured</a>).</p>
 
       <h2 id="node">Run a node</h2>
 <pre><code>neuron-node --config rollup/node/dev.toml          # run (the default command)
@@ -128,7 +128,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <ul>
         <li>Fraud proofs against posted checkpoints</li>
         <li>Deploying the bridge to devnet</li>
-        <li>More <code>sol_infer</code> operations (activations, normalization) and a larger model; matrix math and attention are built, and the 260K-parameter model already runs from weights in an account</li>
+        <li>More <code>sol_infer</code> operations (rescaling, normalization, activations): matrix math, attention and the classifier (<code>sol_infer_classify_i8</code>) are built, and the 15M-parameter <a href="llm.html#stories15m">stories15M</a> runs from weights in two accounts. The per-element work between them is now most of its cost.</li>
         <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
       </ul>
     </main>

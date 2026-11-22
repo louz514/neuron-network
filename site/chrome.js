@@ -28,6 +28,8 @@
     ["Explorer", "explorer/"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
+    // Third-party notices: the Llama 2 tokenizer (stories15M) and the MIT model weights.
+    ["Notices", "licenses/NOTICE.txt"],
     ["X", "https://x.com/NeuronNetworkAI"],
   ];
   const mark = `<img class="brand__mark" src="${root}brand/neuron-mark.png" width="215" height="202" alt="">`;

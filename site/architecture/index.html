@@ -131,8 +131,8 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
     <div><dt>260K</dt><dd>weights, Llama architecture</dd></div>
     <div><dt>313,751 B</dt><dd>model account, SHA-256 locked</dd></div>
     <div><dt>2.85</dt><dd>tx per token on Solana</dd></div>
-    <div><dt>0.27</dt><dd>tx per token on Neuron Network</dd></div>
-    <div><dt>369 tok/s</dt><dd>streamed live on Neuron Network</dd></div>
+    <div><dt>0.25</dt><dd>tx per token on Neuron Network</dd></div>
+    <div><dt>~400 tok/s</dt><dd>streamed live on Neuron Network</dd></div>
   </dl>
 
   <section aria-labelledby="s-system">
@@ -329,7 +329,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
     <p>Both builds run the same program and produce the same tokens. The difference is where the two heaviest jobs run. On Solana, matrix math and attention execute as metered bytecode inside the VM. On Neuron Network, they leave the VM through two syscalls and run as native code.</p>
     <figure>
       <div class="scroll">
-        <svg viewBox="0 0 960 330" role="img" aria-label="On Solana, layer glue, matmul and attention all run inside the metered VM: 2.85 transactions per token. On Neuron Network, matmul and attention are syscalls run natively: 0.27 transactions per token.">
+        <svg viewBox="0 0 960 330" role="img" aria-label="On Solana, layer glue, matmul and attention all run inside the metered VM: 2.85 transactions per token. On Neuron Network, matmul, attention and the classifier are syscalls run natively: 0.25 transactions per token.">
           <defs>
             <marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk" d="M0 0 L10 5 L0 10 z"/></marker>
             <marker id="f4b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk--accent" d="M0 0 L10 5 L0 10 z"/></marker>
@@ -374,7 +374,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
           <line class="edge--accent" x1="464" y1="242" x2="532" y2="240" marker-end="url(#f4b)"/>
           <line class="edge--accent" x1="464" y1="266" x2="532" y2="277" marker-end="url(#f4b)"/>
           <line class="edge" x1="720" y1="250" x2="756" y2="250" marker-end="url(#f4a)"/>
-          <text class="big" x="760" y="247">0.27 tx per token</text>
+          <text class="big" x="760" y="247">0.25 tx per token</text>
           <text class="ts" x="760" y="267">~125 tokens per block</text>
         </svg>
       </div>
@@ -392,8 +392,8 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
           <tr><td>Model on chain</td><td class="num">313,751 bytes</td><td>Uploaded in 329 transactions, each under the 1,232-byte packet limit, then locked by its SHA-256<span class="src">Neuron Network + Solana validator</span></td></tr>
           <tr><td>Solana build</td><td class="num">2.85 tx / token</td><td>A full 255-token story, 2.43M compute units per token, no transaction over its limit<span class="src">sequencer test, plain bytecode</span></td></tr>
           <tr><td>Solana validator</td><td class="num">≈4 tokens / block</td><td>123-token story on <code>solana-test-validator</code>, identical to the off-chain reference<span class="src">run-chain.cjs, Agave 3.0.13</span></td></tr>
-          <tr><td>Neuron Network build</td><td class="num">0.27 tx / token</td><td>0.36M compute units per token with native matmul and attention<span class="src">sequencer test, sol-infer build</span></td></tr>
-          <tr><td>Neuron Network, live run</td><td class="num">369 tokens / s</td><td>251 tokens in 0.68 s across 2 blocks, over RPC, byte-identical to the reference<span class="src">npm run llm:live -- --greedy</span></td></tr>
+          <tr><td>Neuron Network build</td><td class="num">0.25 tx / token</td><td>0.33M compute units per token with native matmul, attention and classifier<span class="src">sequencer test, sol-infer build</span></td></tr>
+          <tr><td>Neuron Network, live run</td><td class="num">~400 tokens / s</td><td>251 tokens in 0.62 s across 2 blocks, over RPC, byte-identical to the reference<span class="src">npm run llm:live -- --greedy</span></td></tr>
           <tr><td>Integer vs float</td><td class="num">114 of 255</td><td>Tokens identical to the float model before the first divergence on the reference story; the text stays coherent after<span class="src">neuron-llm compare</span></td></tr>
         </tbody>
       </table>
@@ -418,7 +418,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
         <ul>
           <li>The program is upgradeable until it's made immutable, so the deployer key could still change the code.</li>
           <li>Neuron Network has a single sequencer, run by us. It posts checkpoints to Solana, but fraud proofs aren't built yet.</li>
-          <li>The model is tiny (260K weights). It writes coherent short stories and isn't a chatbot.</li>
+          <li>The model on Solana is tiny (260K weights). The live characters run stories15M (15.2M weights) on Neuron Network. Both write short stories, and neither is a chatbot.</li>
           <li>Session deposits can be reclaimed with a close instruction, which is live on devnet. The finalized model's deposit stays locked with it.</li>
         </ul>
       </div>
