@@ -24,6 +24,13 @@
 //!   fit. The plain-bytecode build budgets each unit with a conservative estimate (`budget` =
 //!   compute available for units, 0 for 1.35M); the rollup build reads the compute meter
 //!   (`budget` = minimum compute to keep in reserve). Each generated token is logged.
+//! - `5` CloseModel: accounts `[model w, authority s, recipient w]`. Loading only: returns the
+//!   deposit of an upload that won't be finished. A finalized model stays locked for good.
+//! - `6` CloseSession: accounts `[session w, authority s, recipient w]`. The session's
+//!   authority takes its deposit back, at any point. The story stays in the transaction logs.
+//!
+//! Closing moves every lamport to `recipient` (which can't be the closed account), empties the
+//! account and hands it back to the System Program, so the runtime deletes it.
 
 use {
     neuron_llm_core::{
@@ -45,6 +52,8 @@ pub const MODEL_MAGIC: [u8; 4] = *b"NMDL";
 const STATE_LOADING: u32 = 0;
 const STATE_FINAL: u32 = 1;
 pub const SESSION_PREFIX: usize = 32;
+/// The System Program's address is 32 zero bytes.
+const SYSTEM_PROGRAM: Pubkey = Pubkey::new_from_array([0; 32]);
 
 mod mh {
     pub const STATE: usize = 4;
@@ -66,6 +75,8 @@ pub enum LlmError {
     BadModel,
     BadSession,
     WrongModel,
+    // New codes go at the end, so existing ones never change.
+    BadRecipient,
 }
 
 impl From<LlmError> for ProgramError {
@@ -393,6 +404,8 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
         2 => finalize_model(program_id, accounts),
         3 => start_session(program_id, accounts, rest),
         4 => run_steps(program_id, accounts, rest),
+        5 => close_model(program_id, accounts),
+        6 => close_session(program_id, accounts),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -581,4 +594,50 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     probe.mark("summary log");
     probe.report();
     Ok(())
+}
+
+/// Moves every lamport to `recipient`, then empties the account and hands it back to the
+/// System Program. With no lamports left, the runtime deletes it at the end of the transaction.
+fn close_account(account: &AccountInfo, recipient: &AccountInfo) -> ProgramResult {
+    if account.key == recipient.key {
+        return Err(LlmError::BadRecipient.into());
+    }
+    if !recipient.is_writable {
+        return Err(LlmError::NotWritable.into());
+    }
+    let lamports = account.lamports();
+    let total = recipient.lamports().checked_add(lamports).ok_or(ProgramError::ArithmeticOverflow)?;
+    **recipient.try_borrow_mut_lamports()? = total;
+    **account.try_borrow_mut_lamports()? = 0;
+    account.resize(0)?;
+    account.assign(&SYSTEM_PROGRAM);
+    Ok(())
+}
+
+fn close_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
+    let [model, authority, recipient, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    writable_owned(model, program_id)?;
+    // Loading only (NotLoading otherwise): a finalized model is locked for good, because
+    // sessions and replays depend on it never changing.
+    check_loading_authority(&model.try_borrow_data()?, authority)?;
+    close_account(model, recipient)
+}
+
+fn close_session(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
+    let [session, authority, recipient, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    writable_owned(session, program_id)?;
+    signer(authority)?;
+    {
+        let data = session.try_borrow_data()?;
+        let (owner, body) = data.split_at_checked(SESSION_PREFIX).ok_or(LlmError::BadSession)?;
+        // Matching the signer's key rules out model accounts too: a model's first 32 bytes
+        // are its magic, state and length, which no key can be ground to match.
+        if owner != authority.key.as_ref() {
+            return Err(LlmError::WrongAuthority.into());
+        }
+        if Session::tag(body).is_none() {
+            return Err(LlmError::BadSession.into());
+        }
+    }
+    close_account(session, recipient)
 }

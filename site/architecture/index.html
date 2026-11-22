@@ -419,7 +419,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
           <li>The program is upgradeable until it's made immutable, so the deployer key could still change the code.</li>
           <li>Neuron Network has a single sequencer, run by us. It posts checkpoints to Solana, but fraud proofs aren't built yet.</li>
           <li>The model is tiny (260K weights). It writes coherent short stories and isn't a chatbot.</li>
-          <li>Model and session deposits can't be reclaimed until a close instruction is added.</li>
+          <li>Session deposits can be reclaimed with a close instruction, which is live on devnet. The finalized model's deposit stays locked with it.</li>
         </ul>
       </div>
     </div>
@@ -437,7 +437,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
     <ol class="next">
       <li>Devnet is done. The model is locked on devnet, and a first story there matched the reference token for token.</li>
       <li>Tighten the Solana cost estimate across more stories (about 2.35 tx per token instead of 2.85).</li>
-      <li>Add a close instruction, then deploy to mainnet and decide whether to make the program immutable.</li>
+      <li>Deploy to mainnet, then decide whether to make the program immutable. The close instructions it needs first are live on devnet.</li>
       <li>Train a bigger model of our own for Neuron Network, where compute is cheap enough for it.</li>
     </ol>
   </section>

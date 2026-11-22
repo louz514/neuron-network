@@ -22,6 +22,18 @@ so="$(cd "$(dirname "$0")/.." && pwd)/rollup/target/deploy/neuron_llm.so"
 echo "program  $(solana-keygen pubkey "$program")"
 echo "deployer $(solana-keygen pubkey "$payer") ($(solana balance "$(solana-keygen pubkey "$payer")" --url "$url"))"
 echo "binary   $so ($(wc -c < "$so" | tr -d ' ') bytes, sha256 $(shasum -a 256 "$so" | cut -c1-16)…)"
+# Upgrading to a bigger binary needs the program's data account extended first. The loader
+# refuses extensions under 10,240 bytes, and the CLI's own auto-extend asks for the exact gap,
+# so extend here, in its own transaction (an upgrade can't share a slot with an extend).
+pid="$(solana-keygen pubkey "$program")"
+have="$(solana program show "$pid" --url "$url" 2>/dev/null | sed -n 's/^Data Length: \([0-9]*\).*/\1/p')"
+need="$(wc -c < "$so" | tr -d ' ')"
+if [ -n "$have" ] && [ "$need" -gt "$have" ]; then
+  add=$((need - have))
+  if [ "$add" -lt 10240 ]; then add=10240; fi
+  echo "extend   $have -> $((have + add)) bytes"
+  solana program extend "$pid" "$add" --url "$url" --keypair "$payer"
+fi
 solana program deploy "$so" \
   --url "$url" \
   --keypair "$payer" \

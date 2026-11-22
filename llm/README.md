@@ -57,6 +57,16 @@ node llm/run-chain.cjs --cluster devnet --greedy   # uploads + locks the model o
 `RPC_URL=http://127.0.0.1:18899 sh llm/deploy.sh localnet` and `--cluster localnet --url ...`
 run the same flow against a local `solana-test-validator`.
 
+```bash
+node llm/close.cjs <account> --cluster devnet         # dry run: what it is, its deposit, its authority
+node llm/close.cjs <account> --cluster devnet --yes   # close it; the deposit goes to the keypair (or --to)
+```
+
+`close.cjs` closes a session, or a model whose upload was never finished, and returns the
+rent deposit. A finalized model can't be closed. Accounts recorded in
+`llm/weights/<cluster>-state.json` (the locked model, the verified sessions the site links to)
+need `--force`.
+
 ## Profiling
 
 The core reports each stage of a layer to a `Probe` (a no-op that compiles away). The

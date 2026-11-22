@@ -300,6 +300,101 @@ fn llm_model_is_locked_and_authority_checked() {
     assert!(b.transactions[0].status.is_err(), "session on an unfinalized model must fail");
 }
 
+// neuron_llm error codes (LlmError, from 0x4c00).
+const WRONG_AUTHORITY: u32 = 0x4c03;
+const NOT_LOADING: u32 = 0x4c06;
+const BAD_MODEL: u32 = 0x4c08;
+const BAD_RECIPIENT: u32 = 0x4c0b;
+
+fn failed_with(b: &Block, code: u32) -> bool {
+    format!("{:?}", b.transactions[0].status).contains(&format!("Custom({code})"))
+}
+
+/// Deleted (no lamports, no data, back with the System Program), or never existed.
+fn is_gone(e: &Env, key: &Pubkey) -> bool {
+    e.rollup.get_account(key).map_or(true, |a| a.lamports() == 0 && a.data().is_empty() && *a.owner() == Pubkey::default())
+}
+
+/// CloseModel (5) and CloseSession (6): deposits go back to the authority's chosen recipient;
+/// a finalized model stays locked.
+fn close_returns_deposits(so: &str) {
+    let blob = model_blob();
+    let (mut e, _) = setup(so, &blob);
+    let (payer, program, model) = (e.payer.pubkey(), e.program, e.model.pubkey());
+    let stranger = keypair(13);
+    e.rollup.airdrop(&stranger.pubkey(), 10 * SOL);
+    let close = move |tag: u8, acct: Pubkey, who: Pubkey, to: Pubkey| {
+        ix(program, tag, &[], vec![AccountMeta::new(acct, false), AccountMeta::new_readonly(who, true), AccountMeta::new(to, false)])
+    };
+
+    // A finalized model can't be closed, even by its authority.
+    let b = one(&[close(5, model, payer, keypair(15).pubkey())], &[], &mut e);
+    assert!(failed_with(&b, NOT_LOADING), "close finalized model: {:?}", b.transactions[0].status);
+
+    // A model still loading: only its authority can close it, and not into itself.
+    let loading = keypair(12);
+    let space = MODEL_HEADER + 64;
+    let deposit = Rent::default().minimum_balance(space);
+    let init = [
+        create_account(&payer, &loading.pubkey(), deposit, space as u64, &program),
+        ix(program, 0, &64u32.to_le_bytes(), vec![AccountMeta::new(loading.pubkey(), false), AccountMeta::new_readonly(payer, true)]),
+    ];
+    assert_ok(&one(&init, &[&loading], &mut e), 0);
+    let b = one(&[close(5, loading.pubkey(), stranger.pubkey(), stranger.pubkey())], &[&stranger], &mut e);
+    assert!(failed_with(&b, WRONG_AUTHORITY), "stranger close: {:?}", b.transactions[0].status);
+    let b = one(&[close(5, loading.pubkey(), payer, loading.pubkey())], &[], &mut e);
+    assert!(failed_with(&b, BAD_RECIPIENT), "close into itself: {:?}", b.transactions[0].status);
+
+    let dest = keypair(15).pubkey();
+    assert_ok(&one(&[close(5, loading.pubkey(), payer, dest)], &[], &mut e), 0);
+    assert_eq!(e.rollup.balance(&dest), deposit, "the whole deposit comes back");
+    assert!(is_gone(&e, &loading.pubkey()));
+
+    // A session: only its authority can close it, model and session accounts aren't confused.
+    let session = keypair(14);
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, 16).unwrap().len;
+    let s_deposit = Rent::default().minimum_balance(space);
+    let start = [
+        create_account(&payer, &session.pubkey(), s_deposit, space as u64, &program),
+        ix(
+            program,
+            3,
+            &start_body(16, Sampling::GREEDY, &[1]),
+            vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(model, false), AccountMeta::new_readonly(payer, true)],
+        ),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+    let b = one(&[close(6, session.pubkey(), stranger.pubkey(), stranger.pubkey())], &[&stranger], &mut e);
+    assert!(failed_with(&b, WRONG_AUTHORITY), "stranger close session: {:?}", b.transactions[0].status);
+    let b = one(&[close(6, model, payer, dest)], &[], &mut e);
+    assert!(failed_with(&b, WRONG_AUTHORITY), "model closed as a session: {:?}", b.transactions[0].status);
+    let b = one(&[close(5, session.pubkey(), payer, dest)], &[], &mut e);
+    assert!(failed_with(&b, BAD_MODEL), "session closed as a model: {:?}", b.transactions[0].status);
+
+    let dest2 = keypair(16).pubkey();
+    assert_ok(&one(&[close(6, session.pubkey(), payer, dest2)], &[], &mut e), 0);
+    assert_eq!(e.rollup.balance(&dest2), s_deposit, "the whole deposit comes back");
+    assert!(is_gone(&e, &session.pubkey()));
+
+    // A closed session can't be stepped, and the finalized model is untouched.
+    let step = ix(program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(model, false)]);
+    assert!(one(&[step], &[], &mut e).transactions[0].status.is_err(), "step on a closed session must fail");
+    let acct = e.rollup.get_account(&model).unwrap();
+    assert_eq!(&acct.data()[MODEL_HEADER..], &blob[..]);
+    assert_eq!(u32::from_le_bytes(acct.data()[4..8].try_into().unwrap()), 1, "still finalized");
+}
+
+#[test]
+fn llm_close_returns_deposits_in_bytecode() {
+    close_returns_deposits("rollup/target/deploy/neuron_llm.so");
+}
+
+#[test]
+fn llm_close_returns_deposits_on_the_rollup() {
+    close_returns_deposits("rollup/target/deploy/neuron_llm_rollup.so");
+}
+
 /// Runs one unit per transaction and compares the whole session account with the host
 /// after every unit, so any divergence is caught at the exact layer where it happens.
 fn lockstep<M: neuron_llm_core::matmul::MatMul>(so: &str, mm: &mut M, units: usize) -> Vec<u64> {

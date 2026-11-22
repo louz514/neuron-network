@@ -106,6 +106,8 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
           <tr><td>2</td><td>FinalizeModel</td><td>Validates the blob, stores its SHA-256, and locks it for good.</td></tr>
           <tr><td>3</td><td>StartSession</td><td>Starts a generation from a prompt (BOS first), with greedy or seeded sampling. A restart needs the session's authority.</td></tr>
           <tr><td>4</td><td>Step</td><td>Runs layers until the story ends, the unit limit is hit, or the compute left can't fit the costliest unit so far. Anyone can call it. Each generated token is written to the log.</td></tr>
+          <tr><td>5</td><td>CloseModel</td><td>Deletes a model that is still loading and returns its deposit. Authority only. A finalized model can't be closed.</td></tr>
+          <tr><td>6</td><td>CloseSession</td><td>Deletes a session and returns its deposit, at any point. The session's authority only. The story stays in the transaction logs.</td></tr>
         </tbody>
       </table>
       <p>A token is six units: five layers, then the classifier. They can span transactions, so a token too big for one transaction still completes.</p>
@@ -124,11 +126,11 @@ npm run llm:test                # host tests, then the model on the real SVM</co
           <tr><td>Model account (rent deposit)</td><td>~2.19 SOL</td></tr>
           <tr><td>Uploading the weights</td><td>327 transactions, ~0.0016 SOL</td></tr>
           <tr><td>A 256-token session (rent deposit, reusable)</td><td>~1.0 SOL</td></tr>
-          <tr><td>Deploying the program (101 KB)</td><td>~0.7 to 1.4 SOL, depending on room left for upgrades</td></tr>
+          <tr><td>Deploying the program (105 KB)</td><td>~0.73 to 1.46 SOL, depending on room left for upgrades</td></tr>
           <tr><td>Per token</td><td>1.9 transactions: ~9,500 lamports in base fees, plus priority fees</td></tr>
         </tbody>
       </table>
-      <p>The program has no close instruction yet, so model and session deposits stay locked until one is added.</p>
+      <p>A session's deposit comes back when its authority closes it (CloseSession), and so does the deposit of an upload that was never finished (CloseModel). The finalized model's deposit stays locked with the model. Both close instructions are live on devnet. Their first use returned 1.59 SOL from an upload that had been interrupted.</p>
 
       <h2 id="next">Next</h2>
       <ul>
