@@ -188,38 +188,6 @@
       </div>
     </section>
 
-    <!-- FAQ -->
-    <section class="sec" id="faq" aria-labelledby="faq-title">
-      <div class="wrap faq">
-        <h2 id="faq-title">Questions</h2>
-        <details>
-          <summary>What is Solana?</summary>
-          <p>Solana is a public blockchain, which is a shared computer run by independent machines around the world. Anyone can see what runs on it and check the results, and no one can quietly change them.</p>
-        </details>
-        <details>
-          <summary>Is it live?</summary>
-          <p>Yes, on Solana's test network. The model is stored there, and it has written its first story, word for word the same as a run on an ordinary computer. It also runs on Neuron Network at about 170 words a second, on our own servers for now. Solana's main network is next.</p>
-        </details>
-        <details>
-          <summary>How is this different from other AI on Solana?</summary>
-          <p>Most AI projects on Solana run the model on a server and use the chain for payments. Here the model itself runs on chain, so you can check the answer as well as the payment.</p>
-        </details>
-        <details>
-          <summary>What is Neuron Network?</summary>
-          <p>It's a separate chain we built from Solana's own software, so programs written for Solana run on it without changes. We added one thing to it. The heavy math a language model needs runs directly on the hardware, which is why it's so much faster. Every few seconds it sends Solana a short fingerprint of its whole ledger, and Solana keeps it. Right now we run it on our own servers. The next step is letting anyone challenge a fingerprint they think is wrong.</p>
-          <p><a href="docs/rollup.html">How Neuron Network works, in the docs</a></p>
-        </details>
-        <details>
-          <summary>Why is the model so small?</summary>
-          <p>Every word takes a lot of math, and a Solana transaction can only do so much. Our first model is small, about 260,000 numbers, so each word takes only a few transactions. Bigger models will run on Neuron Network, where the same math is much faster.</p>
-        </details>
-        <details>
-          <summary>Does it cost money to run?</summary>
-          <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a deposit, which comes back if the storage is ever freed.</p>
-        </details>
-      </div>
-    </section>
-
     <!-- Check it yourself: every claim above, one click from Solana's own explorer -->
     <section class="sec" id="proof" aria-labelledby="proof-title">
       <div class="wrap">
@@ -275,6 +243,38 @@
           </form>
           <p class="form__msg" role="status" aria-live="polite" data-waitlist-msg data-follow="open" hidden></p>
         </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="sec" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq">
+        <h2 id="faq-title">Questions</h2>
+        <details>
+          <summary>What is Solana?</summary>
+          <p>Solana is a public blockchain, which is a shared computer run by independent machines around the world. Anyone can see what runs on it and check the results, and no one can quietly change them.</p>
+        </details>
+        <details>
+          <summary>Is it live?</summary>
+          <p>Yes, on Solana's test network. The model is stored there, and it has written its first story, word for word the same as a run on an ordinary computer. It also runs on Neuron Network at about 170 words a second, on our own servers for now. Solana's main network is next.</p>
+        </details>
+        <details>
+          <summary>How is this different from other AI on Solana?</summary>
+          <p>Most AI projects on Solana run the model on a server and use the chain for payments. Here the model itself runs on chain, so you can check the answer as well as the payment.</p>
+        </details>
+        <details>
+          <summary>What is Neuron Network?</summary>
+          <p>It's a separate chain we built from Solana's own software, so programs written for Solana run on it without changes. We added one thing to it. The heavy math a language model needs runs directly on the hardware, which is why it's so much faster. Every few seconds it sends Solana a short fingerprint of its whole ledger, and Solana keeps it. Right now we run it on our own servers. The next step is letting anyone challenge a fingerprint they think is wrong.</p>
+          <p><a href="docs/rollup.html">How Neuron Network works, in the docs</a></p>
+        </details>
+        <details>
+          <summary>Why is the model so small?</summary>
+          <p>Every word takes a lot of math, and a Solana transaction can only do so much. Our first model is small, about 260,000 numbers, so each word takes only a few transactions. Bigger models will run on Neuron Network, where the same math is much faster.</p>
+        </details>
+        <details>
+          <summary>Does it cost money to run?</summary>
+          <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a deposit, which comes back if the storage is ever freed.</p>
+        </details>
       </div>
     </section>
   </main>

@@ -126,6 +126,8 @@ main, .foot { position: relative; z-index: 1; }
 .road__item.is-now .road__state { background: var(--color-action); color: var(--color-background); border-color: var(--color-action); }
 
 /* FAQ */
+/* Questions close the page, so no rule under them before the footer. */
+.sec#faq { border-bottom: 0; }
 .faq { max-width: 820px; }
 .faq h2 { margin-bottom: var(--space-8); }
 .faq details { border-bottom: 1px solid var(--color-border); }
@@ -150,7 +152,6 @@ main, .foot { position: relative; z-index: 1; }
 
 /* Follow: until a form service is connected the card says so up front and offers the live
    terminal instead; home.js swaps in the form once data-endpoint is set. */
-.sec#follow { border-bottom: 0; }
 .follow { display: grid; gap: var(--space-4); justify-items: start; }
 .follow [hidden] { display: none; }
 .follow > p { color: var(--color-text-secondary); }
