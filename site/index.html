@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Neuron Network: a LLM that runs entirely on Solana</title>
-  <meta name="description" content="A language model stored entirely on Solana, with every word worked out by a Solana program. Run it again and you get the same story, word for word.">
+  <meta name="description" content="A language model stored entirely on Solana, with every word worked out by a Solana program. Anyone can check that a story really came from this model.">
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <link rel="canonical" href="https://neuronnetwork.dev/">
@@ -59,7 +59,7 @@
         <div class="hero__copy">
           <p class="kicker"><span class="dot" aria-hidden="true"></span>Live on Solana's test network · main network next</p>
           <h1>A LLM that runs entirely on Solana.</h1>
-          <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Run it again and you get the same story, word for word.</p>
+          <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
           <div class="hero__cta">
             <a class="btn btn--primary" href="#console" data-watch>Watch it write</a>
             <a class="btn btn--secondary" href="terminal/">Meet the characters</a>
@@ -98,7 +98,7 @@
       <div class="wrap">
         <dl class="facts">
           <div><dt>260K</dt><dd>numbers in the model, all on Solana</dd></div>
-          <div><dt>123</dt><dd>words in the first story on Solana</dd></div>
+          <div><dt>65</dt><dd>words the model wrote in its first story on Solana</dd></div>
           <div><dt>35×</dt><dd>faster on Neuron Network</dd></div>
           <div><dt><span class="dot" aria-hidden="true"></span>24/7</dt><dd>a live story, every word on chain</dd></div>
         </dl>
@@ -146,7 +146,7 @@
           <li class="card">
             <span class="steps__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></svg></span>
             <h3>Check</h3>
-            <p>The math uses only whole numbers, so anyone who runs it again gets exactly the same story.</p>
+            <p>The same model always writes the same story, because its math uses only whole numbers. So anyone who runs it again can check the result, word for word.</p>
           </li>
         </ol>
         <p class="sec__more"><a href="architecture/">The technical version, with diagrams <span aria-hidden="true">→</span></a></p>
@@ -247,7 +247,7 @@
           </li>
           <li class="card proofs__item">
             <h3>The first story</h3>
-            <p>Written on Solana, word for word the same as a run on an ordinary computer.</p>
+            <p>Written on Solana. We ran the same model on an ordinary computer and got the same story, word for word.</p>
             <a class="btn btn--secondary btn--small" href="https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet" target="_blank" rel="noopener">View on Solana <span aria-hidden="true">↗</span><span class="sr-only"> (opens Solana Explorer)</span></a>
             <p class="proofs__id">Account <code>4pRrT19F…SUK1</code></p>
           </li>
@@ -292,11 +292,15 @@
         </details>
         <details>
           <summary>Is it live?</summary>
-          <p>Yes, on Solana's test network. The model is stored there, and it has written its first story, word for word the same as a run on an ordinary computer. It also runs on Neuron Network at about 170 words a second, on our own servers for now. Solana's main network is next.</p>
+          <p>Yes, on Solana's test network. The model is stored there, and it has written its first story. The same model on an ordinary computer wrote the same story, word for word. It also runs on Neuron Network at about 170 words a second, on our own servers for now. Solana's main network is next.</p>
         </details>
         <details>
           <summary>How is this different from other AI on Solana?</summary>
           <p>Most AI projects on Solana run the model on a server and use the chain for payments. Here the model itself runs on chain, so you can check the answer as well as the payment.</p>
+        </details>
+        <details>
+          <summary>How can anyone check it?</summary>
+          <p>Ask most AI the same question twice and you get two different answers. It also runs on someone else's computer, so you can't confirm which model wrote them. Our model's math uses only whole numbers, so the same model always writes the same story, on any computer. The model and every step of its work are public on Solana. Run the same model again, and if your story matches the one written on Solana, you know that model wrote it and nobody changed it.</p>
         </details>
         <details>
           <summary>What is Neuron Network?</summary>
