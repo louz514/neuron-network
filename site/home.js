@@ -239,6 +239,91 @@
     }
   });
 
+  // ----- Live story ticker under the hero -----
+  // Lines scroll right to left. When the first line has left the view it moves to the end,
+  // and a new line from the feed, if one is waiting, takes its place instead, so the band
+  // never jumps. With reduced motion it stays still and new lines replace the first ones.
+  const ticker = (() => {
+    const track = $("[data-ticker-track]");
+    if (!track) return null;
+    const view = track.parentElement;
+    const SPEED = 36; // px per second
+    const queue = [];
+    let x = 0;
+    let last = 0;
+    let raf = 0;
+    let hover = false;
+    let onScreen = true;
+    const make = (who, text, story) => {
+      const item = document.createElement("span");
+      item.className = "ticker__item is-new" + (story ? " is-story" : "");
+      const b = document.createElement("b");
+      b.textContent = who;
+      item.append(b, document.createTextNode(text));
+      return item;
+    };
+    // Enough copies of the seed lines to cover the view twice, so recycling is never seen.
+    const fill = () => {
+      const seeds = [...track.children];
+      for (let i = 0; track.scrollWidth < view.clientWidth * 2 && i < 48; i++) track.append(seeds[i % seeds.length].cloneNode(true));
+    };
+    const frame = (t) => {
+      raf = 0;
+      const dt = last ? Math.min(t - last, 100) : 0;
+      last = t;
+      x -= (SPEED * dt) / 1000;
+      const first = track.firstElementChild;
+      if (first && -x >= first.offsetWidth) {
+        x += first.offsetWidth;
+        const next = queue.shift();
+        if (next) {
+          first.remove();
+          track.append(next);
+        } else track.append(first);
+      }
+      track.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0)`;
+      run();
+    };
+    const run = () => {
+      if (reduce || hover || !onScreen || raf) return;
+      raf = requestAnimationFrame(frame);
+    };
+    const stop = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      last = 0;
+    };
+    fill();
+    const ticker = view.closest("[data-ticker]");
+    ticker.addEventListener("pointerenter", () => { hover = true; stop(); });
+    ticker.addEventListener("pointerleave", () => { hover = false; run(); });
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(([e]) => {
+        onScreen = e.isIntersecting;
+        onScreen ? run() : stop();
+      }).observe(view);
+    }
+    document.addEventListener("visibilitychange", () => (document.hidden ? stop() : run()));
+    let resize = 0;
+    window.addEventListener("resize", () => {
+      clearTimeout(resize);
+      resize = setTimeout(fill, 200);
+    });
+    run();
+    return {
+      add(who, text, story) {
+        const item = make(who, text, story);
+        if (reduce) {
+          track.prepend(item);
+          track.lastElementChild.remove();
+          return;
+        }
+        queue.push(item);
+        if (queue.length > 12) queue.shift();
+      },
+    };
+  })();
+
   // ----- Terminal preview: the latest lines from the live feed -----
   // The same feed the terminal page reads (proxied at /feed; `npm run terminal` locally).
   // The lines in the markup stay if the feed is down.
@@ -272,6 +357,8 @@
       const story = ev.who === "narrator";
       recent.push({ who: names.get(ev.who) || ev.who, text: story ? ev.line : `"${ev.line}"`, story });
       if (recent.length > 4) recent.shift();
+      const l = recent[recent.length - 1];
+      ticker?.add(l.who, l.text, l.story);
       if (!live) {
         live = true;
         ttyLog.closest(".tty")?.setAttribute("aria-label", "Latest lines from the live terminal");

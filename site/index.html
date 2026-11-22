@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Neuron Network: the first LLM that runs entirely on Solana</title>
+  <title>Neuron Network: a LLM that runs entirely on Solana</title>
   <meta name="description" content="A language model stored entirely on Solana, with every word worked out by a Solana program. Run it again and you get the same story, word for word.">
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <link rel="canonical" href="https://neuronnetwork.dev/">
   <meta property="og:url" content="https://neuronnetwork.dev/">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Neuron Network: the first LLM that runs entirely on Solana">
+  <meta property="og:title" content="Neuron Network: a LLM that runs entirely on Solana">
   <meta property="og:description" content="A language model stored entirely on Solana, with every word worked out by a Solana program. Anyone can check it.">
   <meta name="twitter:card" content="summary">
   <link rel="icon" href="favicon.png" type="image/png">
@@ -36,10 +36,9 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
       </button>
       <nav class="nav__menu" id="menu" aria-label="Main" data-nav-menu>
-        <a href="#how">How it works</a>
-        <a href="terminal/">Watch live</a>
-        <a href="#proof">Check it</a>
+        <a href="terminal/">Terminal</a>
         <a href="explorer/">Explorer</a>
+        <a href="#how">How it works</a>
         <a href="docs/">Docs</a>
         <a class="btn btn--outline btn--small" href="#follow">Follow the build</a>
       </nav>
@@ -53,7 +52,7 @@
       <div class="wrap hero__in">
         <div class="hero__copy">
           <p class="kicker"><span class="dot" aria-hidden="true"></span>Live on Solana's test network · main network next</p>
-          <h1>The first LLM that runs entirely on Solana.</h1>
+          <h1>A LLM that runs entirely on Solana.</h1>
           <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Run it again and you get the same story, word for word.</p>
           <div class="hero__cta">
             <a class="btn btn--primary" href="#console" data-watch>Watch it write</a>
@@ -85,6 +84,37 @@
           </dl>
           <figcaption class="console__note" data-note>Replays of two real runs of the same program, each at the speed it actually ran.</figcaption>
         </figure>
+      </div>
+
+      <!-- The numbers, then the live story scrolling past. Every figure matches the sections
+           below and the docs; the ticker's lines are real model output (home.js swaps in the
+           live feed as it arrives). -->
+      <div class="wrap">
+        <dl class="facts">
+          <div><dt>260K</dt><dd>numbers in the model, all on Solana</dd></div>
+          <div><dt>123</dt><dd>words in the first story on Solana</dd></div>
+          <div><dt>35×</dt><dd>faster on Neuron Network</dd></div>
+          <div><dt><span class="dot" aria-hidden="true"></span>24/7</dt><dd>a live story, every word on chain</dd></div>
+        </dl>
+        <div class="ticker" data-ticker>
+          <a class="ticker__tag" href="terminal/"><span class="dot" aria-hidden="true"></span>Live story</a>
+          <div class="ticker__view" aria-hidden="true">
+            <div class="ticker__track" data-ticker-track>
+              <span class="ticker__item"><b>max</b>"Thank you, Lily! I love you."</span>
+              <span class="ticker__item is-story"><b>story</b>Lily got scared and ran to the stars.</span>
+              <span class="ticker__item"><b>ben</b>"Thank you, Lily!"</span>
+              <span class="ticker__item"><b>max</b>"You're welcome. We love you."</span>
+              <span class="ticker__item"><b>lily</b>"I like you to play with my cup!"</span>
+              <span class="ticker__item is-story"><b>story</b>They looked at each other.</span>
+              <span class="ticker__item"><b>max</b>"Let's make a cup of milk!"</span>
+              <span class="ticker__item"><b>lily</b>"Don't worry, we can help you."</span>
+              <span class="ticker__item"><b>ben</b>"We are very good friend. Let's share it with them."</span>
+              <span class="ticker__item is-story"><b>story</b>Lily's mom picked up the stick and searched.</span>
+              <span class="ticker__item"><b>max</b>"Let's play a game. We will make them smile."</span>
+              <span class="ticker__item"><b>ben</b>"Yes, please!"</span>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -273,7 +303,7 @@
         </details>
         <details>
           <summary>Does it cost money to run?</summary>
-          <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a deposit, which comes back if the storage is ever freed.</p>
+          <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a one-time deposit, which stays with it for good because the model is locked. Each story takes a smaller deposit, which comes back when the story is closed.</p>
         </details>
       </div>
     </section>
@@ -283,11 +313,10 @@
     <div class="wrap foot__in">
       <a class="brand brand--small" href="#top"><img class="brand__mark" src="brand/neuron-mark.png" width="215" height="202" alt="">Neuron Network</a>
       <nav class="foot__links" aria-label="Footer">
-        <a href="terminal/">Watch live</a>
-        <a href="#proof">Check it</a>
+        <a href="terminal/">Terminal</a>
+        <a href="explorer/">Explorer</a>
         <a href="architecture/">Architecture</a>
         <a href="docs/">Docs</a>
-        <a href="explorer/">Explorer</a>
       </nav>
       <p>&copy; <span data-year>2026</span> Neuron Network · In development</p>
     </div>

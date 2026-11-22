@@ -14,21 +14,20 @@
   // Clean URLs: the homepage is "./" (or "../", "/"), never index.html.
   const home = root || "./";
 
-  // Order of importance, the one action last (serial position); five links (Hick's law),
-  // named for someone new to crypto and AI. The architecture page sits in the footer.
+  // Order of importance, the one action last (serial position); four links (Hick's law).
+  // The two places people go, Terminal and Explorer, come first so they're seen first.
+  // The architecture page sits in the footer; the proof stays on the landing page (#proof).
   const LINKS = [
-    ["how", "How it works", "#how"],
-    ["live", "Watch live", "terminal/"],
-    ["proof", "Check it", "#proof"],
+    ["terminal", "Terminal", "terminal/"],
     ["explorer", "Explorer", "explorer/"],
+    ["how", "How it works", "#how"],
     ["docs", "Docs", "docs/"],
   ];
   const FOOT_LINKS = [
-    ["Watch live", "terminal/"],
-    ["Check it", "#proof"],
+    ["Terminal", "terminal/"],
+    ["Explorer", "explorer/"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
-    ["Explorer", "explorer/"],
   ];
   const mark = `<img class="brand__mark" src="${root}brand/neuron-mark.png" width="215" height="202" alt="">`;
 

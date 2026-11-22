@@ -24,6 +24,31 @@ main, .foot { position: relative; z-index: 1; }
 .hero__check { justify-self: start; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); color: var(--color-text-secondary); font-size: 15px; font-weight: 500; text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 4px; transition: color var(--fast) var(--ease), text-decoration-color var(--fast) var(--ease); }
 .hero__check:hover { color: var(--color-text-primary); text-decoration-color: var(--color-primary); }
 
+/* The numbers under the hero: four measured facts, one row on wide screens, two by two on
+   phones (Miller: four items, read at a glance). */
+.facts { margin: var(--space-16) 0 0; padding-top: var(--space-8); border-top: 1px solid var(--color-border); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-8) 0; }
+@media (min-width: 800px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.facts div { display: grid; gap: var(--space-1); align-content: start; justify-items: center; text-align: center; padding-inline: var(--space-3); min-width: 0; }
+.facts div:nth-child(2n) { border-left: 1px solid var(--color-border); }
+@media (min-width: 800px) { .facts div + div { border-left: 1px solid var(--color-border); } }
+.facts dt { display: inline-flex; align-items: center; gap: var(--space-2); font: 600 clamp(28px, 3.4vw, 40px)/1.1 var(--font-mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.facts dd { margin: 0; font-size: 14px; color: var(--color-text-secondary); }
+
+/* Live story ticker: the characters' lines scroll right to left (home.js). A line that leaves
+   on the left comes back on the right, and a new line from the feed takes its place, so the
+   band never jumps. It pauses under the pointer and stays still for reduced motion. */
+.ticker { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-12); }
+.ticker__tag { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); padding: 0 var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font-size: 14px; font-weight: 500; text-decoration: none; transition: border-color var(--fast) var(--ease); }
+.ticker__tag:hover { border-color: var(--color-text-secondary); }
+.ticker__view { flex: 1; min-width: 0; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
+.ticker__track { display: flex; width: max-content; will-change: transform; }
+.ticker__item { flex: none; position: relative; padding-right: var(--space-12); white-space: nowrap; font: 14px/1.6 var(--font-mono); color: var(--color-text-primary); }
+.ticker__item b { margin-right: var(--space-3); color: var(--color-primary); font-weight: 600; }
+.ticker__item.is-story { color: var(--color-text-secondary); font-style: italic; }
+.ticker__item.is-story b { color: var(--color-text-secondary); font-style: normal; }
+.ticker__item::after { content: ""; position: absolute; top: 50%; right: calc(var(--space-12) / 2 - 2px); width: 4px; height: 4px; border-radius: 50%; background: var(--color-border-strong); transform: translateY(-50%); }
+.ticker__item.is-new { animation: arrive 300ms var(--ease); }
+
 /* Console: the same program at each runtime's measured speed */
 .console { position: relative; margin: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-5); display: grid; gap: var(--space-4); min-width: 0; }
 /* The Core Gradient's one appearance: a thin rule along the console's top edge. */
