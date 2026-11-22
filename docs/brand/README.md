@@ -82,7 +82,7 @@ Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA
 ### 7. Tesler's law: complexity has to live somewhere, so the site carries it
 - The console plays by itself, so no setup is needed to see the model write.
 - Code blocks have copy buttons.
-- The explorer opens on Neuron Network, on the live characters: each line, the transaction that sent its prompt and the blocks that wrote it. Solana devnet, with the Neuron LLM's own transactions, is one tab away and the fallback when the live chain is down. Search works out whether input is a slot, a signature or an address.
+- The explorer opens on Neuron Network, on the live characters: activity block by block, the line being written, each line with the prompt that started it, and how the latest line was written. Solana devnet, with the Neuron LLM's own transactions, is one button away and the fallback when the live chain is down. Every detail page opens with one plain sentence saying what happened, and folds the technical detail underneath. Search works out whether input is a block number, a signature or an address.
 - Chain jargon is explained in plain words where it first appears.
 - The landing page is written for someone new to crypto and AI. It says "words", not "tokens" (a newcomer reads "token" as a coin), and it carries no diagrams of model internals, no compute units, syscalls or commands. Each plain section links one step down to its technical version in the docs or on the architecture page, where the full detail lives.
 

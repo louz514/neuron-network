@@ -41,11 +41,14 @@
 		-Server
 	}
 
-	# Pages always revalidate, so a deploy shows up at once; assets cache for an hour; the
-	# self-hosted font never changes.
+	# Pages, scripts, styles and data always revalidate (a 304 when unchanged), so a deploy
+	# shows up at once and a new page never runs against an old cached script. Images cache
+	# for an hour; the self-hosted font never changes.
 	@pages path / *.html */
 	header @pages Cache-Control "no-cache"
-	@assets path *.css *.js *.json *.png *.svg *.ico
+	@code path *.css *.js *.json
+	header @code Cache-Control "no-cache"
+	@assets path *.png *.svg *.ico
 	header @assets Cache-Control "public, max-age=3600, must-revalidate"
 	header /fonts/* Cache-Control "public, max-age=31536000, immutable"
 

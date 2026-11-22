@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Neuron Explorer</title>
-  <meta name="description" content="Watch the Neuron characters write their story on Neuron Network: every line, the prompt that went into it and the blocks that wrote it. Also shows the Neuron LLM on Solana devnet.">
+  <meta name="description" content="Watch Neuron Network as it runs: every block, every transaction and the words the model wrote, with the characters' story as it's written. Also shows the Neuron LLM on Solana devnet.">
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <link rel="icon" href="../favicon.png" type="image/png">
@@ -13,50 +13,80 @@
   <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@300,400,500,700&amp;display=swap">
   <link rel="stylesheet" href="../tokens.css">
   <link rel="stylesheet" href="../site.css">
-  <link rel="stylesheet" href="explorer.css">
+  <!-- ?v= makes browsers that cached the previous explorer (an hour, under the old cache
+       rule) fetch these two again; bump it when the page and script change together. -->
+  <link rel="stylesheet" href="explorer.css?v=2">
 </head>
 <body class="explorer">
   <div class="site-header" data-site-header data-root="../" data-current="explorer" data-section="Explorer"></div>
 
-  <div class="wrap ex-bar">
-    <p class="ex-bar__label">Reading from</p>
-    <button class="endpoint" type="button" data-endpoint-toggle aria-expanded="false" aria-controls="endpoint-panel">
-      <span class="endpoint__dot" data-endpoint-dot></span><span data-endpoint-label>Neuron Network, live</span>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-    </button>
+  <div class="wrap ex-toolbar">
+    <div class="ex-net" role="group" aria-label="Which network to read">
+      <button type="button" data-net="live" aria-pressed="false"><span class="ex-dot ex-dot--neuron" aria-hidden="true"></span>Neuron Network</button>
+      <button type="button" data-net="devnet" aria-pressed="false"><span class="ex-dot ex-dot--solana" aria-hidden="true"></span>Solana devnet</button>
+      <button type="button" data-net="other" aria-pressed="false" aria-expanded="false" aria-controls="endpoint-panel">Other…</button>
+    </div>
+    <p class="ex-conn" data-conn><span class="ex-conn__dot" aria-hidden="true"></span><span data-conn-text>Connecting…</span></p>
+    <!-- Screen readers hear when the connection changes, not the seconds counting up. -->
+    <p class="sr-only" aria-live="polite" data-conn-say></p>
   </div>
 
   <div class="endpoint-panel wrap" id="endpoint-panel" hidden>
     <form class="endpoint-form" data-endpoint-form>
-      <label>RPC endpoint
+      <label>Network
         <select name="preset" data-endpoint-preset>
-          <option value="https://api.devnet.solana.com">Solana devnet, Solana's public test network</option>
           <option value="http://127.0.0.1:8999">Neuron Network on this computer (127.0.0.1:8999)</option>
           <option value="http://127.0.0.1:8899">Solana validator on this computer (127.0.0.1:8899)</option>
-          <option value="custom">Custom…</option>
+          <option value="custom">Another RPC address…</option>
         </select>
       </label>
-      <label data-custom-url hidden>URL <input name="url" type="url" placeholder="https://…" autocomplete="off"></label>
+      <label data-custom-url hidden>RPC address <input name="url" type="url" placeholder="https://…" autocomplete="off"></label>
       <label>Access token <span class="muted">(optional, kept for this tab only)</span>
         <input name="token" type="password" autocomplete="off" placeholder="rpc_auth_token">
       </label>
-      <button class="btn btn--primary btn--small" type="submit">Connect</button>
+      <button class="btn btn--secondary btn--small" type="submit">Connect</button>
     </form>
   </div>
 
   <main class="wrap explorer__main" id="main" tabindex="-1">
     <form class="search" data-search role="search">
-      <label class="sr-only" for="q">Search</label>
-      <input id="q" name="q" type="search" placeholder="Slot, signature, address, or a pasted explorer link" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <label class="sr-only" for="q">Search by block number, transaction or address</label>
+      <input id="q" name="q" type="search" placeholder="Block number, transaction or address (a pasted explorer link works too)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
       <button class="btn btn--primary" type="submit">Search</button>
     </form>
-    <div data-view aria-live="polite"></div>
-    <p class="fine ex-note">Neuron Explorer reads straight from the network you pick above. It starts on Neuron Network, where the characters write their story, and Solana devnet, where the Neuron LLM runs on Solana, is one tab away. Both show the words each transaction wrote. Allowance, receipt, settlement and bridge accounts are decoded from the program IDLs.</p>
+    <p class="fine ex-fallback" data-fallback hidden>The live characters can't be reached right now, so this is Solana devnet. <button type="button" class="linklike" data-net="live">Try Neuron Network again</button></p>
+
+    <!-- Not a live region: the home view redraws every few seconds. After a click, focus moves
+         to the new page's heading instead (explorer.js). -->
+    <div data-view></div>
+
+    <details class="panel ex-glossary">
+      <summary>How to read this explorer</summary>
+      <dl class="ex-glossary__list">
+        <dt>Block</dt>
+        <dd>A batch of transactions the network adds to its history, numbered in order. Neuron Network adds about one a second, Solana about two and a half. The block number is also called the slot.</dd>
+        <dt>Transaction</dt>
+        <dd>One signed request to the network. Nearly every transaction here runs the model.</dd>
+        <dt>Prompt</dt>
+        <dd>The transaction that starts a turn. A character sends the story so far to the model, once for every line.</dd>
+        <dt>Step</dt>
+        <dd>A transaction that runs part of the model. Each word piece takes six units of work (five layers, then picking the word), and a Step does as many as fit. On Neuron Network one Step can write several word pieces. On Solana each word piece takes about three Steps.</dd>
+        <dt>Word piece</dt>
+        <dd>The model writes in small pieces of words, called tokens, chosen from a vocabulary of 512.</dd>
+        <dt>Session</dt>
+        <dd>An account that holds one turn of the story: the prompt, the words written so far and the model's working memory. Each character has one.</dd>
+        <dt>Model</dt>
+        <dd>The account holding the model's 313,751 bytes of weights. It's locked, so nobody can change them.</dd>
+        <dt>Chain</dt>
+        <dd>Neuron Network starts a fresh chain every 2,000 turns so it stays small. The story carries on from where it was.</dd>
+      </dl>
+    </details>
+    <p class="fine ex-note">Neuron Explorer reads Neuron Network through a read-only window on our server, and Solana devnet or any other network you pick straight from its RPC. Neuron Network runs on our own server for now. You can read it here, but you can't send to it yet. Allowance, receipt, settlement and bridge accounts are decoded from the programs' IDLs.</p>
   </main>
 
   <div data-site-footer data-root="../"></div>
   <script src="../chrome.js"></script>
 
-  <script src="explorer.js" defer></script>
+  <script src="explorer.js?v=2" defer></script>
 </body>
 </html>

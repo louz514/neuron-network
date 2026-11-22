@@ -22,7 +22,7 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
 | `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. A CRT take on the brand palette. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
-| `explorer/` | The block explorer: opens on the terminal characters' transactions on Neuron Network, through the terminal's read-only `/rpc` (falls back to devnet if it's down); `?network=devnet` shows the Neuron LLM on Solana devnet; also reads a local node or validator |
+| `explorer/` | The block explorer: opens on Neuron Network through the terminal's read-only `/rpc` (activity per block, the line being written, the cast, the latest lines and blocks, and how the latest line was written), and falls back to devnet if it's down; `?network=devnet` shows the Neuron LLM on Solana devnet; "Other…" reads a local node, a validator or any RPC. Detail pages lead with a plain summary and fold the technical detail |
 | `fonts/` | JetBrains Mono, self-hosted (OFL) |
 
 **Fonts and requests:** Satoshi, the brand typeface, loads from Fontshare (its foundry's CDN), so pages make requests to `api.fontshare.com` and `cdn.fontshare.com`. Self-hosting it would need a license check for redistributing the files. Everything else is local, apart from the proof links to Solana Explorer.
