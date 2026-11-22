@@ -316,7 +316,10 @@ async function main() {
     program: chain.node.program.toBase58(),
     model: chain.up.model.toBase58(),
     sha256: chain.up.hash,
-    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: v.session.toBase58(), lines: v.spoken || 0 })),
+    // `lines` counts every chain since the server started; `linesOnChain` and `turnsOnChain`
+    // start again at 0 on each fresh chain.
+    turnsOnChain,
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: v.session.toBase58(), lines: v.spoken || 0, linesOnChain: v.chainLines || 0 })),
     turns: recentTurns,
   });
   const status = () => ({
@@ -337,6 +340,7 @@ async function main() {
     await openSessions();
     chainNo += 1;
     turnsOnChain = 0;
+    for (const v of voices) v.chainLines = 0;
     recentTurns.length = 0; // their blocks were on the old chain
     emit({ type: "chain", chain: chainNo, reason, model: modelInfo(), cast: hello().cast });
     console.error(`chain ${chainNo} (${reason}): model ${chain.up.hash.slice(0, 16)}… on ${chain.node.url}`);
@@ -394,6 +398,7 @@ async function main() {
     lines.push({ who: who.id, name: who.name, text: line });
     who.lines.push(line);
     who.spoken = (who.spoken || 0) + 1;
+    who.chainLines = (who.chainLines || 0) + 1;
     who.tokens += r.tokens;
     if (!narrate) {
       last = who;

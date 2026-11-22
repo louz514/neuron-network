@@ -13,7 +13,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/health` reports the run, the turn, the chain and the client count.
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
-- `/rpc/info` names the program, the model and each character's session account, plus the latest lines with the blocks that wrote them.
+- `/rpc/info` names the program, the model and each character's session account, plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character; both restart at 0 on each fresh chain).
 
 **It never stops, but stays small.**
 - Turns are paced 2.5 s apart, so a story is readable.
