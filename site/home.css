@@ -126,7 +126,7 @@ main, .foot { position: relative; z-index: 1; }
 .road__item.is-now .road__state { background: var(--color-action); color: var(--color-background); border-color: var(--color-action); }
 
 /* FAQ */
-/* Questions close the page, so no rule under them before the footer. */
+/* The FAQ closes the page, so no rule under it before the footer. */
 .sec#faq { border-bottom: 0; }
 .faq { max-width: 820px; }
 .faq h2 { margin-bottom: var(--space-8); }
