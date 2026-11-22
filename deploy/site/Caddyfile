@@ -14,7 +14,9 @@
 
 	# The terminal's live feed: the always-on driver (deploy/terminal), reached over
 	# Railway's private network. Flushed as it arrives so every word shows at once.
-	@feed path /feed /feed/health
+	# /rpc is the same server's read-only window onto the characters' chain (lookups only,
+	# rate-limited there), which the explorer reads; /rpc/info names their accounts.
+	@feed path /feed /feed/health /rpc /rpc/info
 	handle @feed {
 		reverse_proxy {$TERMINAL_FEED:terminal.railway.internal:8080} {
 			flush_interval -1

@@ -411,9 +411,11 @@ class Llm {
     return { session: session.publicKey, lamports };
   }
 
-  /** Restarts an existing session (this payer must be its authority) with a new prompt. */
+  /** Restarts an existing session (this payer must be its authority) with a new prompt.
+   *  Returns the signature of the transaction that carried the prompt. */
   async restart(session, model, maxSeq, prompt, sampling) {
-    await this.sendAll([() => [[this.ix(3, this.startBody(maxSeq, prompt, sampling), this.startKeys(session, model))]]], "restart session", { resendMs: 30_000 });
+    const [sig] = await this.sendAll([() => [[this.ix(3, this.startBody(maxSeq, prompt, sampling), this.startKeys(session, model))]]], "restart session", { resendMs: 30_000 });
+    return sig;
   }
 
   /** Sends `n` Step transactions (distinct by nonce) without waiting; returns signatures. */

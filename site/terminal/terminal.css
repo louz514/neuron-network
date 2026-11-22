@@ -76,6 +76,8 @@ a { color: var(--pink); }
 .l__body { text-shadow: 0 0 6px rgba(232, 140, 203, 0.16); }
 .l--story .l__body { color: var(--story); font-style: italic; }
 .l__meta { display: block; margin-left: 4.2em; color: var(--faint); font-size: 11.5px; }
+.l__meta a { color: var(--dim); text-decoration-color: var(--faint); text-underline-offset: 2px; }
+.l__meta a:hover { color: var(--text); }
 .l--sys { color: var(--dim); }
 .l--sys::before { content: "> "; color: var(--faint); }
 .l--chapter { color: var(--dim); text-align: center; letter-spacing: 0.2em; margin: 18px 0; }

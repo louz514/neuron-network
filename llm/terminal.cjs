@@ -11,6 +11,9 @@
 // they use most are written back into their persona line.
 //
 // The feed is Server-Sent Events on http://127.0.0.1:4174/feed (CORS for the local site).
+// Beside it, /rpc is a read-only window onto the chain the characters write on, so the
+// explorer can show their transactions (lookups only: no sending, no faucet; size- and
+// rate-limited), and /rpc/info names the program, the model and each character's session.
 //
 // Always-on (deploy/terminal): `--host ::` serves the feed on the private network (the site
 // proxies it at neuronnetwork.dev/feed), `--pause-ms` paces turns for reading, and
@@ -70,14 +73,94 @@ function emit(ev) {
   for (const res of feed.clients) res.write(line);
 }
 
-function serveFeed(hello, status) {
+// ---- read-only RPC ---------------------------------------------------------------------
+// The public explorer reads the characters' chain through this. Only lookups pass; anything
+// that would write (sendTransaction, requestAirdrop) or scan the whole chain
+// (getProgramAccounts) is refused with "method not found", which the explorer handles.
+const READ_METHODS = new Set([
+  "getAccountInfo", "getBalance", "getBlock", "getBlockHeight", "getBlockTime", "getBlocks",
+  "getBlocksWithLimit", "getEpochInfo", "getFirstAvailableBlock", "getGenesisHash", "getHealth",
+  "getMultipleAccounts", "getSignatureStatuses", "getSignaturesForAddress", "getSlot",
+  "getTransaction", "getTransactionCount", "getVersion",
+]);
+const RPC_MAX_BODY = 64 * 1024;
+const RPC_MAX_BATCH = 25;
+// Calls per 10 s, counted per batch item: per viewer (X-Real-IP from Railway's edge, which the
+// site's Caddy passes through; else the first X-Forwarded-For address; else the socket) and for
+// everyone together, so no single viewer can load the node. A spoofed address only splits one
+// viewer's allowance; the total still holds.
+const RPC_PER_CLIENT = 300;
+const RPC_TOTAL = 3000;
+const rpcUse = { window: 0, total: 0, byClient: new Map() };
+function rpcAllowed(client, calls) {
+  const now = Math.floor(Date.now() / 10_000);
+  if (now !== rpcUse.window) Object.assign(rpcUse, { window: now, total: 0, byClient: new Map() });
+  const mine = (rpcUse.byClient.get(client) || 0) + calls;
+  if (mine > RPC_PER_CLIENT || rpcUse.total + calls > RPC_TOTAL) return false;
+  rpcUse.byClient.set(client, mine);
+  rpcUse.total += calls;
+  return true;
+}
+const rpcError = (id, code, message) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+async function proxyRpc(req, res, nodeUrl) {
+  const send = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(body));
+  };
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > RPC_MAX_BODY) return send(413, rpcError(null, -32600, "Request too large"));
+    chunks.push(c);
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return send(400, rpcError(null, -32700, "Parse error")); }
+  const batch = Array.isArray(body);
+  const calls = batch ? body : [body];
+  if (!calls.length || calls.length > RPC_MAX_BATCH) return send(400, rpcError(null, -32600, `Send 1 to ${RPC_MAX_BATCH} calls at a time`));
+  const source = req.headers["x-real-ip"] ? "x-real-ip" : req.headers["x-forwarded-for"] ? "x-forwarded-for" : "socket";
+  const client = String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  // Said once per run, so the deploy log shows whether viewers get an allowance each.
+  if (!proxyRpc.told) {
+    proxyRpc.told = true;
+    console.error(`rpc: viewers told apart by ${source}`);
+  }
+  if (!rpcAllowed(client, calls.length)) return send(429, rpcError(null, 429, "Too many requests; try again in a few seconds"));
+  const pass = calls.filter((c) => c && typeof c === "object" && READ_METHODS.has(c.method));
+  let answers = [];
+  if (pass.length) {
+    try {
+      const r = await fetch(nodeUrl(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(pass), signal: AbortSignal.timeout(10_000) });
+      answers = await r.json();
+    } catch {
+      return send(502, rpcError(null, -32000, "The chain isn't answering right now"));
+    }
+  }
+  const byId = new Map((Array.isArray(answers) ? answers : [answers]).map((a) => [JSON.stringify(a.id), a]));
+  const out = calls.map((c) => (c && READ_METHODS.has(c.method)
+    ? byId.get(JSON.stringify(c.id)) || rpcError(c.id, -32603, "No answer")
+    : rpcError(c && c.id, -32601, "Method not found: this endpoint is read-only")));
+  send(200, batch ? out : out[0]);
+}
+
+function serveFeed(hello, status, rpc) {
   const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
     .createServer((req, res) => {
       const origin = req.headers.origin;
       if (origin && allow.has(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
       const url = (req.url || "").split("?")[0];
-      if (url === "/feed") {
+      if (url === "/rpc" && req.method === "OPTIONS") {
+        res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "600" });
+        res.end();
+      } else if (url === "/rpc" && req.method === "POST") {
+        proxyRpc(req, res, rpc.url).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/rpc/info") {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
+        res.end(JSON.stringify(rpc.info()));
+      } else if (url === "/feed") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache, no-transform",
@@ -225,6 +308,17 @@ async function main() {
     cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : personaLine(v), session: v.session.toBase58(), lines: v.spoken || 0, tokens: v.tokens, traits: v.traits })),
     started: new Date(feed.started).toISOString(),
   });
+  // What the explorer needs to name things on this chain, plus the latest lines with the
+  // blocks that wrote them, so a line can be checked against its transactions.
+  const recentTurns = [];
+  const rpcInfo = () => ({
+    chain: chainNo,
+    program: chain.node.program.toBase58(),
+    model: chain.up.model.toBase58(),
+    sha256: chain.up.hash,
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: v.session.toBase58(), lines: v.spoken || 0 })),
+    turns: recentTurns,
+  });
   const status = () => ({
     status: "ok",
     run: feed.run,
@@ -243,13 +337,14 @@ async function main() {
     await openSessions();
     chainNo += 1;
     turnsOnChain = 0;
+    recentTurns.length = 0; // their blocks were on the old chain
     emit({ type: "chain", chain: chainNo, reason, model: modelInfo(), cast: hello().cast });
     console.error(`chain ${chainNo} (${reason}): model ${chain.up.hash.slice(0, 16)}… on ${chain.node.url}`);
   };
 
   // Live clients get a fresh hello when they connect; recordings start with one.
   if (RECORD) emit(hello());
-  else serveFeed(hello, status);
+  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo });
   console.error(
     `model ${chain.up.hash.slice(0, 16)}… on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` +
       (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") +
@@ -278,8 +373,9 @@ async function main() {
     emit({ type: "turn", n, chapter, who: who.id, kind: narrate ? "narration" : "speech", seed, promptTokens: ids.length });
 
     let r;
+    let promptTx;
     try {
-      await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed });
+      promptTx = await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed });
       const limit = (t) => (narrate ? narrationDone(t) : speechDone(t)) || tok.encode(t, false).length >= MAX_LINE_TOKENS;
       r = await stream(chain.llm, tok, who.session, chain.up.model, { perBlock: 34, shouldStop: limit, onText: (t) => emit({ type: "text", n, text: t }) });
     } catch (e) {
@@ -303,7 +399,9 @@ async function main() {
       last = who;
       who.spokeAt = n;
     }
-    emit({ type: "end", n, who: who.id, line, tokens: r.tokens, stepTxs: r.sent, slots: r.slots, ms: r.ms, session: who.session.toBase58(), prompt: promptText });
+    emit({ type: "end", n, who: who.id, line, tokens: r.tokens, stepTxs: r.sent, slots: r.slots, ms: r.ms, session: who.session.toBase58(), prompt: promptText, promptTx });
+    recentTurns.unshift({ n, who: who.id, name: who.name, line, tokens: r.tokens, stepTxs: r.sent, slots: r.slots, session: who.session.toBase58(), promptTx });
+    if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}`);
 
     // Personalities: every six turns, each character's most-used words join their persona.

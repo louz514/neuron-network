@@ -126,7 +126,21 @@
         const meta = document.createElement("span");
         meta.className = "l__meta";
         const blocks = ev.slots[1] - ev.slots[0] + 1;
-        meta.textContent = `↳ ${ev.tokens} tokens computed · ${blocks} block${blocks === 1 ? "" : "s"} · ${ev.stepTxs} step txs · session ${short(ev.session)}`;
+        const blocksText = `${blocks} block${blocks === 1 ? "" : "s"}`;
+        const sessionText = `session ${short(ev.session)}`;
+        if (status.classList.contains("is-live")) {
+          // Live: the blocks and the session open in the explorer, on the chain this line was
+          // written on, so every line can be checked against its transactions.
+          const link = (text, hash) => {
+            const a = document.createElement("a");
+            a.href = `../explorer/?network=live#/${hash}`;
+            a.textContent = text;
+            return a;
+          };
+          meta.append(`↳ ${ev.tokens} tokens computed · `, link(blocksText, `block/${ev.slots[0]}`), ` · ${ev.stepTxs} step txs · `, link(sessionText, `address/${ev.session}`));
+        } else {
+          meta.textContent = `↳ ${ev.tokens} tokens computed · ${blocksText} · ${ev.stepTxs} step txs · ${sessionText}`;
+        }
         keepScrolled(() => t.el.append(meta));
         const c = cast.get(ev.who);
         if (c) {
