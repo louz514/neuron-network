@@ -20,6 +20,8 @@
     "llm:live": "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node && cargo build --release --manifest-path llm/Cargo.toml && node llm/live.cjs",
     "terminal": "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node && cargo build --release --manifest-path llm/Cargo.toml && node llm/terminal.cjs",
     "llm:chain": "node llm/run-chain.cjs",
+    "llm:eval": "cargo build --release --manifest-path llm/Cargo.toml -p neuron-llm && llm/target/release/neuron-llm eval && llm/target/release/neuron-llm eval --ckpt stories15M.bin --tok tokenizer.bin && node llm/scorecard.cjs",
+    "llm:scorecard": "node llm/scorecard.cjs",
     "site": "python3 -m http.server 4173 --bind 127.0.0.1 --directory site",
     "docs:reference": "node scripts/gen-program-reference.cjs"
   },

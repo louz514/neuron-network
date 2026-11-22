@@ -353,15 +353,18 @@ fn weighted_values_8(scores: &[i32], max: i64, vals: &[u8], vscale: &[u8], acc: 
     total
 }
 
-/// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
-fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
+/// Final norm and classifier for the position whose residual is in `s.x`: the logits, in
+/// Q16, land in `s.acc[..vocab]`. Returns the top token and its logit (the first maximum wins
+/// ties, as in llama2.c). [`classify`] picks the next token from these, and the host's
+/// scorecard reads them directly, so both see exactly the numbers the program computes.
+#[inline(always)]
+pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p: &mut P) -> (usize, i32) {
     let c = model.cfg;
     rmsnorm(s.xb, s.x, model.bytes(model.lay.rms_final, c.dim * 4));
     let amax = quantize(s.xb, &mut s.qa[..c.dim]);
     let e = model.mat(0, model.lay.emb);
     mm.matmul(&s.qa[..c.dim], e.w, 1, e.k, e.n, &mut s.acc[..e.n], Some(e.s));
     p.mark("classifier matmul");
-    // Logits in Q16; the first maximum wins ties, as in llama2.c.
     let mut best = 0;
     let mut best_v = i32::MIN;
     for j in 0..e.n {
@@ -372,6 +375,13 @@ fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratc
             best = j;
         }
     }
+    (best, best_v)
+}
+
+/// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
+fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
+    let n = model.cfg.vocab;
+    let (best, best_v) = logits(model, s, mm, p);
     let (temp, min_p) = ss.sampling();
     p.mark("logits + pick");
     if temp == 0 {
@@ -379,7 +389,7 @@ fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratc
     }
     // Weights exp((l - max) / temp) in Q16 (the top token gets 1.0); drop those below min_p.
     let mut total: u64 = 0;
-    for j in 0..e.n {
+    for j in 0..n {
         let z = div0((s.acc[j] as i64 - best_v as i64) << 16, temp as i64);
         let w = exp_q16(z);
         let w = if w < min_p as i64 { 0 } else { w };
@@ -388,7 +398,7 @@ fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratc
     }
     // total >= 1.0 (the top token), so this is well defined.
     let mut r = ss.next_random() % total;
-    for j in 0..e.n {
+    for j in 0..n {
         let w = s.acc[j] as u64;
         if r < w {
             return j as u32;

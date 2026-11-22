@@ -24,6 +24,20 @@ Measured: 1.91 transactions per token in plain bytecode (2.09M CU), 0.27 on the 
 (0.36M CU, with `sol_infer_attn_i8`). Details, the program's instructions and mainnet
 costs: `site/docs/llm.html`.
 
+## Scorecard
+
+```bash
+npm run llm:fetch      # also fetches stories15M, its tokenizer and the held-out stories
+npm run llm:eval       # scores stories260K and stories15M, then writes llm/scorecard/README.md
+npm run llm -- eval --ckpt stories15M.bin --tok tokenizer.bin   # one model
+```
+
+`neuron-llm eval` measures a model on the integer path the program runs (the same `step` and
+`logits` code): bits per byte on 300 held-out stories from TinyStories' official validation
+split (float32 alongside, to show what the integer math costs), and how its own stories turn
+out from fixed prompts and seeds. Results go to `llm/scorecard/<model>.json`;
+[`scorecard/README.md`](scorecard/README.md) is the table.
+
 ## Live
 
 ```bash

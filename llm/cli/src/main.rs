@@ -5,12 +5,22 @@
 //!   neuron-llm int     [--prompt TEXT] [--steps N] [--kernel ref|packed]
 //!                      [--temp T --min-p P --seed S]        the integer path the program runs
 //!   neuron-llm compare [--prompt TEXT] [--steps N]          where float and integer diverge
+//!   neuron-llm eval    [--stories N] [--max-chars N] [--no-float]
+//!                                                           the scorecard (llm/scorecard/<model>.json)
 //!
-//! Defaults read llm/weights/stories260K.bin and tok512.bin (see llm/fetch.sh).
+//! Defaults read llm/weights/stories260K.bin and tok512.bin (see llm/fetch.sh); pick another
+//! model with `--ckpt stories15M.bin --tok tokenizer.bin`.
 
 use neuron_llm_core::{
-    host::{convert::convert, decode, float_ref, generate_int, llama2c::Checkpoint, tokenizer::Tokenizer},
-    layout::{Model, Sampling},
+    host::{
+        convert::convert,
+        decode,
+        eval::{float_bits, int_bits, story_stats},
+        float_ref, generate_int,
+        llama2c::Checkpoint,
+        tokenizer::Tokenizer,
+    },
+    layout::{Model, Sampling, DONE_EOS},
     matmul::{Packed, Reference},
 };
 use std::{path::PathBuf, time::Instant};
@@ -76,12 +86,154 @@ fn sha256_hex(bytes: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
+/// Runs `f` over `items` on every core, keeping the order.
+fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let chunk = items.len().div_ceil(threads).max(1);
+    std::thread::scope(|sc| {
+        let f = &f;
+        let jobs: Vec<_> = items.chunks(chunk).map(|c| sc.spawn(move || c.iter().map(f).collect::<Vec<R>>())).collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+    })
+}
+
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+// Fixed prompts and seeds, so every model writes from the same starting points.
+const EVAL_PROMPTS: [&str; 8] = [
+    "Once upon a time",
+    "One day, a little girl named Lily",
+    "Tom and his dog",
+    "The sun was hot and",
+    "There was a big red ball",
+    "Max wanted to fly",
+    "In a small house by the sea",
+    "Ben was sad because",
+];
+const EVAL_SEEDS: [u64; 3] = [1, 2, 3];
+// The live terminal's settings (llm/terminal.cjs).
+const EVAL_TEMP: f64 = 0.8;
+const EVAL_MIN_P: f64 = 0.1;
+
+/// The scorecard: held-out bits per byte (integer path, and float beside it) and what the
+/// model's own stories look like. Writes llm/scorecard/<model>.json.
+fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &Tokenizer) {
+    let blob = convert(ck, tok);
+    let model = Model::parse(&blob).unwrap();
+    let cfg = model.cfg;
+    let (s, kv) = (ck.shape, ck.shape.kv_dim());
+    let params = s.vocab * s.dim + s.n_layers * (2 * s.dim + 2 * s.dim * s.dim + 2 * s.dim * kv + 3 * s.dim * s.hidden) + s.dim;
+
+    // Held-out text: the first N stories of TinyStories' official validation split that are at
+    // most --max-chars long, so the same stories fit every model's context.
+    let n_stories: usize = a.num("--stories", 300);
+    let max_chars: usize = a.num("--max-chars", 700);
+    let text = String::from_utf8_lossy(&read(&weights("TinyStories-valid.txt"))).into_owned();
+    let stories: Vec<&str> = text
+        .split("<|endoftext|>")
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= max_chars)
+        .take(n_stories)
+        .collect();
+    assert_eq!(stories.len(), n_stories, "not enough held-out stories");
+    let toks: Vec<Vec<u16>> = stories.iter().map(|s| tok.encode(s, true).into_iter().map(|t| t as u16).collect()).collect();
+    if let Some(t) = toks.iter().find(|t| t.len() >= cfg.seq_len) {
+        panic!("a held-out story is {} tokens, past this model's context of {}; lower --max-chars", t.len(), cfg.seq_len);
+    }
+    let bytes: usize = toks
+        .iter()
+        .map(|t| decode(&model, t[0] as u32, &t[1..].iter().map(|&x| x as u32).collect::<Vec<_>>()).len())
+        .sum();
+    let n_tokens: usize = toks.iter().map(|t| t.len() - 1).sum();
+    let t0 = Instant::now();
+    let int_total: f64 = par_map(&toks, |t| int_bits(&blob, t, &mut Packed)).iter().sum();
+    eprintln!("held-out, integer path: {:.1} s", t0.elapsed().as_secs_f64());
+    let float_total = if a.0.iter().any(|x| x == "--no-float") {
+        None
+    } else {
+        let t0 = Instant::now();
+        let f: f64 = par_map(&toks, |t| float_bits(ck, t)).iter().sum();
+        eprintln!("held-out, float reference: {:.1} s", t0.elapsed().as_secs_f64());
+        Some(f)
+    };
+
+    // Stories it writes: every prompt with every seed, at the terminal's settings.
+    let max_seq = cfg.seq_len.min(256);
+    let runs: Vec<(usize, u64)> = (0..EVAL_PROMPTS.len()).flat_map(|p| EVAL_SEEDS.iter().map(move |&s| (p, s))).collect();
+    let t0 = Instant::now();
+    let written = par_map(&runs, |&(p, seed)| {
+        let prompt = tok.encode(EVAL_PROMPTS[p], true);
+        let p16: Vec<u16> = prompt.iter().map(|&t| t as u16).collect();
+        let sampling = Sampling { temp_q16: (EVAL_TEMP * 65536.0).round() as u32, min_p_q16: (EVAL_MIN_P * 65536.0).round() as u32, seed };
+        let run = generate_int(&blob, &p16, max_seq, sampling, &mut Packed);
+        let story = format!("{}{}", EVAL_PROMPTS[p], String::from_utf8_lossy(&decode(&model, *prompt.last().unwrap(), &run.tokens)));
+        (p, seed, story, run.done == DONE_EOS)
+    });
+    eprintln!("stories: {:.1} s", t0.elapsed().as_secs_f64());
+    let stats: Vec<_> = written.iter().map(|(_, _, t, ended)| story_stats(t, *ended)).collect();
+    let n = stats.len() as f64;
+    let ended = stats.iter().filter(|s| s.ended).count() as f64 / n;
+    let repeated = stats.iter().map(|s| s.repeated_4grams).sum::<f64>() / n;
+    let words = stats.iter().map(|s| s.words).sum::<usize>() as f64 / n;
+
+    let int_bpb = int_total / bytes as f64;
+    let float_bpb = float_total.map(|f| f / bytes as f64);
+    let samples: Vec<String> = written
+        .iter()
+        .filter(|(_, seed, _, _)| *seed == EVAL_SEEDS[0])
+        .map(|(p, seed, t, _)| format!("    {{\"prompt\": {}, \"seed\": {seed}, \"text\": {}}}", json_str(EVAL_PROMPTS[*p]), json_str(t.trim_end())))
+        .collect();
+    let json = format!(
+        "{{\n  \"model\": {},\n  \"checkpoint_sha256\": \"{}\",\n  \"blob_sha256\": \"{}\",\n  \"blob_bytes\": {},\n  \"params\": {params},\n  \"config\": {{\"dim\": {}, \"hidden\": {}, \"layers\": {}, \"heads\": {}, \"kv_heads\": {}, \"vocab\": {}, \"context\": {}}},\n  \"held_out\": {{\"source\": \"TinyStories-valid.txt, the dataset's official validation split\", \"stories\": {n_stories}, \"max_chars\": {max_chars}, \"bytes\": {bytes}, \"tokens\": {n_tokens}, \"int_bits_per_byte\": {int_bpb:.4}, \"float_bits_per_byte\": {}}},\n  \"stories\": {{\"prompts\": {}, \"seeds\": {}, \"temp\": {EVAL_TEMP}, \"min_p\": {EVAL_MIN_P}, \"max_tokens\": {max_seq}, \"ended_on_their_own\": {ended:.4}, \"repeated_4grams\": {repeated:.4}, \"avg_words\": {words:.1}}},\n  \"samples\": [\n{}\n  ]\n}}\n",
+        json_str(name),
+        sha256_hex(ck_bytes),
+        sha256_hex(&blob),
+        blob.len(),
+        s.dim,
+        s.hidden,
+        s.n_layers,
+        s.n_heads,
+        s.n_kv_heads,
+        s.vocab,
+        s.seq_len,
+        float_bpb.map(|f| format!("{f:.4}")).unwrap_or_else(|| "null".into()),
+        EVAL_PROMPTS.len(),
+        EVAL_SEEDS.len(),
+        samples.join(",\n")
+    );
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scorecard");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join(format!("{name}.json"));
+    std::fs::write(&out, json).unwrap();
+    println!("{name}: {params} parameters, {} bytes on chain", blob.len());
+    println!("  held-out ({n_stories} stories, {bytes} bytes): {int_bpb:.3} bits per byte on the integer path{}", float_bpb.map(|f| format!(", {f:.3} in float")).unwrap_or_default());
+    // Rounded half away from zero, like the scorecard table (llm/scorecard.cjs).
+    println!("  its own stories ({} written): {}% ended on their own, {:.1}% repeated 4-word runs, {} words on average", stats.len(), (ended * 100.0).round(), repeated * 100.0, words.round());
+    println!("  wrote {}", out.display());
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let a = Args(argv);
-    let ck = Checkpoint::parse(&read(&weights("stories260K.bin"))).expect("checkpoint");
-    let tok = Tokenizer::parse(&read(&weights("tok512.bin")), ck.shape.vocab).expect("tokenizer");
+    let ck_name = a.get("--ckpt").unwrap_or("stories260K.bin").to_string();
+    let ck_bytes = read(&weights(&ck_name));
+    let ck = Checkpoint::parse(&ck_bytes).expect("checkpoint");
+    let tok = Tokenizer::parse(&read(&weights(a.get("--tok").unwrap_or("tok512.bin"))), ck.shape.vocab).expect("tokenizer");
+    let stem = ck_name.trim_end_matches(".bin").to_string();
     let prompt_text = a.get("--prompt").unwrap_or("");
     let prompt = tok.encode(prompt_text, true);
     let steps: usize = a.num("--steps", 256);
@@ -96,7 +248,7 @@ fn main() {
             println!();
         }
         "convert" => {
-            let out = a.get("--out").map(PathBuf::from).unwrap_or_else(|| weights("stories260K.nllm"));
+            let out = a.get("--out").map(PathBuf::from).unwrap_or_else(|| weights(&format!("{stem}.nllm")));
             let blob = convert(&ck, &tok);
             Model::parse(&blob).expect("converted blob parses");
             std::fs::write(&out, &blob).unwrap();
@@ -154,7 +306,7 @@ fn main() {
             // the weights), session size and token offset, prompt tokens, and the vocabulary.
             let blob = convert(&ck, &tok);
             let model = Model::parse(&blob).unwrap();
-            let out = weights("stories260K.nllm");
+            let out = weights(&format!("{stem}.nllm"));
             std::fs::write(&out, &blob).unwrap();
             let lay = neuron_llm_core::layout::SessionLayout::new(&model.cfg, steps).expect("--steps fits the model's context");
             // Pieces as raw bytes: some are single bytes of a multi-byte character.
@@ -181,6 +333,7 @@ fn main() {
                 vocab.join(",")
             );
         }
-        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info [--prompt TEXT] [--steps N]"),
+        "eval" => eval(&a, &stem, &ck_bytes, &ck, &tok),
+        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval [--ckpt FILE --tok FILE] [--prompt TEXT] [--steps N]"),
     }
 }

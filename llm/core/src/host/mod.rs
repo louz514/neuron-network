@@ -2,6 +2,7 @@
 //! float reference, convert to the on-chain int8 format, and run the integer path.
 
 pub mod convert;
+pub mod eval;
 pub mod float_ref;
 pub mod llama2c;
 pub mod tokenizer;
