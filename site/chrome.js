@@ -28,6 +28,7 @@
     ["Explorer", "explorer/"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
+    ["X", "https://x.com/NeuronNetworkAI"],
   ];
   const mark = `<img class="brand__mark" src="${root}brand/neuron-mark.png" width="215" height="202" alt="">`;
 
@@ -57,7 +58,9 @@
         <div class="wrap foot__in">
           <a class="brand brand--small" href="${home}">${mark}Neuron Network</a>
           <nav class="foot__links" aria-label="Footer">
-            ${FOOT_LINKS.map(([label, href]) => `<a href="${root}${href}">${label}</a>`).join("\n            ")}
+            ${FOOT_LINKS.map(([label, href]) => href.startsWith("https://")
+              ? `<a href="${href}" rel="me noopener" aria-label="Neuron Network on ${label}">${label}</a>`
+              : `<a href="${root}${href}">${label}</a>`).join("\n            ")}
           </nav>
           <p>&copy; ${new Date().getFullYear()} Neuron Network · In development</p>
         </div>
