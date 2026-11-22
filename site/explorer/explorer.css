@@ -20,7 +20,7 @@
 .endpoint-form { display: grid; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
 @media (min-width: 820px) { .endpoint-form { grid-template-columns: 1.3fr 1fr 1fr auto; align-items: end; } }
 .endpoint-form label { display: grid; gap: 6px; font-size: 14px; font-weight: 500; }
-.endpoint-form input, .endpoint-form select, .search input { font: inherit; min-height: var(--target); padding: 0 var(--space-4); border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg); color: var(--text); min-width: 0; }
+.endpoint-form input, .endpoint-form select, .search input { font: inherit; min-height: var(--target); padding: 0 var(--space-4); border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); min-width: 0; }
 .endpoint-form input:focus-visible, .endpoint-form select:focus-visible, .search input:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 
 .explorer__main { padding-top: 24px; padding-bottom: 72px; min-height: 60vh; }
@@ -32,12 +32,34 @@
 .ex-title h1 { font-size: clamp(26px, 3vw, 32px); margin: 0; }
 .ex-title .mono { font-size: 0.9rem; color: var(--muted); word-break: break-all; }
 
+/* The Neuron LLM's own activity, first on the home screen wherever it's deployed. */
+.ex-lead { max-width: 62ch; margin: -6px 0 20px; color: var(--muted); }
+.ex-cards { display: grid; gap: 12px; margin-bottom: 20px; }
+@media (min-width: 820px) { .ex-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.ex-card { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--text); text-decoration: none; min-width: 0; transition: border-color var(--fast) var(--ease); }
+.ex-card:hover { border-color: var(--brand); }
+.ex-card__k { font-size: 13px; color: var(--muted); font-weight: 500; }
+.ex-card strong { font-weight: 500; }
+.ex-card .mono { color: var(--faint); }
+.ex-sub { font-size: 17px; margin: 28px 0 12px; }
+.ex-quote { margin: 0 0 20px; padding: 14px 18px; border-left: 3px solid var(--brand); background: var(--surface); border-radius: var(--radius-md); }
+.ex-quote p { margin: 0 0 6px; font-size: 1.05rem; line-height: 1.6; }
+.ex-quote footer { font-size: 13px; color: var(--muted); }
+.said { color: var(--muted); font-style: italic; }
+.story { margin: 0 0 8px; font-size: 1.02rem; line-height: 1.7; white-space: pre-wrap; }
+
 .stats-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 28px; }
 @media (min-width: 820px) { .stats-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px 16px; min-width: 0; }
 .stat dt { font-size: 13px; color: var(--muted); font-weight: 500; }
 .stat dd { margin: 4px 0 0; font: 600 22px var(--mono); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stat dd.small { font: 600 0.88rem var(--mono); }
+/* Phones: two stats per row, so the big numbers step down to fit "19,972,216,570" whole, and
+   the small ones (version, genesis hash) wrap instead of being cut. */
+@media (max-width: 520px) {
+  .stat dd { font-size: 15px; }
+  .stat dd.small { white-space: normal; overflow-wrap: anywhere; }
+}
 
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin-bottom: 20px; overflow: hidden; }
 .panel__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); }
@@ -60,6 +82,11 @@
 .mono { font-family: var(--mono); font-size: 0.86rem; }
 a.mono, .ex-table a { text-decoration: none; }
 a.mono:hover, .ex-table a:hover { text-decoration: underline; }
+/* Touch screens (Fitts): links in tables and lists are 44px tall; the negative margin eats
+   the cell's own padding, so rows don't grow. */
+@media (pointer: coarse) {
+  .ex-table td a, .kvs dd a { display: inline-flex; align-items: center; min-height: var(--target); margin-block: -10px; }
+}
 
 .pill { display: inline-block; padding: 2px var(--space-2); border-radius: var(--radius-sm); font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid transparent; }
 .pill--ok { color: var(--accent); border-color: rgba(20, 241, 149, 0.4); }
@@ -84,6 +111,8 @@ details.panel[open] > summary::before { content: "▾ "; }
 
 .notice { border: 1px solid var(--border); border-left: 3px solid var(--danger); background: var(--surface); border-radius: var(--radius-md); padding: 14px 18px; }
 .notice p:last-child { margin: 0; }
+.notice__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.notice__tech { margin-top: var(--space-3); font-size: 14px; color: var(--muted); }
 .empty { color: var(--muted); padding: 18px; }
 .refresh { display: inline-flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); }
 .refresh input { accent-color: var(--brand); }

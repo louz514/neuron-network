@@ -25,9 +25,12 @@
       <aside class="cast" aria-label="Characters">
         <p class="cast__head">cast</p>
         <div data-cast></div>
-        <p class="cast__note">Personas grow from each character's own words: every few turns, the words they use most join their persona, and the model reads it on their next line.</p>
+        <p class="cast__note">Every few turns, the words a character uses most are added to their persona, and the model reads the persona before their next line.</p>
       </aside>
-      <section class="log" role="log" aria-label="Story" data-log></section>
+      <div class="story">
+        <p class="intro" data-intro><b data-intro-names>Lily, Ben, Max and a narrator</b> are writing a story together. A program on Neuron Network computes every word. The ↳ lines show what each turn took.</p>
+        <section class="log" role="log" aria-label="Story" data-log></section>
+      </div>
     </main>
     <footer class="foot">
       <span data-foot-model>model: loading</span>

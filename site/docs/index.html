@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <title>Overview · Neuron docs</title>
-  <meta name="description" content="Neuron Network is building the first LLM that runs entirely on Solana. Docs for the SVM rollup with native inference, allowances, receipts and the agent plugin.">
+  <meta name="description" content="Neuron Network is building the first LLM that runs entirely on Solana. Docs for Neuron Network (our SVM rollup with native inference), allowances, receipts and the agent plugin.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -22,47 +22,47 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Get started</p>
       <h1>Neuron Network docs</h1>
-      <p class="lead">Neuron Network is building the first LLM that runs entirely on Solana: its weights stored in Solana accounts, every word it writes computed by Solana programs, so anyone can check exactly what answered.</p>
-      <p>To get there, we built an SVM rollup with <code>sol_infer</code>, native integer matrix math for running models on chain (<a href="rollup.html">Rollup &amp; sol_infer</a>). On top of it, assistants get a wallet with enforceable spending rules and a verifiable record of everything they do, with Solana holding the money, the rules and the proof.</p>
+      <p class="lead">We're building the first LLM that runs entirely on Solana. Its weights are stored in Solana accounts and Solana programs compute every word it writes, so anyone can check what produced an answer.</p>
+      <p>To get there, we built <a href="rollup.html">Neuron Network</a>, a chain made from Solana's own software (an SVM rollup), and added <code>sol_infer</code>, which runs a model's integer matrix math natively. On top of that, an assistant gets a wallet with spending rules it can't break, plus a record of everything it does that anyone can verify. Both live on Solana.</p>
 
       <div class="callout callout--warn">
-        <p><strong>In development. Here's what's public and what isn't yet.</strong></p>
+        <p><strong>Still in development.</strong> Some parts are public and some aren't yet.</p>
         <ul>
           <li><strong>The Neuron LLM is on Solana devnet,</strong> Solana's public test network. Anyone can look up its transactions (<a href="llm.html">Neuron LLM</a>).</li>
-          <li><strong>The Neuron rollup runs on our own servers for now.</strong> The <a href="../terminal/">terminal</a> on this site is live from it, around the clock: every word is computed on chain as you watch. It isn't a public network yet, so you can't connect a wallet or send it transactions. The rollup speed figures were measured on our test machine. You can run your own copy with the <a href="quickstart.html">Quickstart</a>.</li>
+          <li><strong>Neuron Network runs on our own servers for now.</strong> The <a href="../terminal/">terminal</a> on this site runs on it around the clock, and every word is computed on chain as you watch. It isn't a public network yet, so you can't connect a wallet or send it transactions. Its speed figures were measured on our test machine. You can run your own copy with the <a href="quickstart.html">Quickstart</a>.</li>
           <li><strong>Nothing is on mainnet,</strong> so no real money is involved, and program IDs may change when it is.</li>
         </ul>
-        <p class="callout__tech">Technically: each rollup is a single <code>neuron-node</code> whose RPC listens only on its own server. The terminal's server streams the story feed, which this site proxies at <code>/feed</code>. The Solana side of our tests is <code>solana-test-validator</code>.</p>
+        <p class="callout__tech">Technically: each copy of Neuron Network is a single <code>neuron-node</code> whose RPC listens only on its own server. The terminal's server streams the story feed, which this site proxies at <code>/feed</code>. The Solana side of our tests is <code>solana-test-validator</code>.</p>
       </div>
 
       <h2 id="layers">Two layers on Solana</h2>
       <div class="diagram">  Agents (Neuron Agent, any runtime)  SDK + plugin: pay, pause, receipts
              │
-  Neuron rollup (our SVM chain)       fast agent actions + sol_infer inference
+  Neuron Network (our SVM rollup)     fast agent actions + sol_infer inference
              │  posts checkpoints
   Solana mainnet                      money, rules and proof:
                                       allowance · receipts · settlement</div>
       <ul>
-        <li><strong>Programs on Solana</strong> are the trust anchor. <code>neuron_allowance</code> holds an assistant's money and enforces its rules, <code>neuron_receipts</code> anchors its receipts, and <code>neuron_settlement</code> records the rollup's checkpoints. They work on their own, without the rollup.</li>
-        <li><strong>The Neuron rollup</strong> is our own SVM chain, built on Anza's <code>solana-svm</code>. Solana programs run on it unchanged, and it adds <code>sol_infer</code>, native integer matrix math for on-chain inference. It settles back to Solana through <code>neuron_settlement</code>.</li>
+        <li><strong>Programs on Solana</strong> hold everything that has to be trusted. <code>neuron_allowance</code> holds an assistant's money and enforces its rules, <code>neuron_receipts</code> anchors its receipts, and <code>neuron_settlement</code> records Neuron Network's checkpoints. They work on their own, without Neuron Network.</li>
+        <li><strong>Neuron Network</strong> is our own SVM chain (a rollup), built on Anza's <code>solana-svm</code>. Solana programs run on it unchanged, and it adds <code>sol_infer</code>, native integer matrix math for on-chain inference. It settles back to Solana through <code>neuron_settlement</code>.</li>
         <li><strong>The SDK and the agent plugin</strong> connect agents to both, so an assistant pays within its allowance, stops when paused and receipts every model and tool call.</li>
       </ul>
 
       <h2 id="status">What's built</h2>
       <p>"Not public yet" means it's built and tested, but so far it only runs on machines we operate, and you can't use it directly.</p>
-      <table>
+      <table class="table--status">
         <thead><tr><th>Component</th><th>What it does</th><th>Status</th></tr></thead>
         <tbody>
           <tr><td><a href="llm.html"><code>neuron_llm</code></a></td><td>The LLM: weights in a Solana account, every token computed by the program</td><td><span class="status status--built">On devnet · verified</span></td></tr>
           <tr><td><code>neuron_allowance</code></td><td>USDC vault per assistant, spend rules, ask-first requests, Pause</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><code>neuron_receipts</code></td><td>Batched receipt roots, hash chain, on-chain proof checks</td><td><span class="status status--built">Built · tested</span></td></tr>
-          <tr><td><code>neuron_settlement</code></td><td>Rollup checkpoints, challenge window, rewind</td><td><span class="status status--built">Built · tested</span></td></tr>
+          <tr><td><code>neuron_settlement</code></td><td>Neuron Network checkpoints, challenge window, rewind</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td>TypeScript SDK</td><td>Program clients, receipts and proofs, money, events</td><td><span class="status status--built">Built · not published</span></td></tr>
           <tr><td>Agent plugin</td><td>Pause, pay-before-run and receipts for Neuron Agent assistants</td><td><span class="status status--local">Built · not public yet</span></td></tr>
-          <tr><td><a href="rollup.html">Neuron rollup</a></td><td>The faster network Neuron's AI runs on: Solana programs run unchanged, and it checkpoints to Solana (one node: sequencer, RPC, replay, settlement poster)</td><td><span class="status status--local">Built · not public yet</span></td></tr>
-          <tr><td><a href="../terminal/">Neuron Terminal</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our rollup server</span></td></tr>
+          <tr><td><a href="rollup.html">Neuron Network</a></td><td>Our own chain. Solana programs run on it unchanged, and it posts checkpoints to Solana (one node: sequencer, RPC, replay, settlement poster)</td><td><span class="status status--local">Built · not public yet</span></td></tr>
+          <tr><td><a href="../terminal/">Neuron Terminal</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our servers</span></td></tr>
           <tr><td><a href="../explorer/">Neuron Explorer</a></td><td>Blocks, transactions and accounts, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
-          <tr><td><a href="rollup.html#bridge">Bridge</a></td><td>Move USDC and SOL between Solana and the rollup; withdrawals proven against settled state roots</td><td><span class="status status--local">Built · not public yet</span></td></tr>
+          <tr><td><a href="rollup.html#bridge">Bridge</a></td><td>Move USDC and SOL between Solana and Neuron Network; withdrawals proven against settled state roots</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="security.html#private-payments">Private payments</a></td><td>Hide amounts and balances with Solana Privacy Rings, rules proven in a circuit</td><td><span class="status status--planned">Planned · rail in place</span></td></tr>
           <tr><td>Fraud proofs</td><td>Prove a checkpoint wrong by re-executing a block</td><td><span class="status status--planned">Planned</span></td></tr>
           <tr><td>Neuron app</td><td>The consumer app: sign up, add money, hire an assistant</td><td><span class="status status--planned">Planned</span></td></tr>
@@ -71,12 +71,12 @@
 
       <h2 id="start">Where to go next</h2>
       <div class="cards cards--docs cards--3">
-        <a class="card" href="quickstart.html"><h3>Quickstart</h3><p>Build everything, run the tests, and run your own copy of the rollup.</p></a>
-        <a class="card" href="concepts.html"><h3>How it works</h3><p>Allowances, ask-first requests, receipts and settlement, explained.</p></a>
+        <a class="card" href="quickstart.html"><h3>Quickstart</h3><p>Build everything, run the tests, and run your own copy of Neuron Network.</p></a>
+        <a class="card" href="concepts.html"><h3>How it works</h3><p>How allowances, ask-first requests, receipts and settlement work.</p></a>
         <a class="card" href="agent.html"><h3>Agent plugin</h3><p>Give a Neuron Agent assistant an allowance and receipts with one config file.</p></a>
         <a class="card" href="sdk.html"><h3>TypeScript SDK</h3><p>Build receipts, verify proofs and read events from your own code.</p></a>
         <a class="card" href="programs.html"><h3>Programs reference</h3><p>Every instruction, account and error, generated from the IDLs.</p></a>
-        <a class="card" href="security.html"><h3>Security &amp; trust model</h3><p>What's enforced, what's proven, and what isn't yet.</p></a>
+        <a class="card" href="security.html"><h3>Security &amp; trust model</h3><p>What the system enforces and proves today, and what it doesn't yet.</p></a>
       </div>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>

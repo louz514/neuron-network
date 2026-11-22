@@ -51,11 +51,17 @@
 .prose .eyebrow { margin-bottom: var(--space-3); color: var(--brand); }
 .prose ul, .prose ol { padding-left: 1.3em; }
 .prose li + li { margin-top: 0.3em; }
-.prose code { background: var(--tint); border: 1px solid var(--border); border-radius: 6px; padding: 0.08em 0.35em; }
+/* Inline code may break anywhere, so a long command or address never widens the page. */
+.prose code { background: var(--tint); border: 1px solid var(--border); border-radius: 6px; padding: 0.08em 0.35em; overflow-wrap: anywhere; }
 .prose pre { position: relative; background: var(--code-bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-4); overflow-x: auto; font: 14px/1.65 var(--mono); }
 .prose pre code { background: none; border: 0; padding: 0; color: inherit; font-size: inherit; }
+/* The copy button sits in the code block's top-right corner, in a band of its own so it
+   never covers the code. */
 .has-copy { position: relative; }
-.prose .copy { position: absolute; right: var(--space-3); margin-top: var(--space-3); z-index: 1; }
+.prose .copy { position: absolute; right: var(--space-3); margin-top: var(--space-2); z-index: 1; }
+.prose .copy + pre { padding-top: calc(28px + var(--space-4)); }
+@media (pointer: coarse) { .prose .copy + pre { padding-top: calc(var(--target) + var(--space-3)); } }
+.prose .swipe { margin: 0 0 var(--space-2); color: var(--muted); }
 .prose figure { margin: 1.2em 0; }
 
 .anchor { margin-left: var(--space-2); opacity: 0; color: var(--faint); text-decoration: none; font-weight: 400; }
@@ -65,6 +71,25 @@ table { width: 100%; border-collapse: collapse; font-size: 15px; display: block;
 th, td { text-align: left; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; white-space: nowrap; }
 td code { white-space: nowrap; }
+/* Phones: tables fit the screen instead of hiding columns off to the side. Code in a cell
+   wraps, cells get tighter, and a status pill can wrap onto two lines. */
+@media (max-width: 640px) {
+  table { font-size: 14px; }
+  th, td { padding: var(--space-2); }
+  th:first-child, td:first-child { padding-left: 0; }
+  th { white-space: normal; }
+  td code { white-space: normal; overflow-wrap: break-word; }
+  .status { white-space: normal; }
+  /* A status table (name, what it does, status) becomes one block per row: the name and its
+     status on one line, what it does underneath, so the status is never the part cut off. */
+  .table--status thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .table--status tbody { display: block; }
+  .table--status tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+  .table--status td { padding: 0; border: 0; }
+  .table--status td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; color: var(--muted); }
+  .table--status td:nth-child(3) { grid-column: 2; grid-row: 1; }
+  .table--status .status { white-space: nowrap; }
+}
 
 /* Callouts: pink for notes, orange for "in progress / take care", green for done. */
 .callout { border: 1px solid var(--border); border-left: 3px solid var(--brand); background: var(--surface); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); margin: 1.2em 0; }
@@ -88,7 +113,7 @@ td code { white-space: nowrap; }
 .ref table { margin-bottom: 0; }
 .ref__label { margin: var(--space-3) 0 var(--space-1); font-size: 12px; letter-spacing: 0.04em; font-weight: 500; color: var(--faint); }
 .params { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.type { font: 13px var(--mono); color: var(--accent); }
+.type { font: 13px var(--mono); color: var(--accent); overflow-wrap: anywhere; }
 .flag { display: inline-block; font-size: 12px; font-weight: 500; padding: 1px 7px; border-radius: var(--radius-sm); background: var(--brand-soft); color: var(--brand); }
 
 .diagram { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-4); font: 14px/1.5 var(--mono); white-space: pre; overflow-x: auto; color: var(--text); }

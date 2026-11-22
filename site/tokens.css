@@ -12,21 +12,25 @@
 
 :root {
   /* Palette (board v1.0), each with its role */
-  --color-primary: #e88ccb;        /* Neuron Pink, primary: brand, primary buttons, the rollup */
+  --color-primary: #e88ccb;        /* Neuron Pink, primary: brand, primary buttons, Solana */
   --color-secondary: #9945ff;      /* Solana Purple, secondary */
-  --color-accent: #14f195;         /* Solana Green, accent: Solana, done / verified / success */
+  --color-accent: #14f195;         /* Solana Green, accent: Neuron Network, done / verified / live */
   --color-action: #ff5a3c;         /* Launch Orange, action: what's happening now, errors */
   --color-text-primary: #faf7f2;   /* Bone, neutral */
   --color-background: #0b0a0f;     /* Deep Black, background */
   --gradient-core: linear-gradient(90deg, #9945ff 0%, #e88ccb 38%, #ff5a3c 66%, #14f195 100%); /* digital / marketing: at most once per page */
 
-  /* Derived from the palette: a lifted card surface, the board's thin mauve card border, and
-     Bone stepped down for secondary and faint text (both pass WCAG AA on Deep Black). */
+  /* Derived from the palette: a lifted card surface, the board's thin mauve card border, a
+     stronger border for form fields, and Bone stepped down for secondary and faint text.
+     Contrast (WCAG): secondary 8.2:1 and faint 5.1:1 on Deep Black, faint 4.6:1 on
+     surface-2, so both pass AA for body text; the field border is 3.3:1 or more, past the 3:1 that
+     a control's edge needs. The card border is decorative and stays faint. */
   --color-surface: #121016;
   --color-surface-2: #18151d;
   --color-border: #2a2230;
+  --color-border-strong: #6e6276;
   --color-text-secondary: #aba5ad;
-  --color-text-faint: #78717b;
+  --color-text-faint: #867f89;
   --color-primary-hover: #f0a8d9;
   --color-primary-soft: rgba(232, 140, 203, 0.12);
   --color-accent-soft: rgba(20, 241, 149, 0.10);
@@ -65,6 +69,7 @@
   --muted: var(--color-text-secondary);
   --faint: var(--color-text-faint);
   --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
   --brand: var(--color-primary);
   --brand-strong: var(--color-primary-hover);
   --brand-ink: var(--color-background);

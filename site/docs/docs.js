@@ -15,8 +15,8 @@
       ["TypeScript SDK", "sdk.html"],
       ["Programs reference", "programs.html"],
     ]},
-    { group: "Neuron rollup", items: [
-      ["Rollup & sol_infer", "rollup.html"],
+    { group: "Neuron Network", items: [
+      ["Neuron Network (the rollup)", "rollup.html"],
     ]},
     { group: "Trust", items: [
       ["Security & trust model", "security.html"],
@@ -74,6 +74,18 @@
     nav.innerHTML = `${prev ? `<a href="${prev[1]}"><span>Previous</span>${prev[0]}</a>` : "<span></span>"}${next ? `<a class="pager__next" href="${next[1]}"><span>Next</span>${next[0]}</a>` : ""}`;
     main.append(nav);
   }
+
+  // Identifiers in table cells (neuron_settlement, challenge_window_slots) may break after an
+  // underscore, so on phones a table fits by wrapping a name at a word, never mid-word.
+  document.querySelectorAll(".prose td code").forEach((code) => {
+    if (code.children.length || !code.textContent.includes("_")) return;
+    const parts = code.textContent.split("_");
+    code.textContent = "";
+    parts.forEach((part, i) => {
+      code.append(i < parts.length - 1 ? `${part}_` : part);
+      if (i < parts.length - 1) code.append(document.createElement("wbr"));
+    });
+  });
 
   // Copy buttons on code blocks.
   document.querySelectorAll(".prose pre").forEach((pre) => {

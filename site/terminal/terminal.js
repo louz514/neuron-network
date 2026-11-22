@@ -6,7 +6,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
   const FEED = LOCAL ? "http://127.0.0.1:4174/feed" : "/feed";
-  const LIVE_LABEL = LOCAL ? "live · on your computer" : "live · Neuron rollup";
+  const LIVE_LABEL = LOCAL ? "live · on your computer" : "live · Neuron Network";
   const log = $("[data-log]");
   const castEl = $("[data-cast]");
   const status = $("[data-status]");
@@ -34,6 +34,15 @@
       p.textContent = text;
       log.append(p);
     });
+  }
+
+  /** "Lily, Ben, Max and a narrator", from the cast the feed announces. */
+  function renderIntro() {
+    const el = $("[data-intro-names]");
+    const names = [...cast.values()].filter((c) => c.id !== "narrator").map((c) => c.handle.charAt(0).toUpperCase() + c.handle.slice(1));
+    if (!el || !names.length) return;
+    const all = cast.has("narrator") ? [...names, "a narrator"] : names;
+    el.textContent = all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0];
   }
 
   function renderCast() {
@@ -77,6 +86,7 @@
         cast.clear();
         for (const c of ev.cast) cast.set(c.id, { ...c, speaking: false });
         renderCast();
+        renderIntro();
         showModel(ev.model, ev.chain);
         sys(`model ${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes)`);
         sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`);
@@ -151,7 +161,7 @@
       case "chain": {
         // The driver starts a fresh rollup chain now and then; the story carries on.
         refreshCast(ev);
-        sys(`fresh rollup chain #${ev.chain}: the model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on`);
+        sys(`Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on`);
         break;
       }
       case "skip": {
@@ -186,6 +196,7 @@
     }
     if (ev.model) showModel(ev.model, ev.chain);
     renderCast();
+    renderIntro();
   }
 
   function setMode(mode, label) {

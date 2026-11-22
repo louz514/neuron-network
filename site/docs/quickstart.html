@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <title>Quickstart · Neuron docs</title>
-  <meta name="description" content="Build Neuron Network, run its tests, and run your own copy of the Neuron rollup.">
+  <meta name="description" content="Build Neuron Network, run its tests, and run your own copy of Neuron Network.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -22,7 +22,7 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Get started</p>
       <h1>Quickstart</h1>
-      <p class="lead">Build the programs, run the test suites, and run your own copy of the Neuron rollup on your computer. Ordinary Solana tools can talk to it. All commands run from the repository root.</p>
+      <p class="lead">Build the programs, run the test suites, and run your own copy of Neuron Network on your computer. Ordinary Solana tools can talk to it. All commands run from the repository root.</p>
 
       <h2 id="prerequisites">Prerequisites</h2>
       <table>
@@ -43,15 +43,15 @@ anchor test         # local validator: programs, SDK and plugin tests</code></pr
       <p><code>anchor test</code> starts a validator, loads the three programs as upgradeable (the provider wallet is their upgrade authority, like a real deploy), refreshes the IDLs in <code>sdk/idl</code>, builds the agent plugin and runs every suite.</p>
       <div class="callout"><p><strong>Why the Rust 1.84 pin?</strong> Solana's SBF compiler ships Cargo 1.84, which can't build edition-2024 crates, so the program crates declare <code>rust-version = "1.84"</code> and the lockfile is resolved for it. If you refresh it, run <code>CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update</code>, then <code>cargo update -p blake3 --precise 1.8.2</code>.</p></div>
 
-      <h2 id="rollup-tests">Test the rollup</h2>
+      <h2 id="rollup-tests">Test Neuron Network</h2>
 <pre><code>npm run rollup:build-programs   # the sol_infer demo program
 npm run rollup:test             # sequencer and node: blocks, sol_infer, RPC, replay, security
 npm run rollup:smoke            # real @solana/web3.js, spl-token and Anchor against a live node</code></pre>
-      <p>The rollup test suite includes <code>neuron_allowance</code> running unchanged on the rollup, the bytecode-vs-<code>sol_infer</code> cost comparison (run with <code>-- --nocapture</code> to see it) and a regression test for every security finding.</p>
+      <p>The Neuron Network test suite includes <code>neuron_allowance</code> running unchanged on it, the bytecode-vs-<code>sol_infer</code> cost comparison (run with <code>-- --nocapture</code> to see it) and a regression test for every security finding.</p>
 
-      <h2 id="node">Run the rollup on your computer</h2>
+      <h2 id="node">Run Neuron Network on your computer</h2>
 <pre><code>npm run rollup:node</code></pre>
-      <p>This gives you a private copy of the Neuron rollup for development. Only your computer can reach it, it starts with no history, and its SOL is play money from a built-in faucet. It's the same software we run the rollup on; it just isn't connected to anyone else's.</p>
+      <p>This gives you a private copy of Neuron Network for development. Only your computer can reach it, it starts with no history, and its SOL is play money from a built-in faucet. It's the same software we run Neuron Network on; it just isn't connected to anyone else's.</p>
       <p>This starts <code>neuron-node</code> with <code>rollup/node/dev.toml</code>: JSON-RPC on <code>http://127.0.0.1:8999</code>, the WebSocket on port 9000, and blocks every 400 ms when there's work. The faucet and genesis funds come from your Solana CLI wallet. The dev config ships with SPL Token and the ATA program at genesis; uncomment <code>neuron_allowance</code> in it after <code>anchor build</code>.</p>
       <p>Solana tools work against it unchanged:</p>
 <pre><code>solana -u http://127.0.0.1:8999 cluster-version
@@ -60,7 +60,7 @@ solana -u http://127.0.0.1:8999 transfer &lt;address&gt; 0.1 --allow-unfunded-re
 <pre><code>import { Connection } from "@solana/web3.js";
 const connection = new Connection("http://127.0.0.1:8999", "confirmed");
 console.log(await connection.getSlot());</code></pre>
-      <p>To check a chain's history at any time, re-execute it from genesis: <code>neuron-node replay --data-dir rollup/target/dev-chain</code>. See <a href="rollup.html">Rollup &amp; sol_infer</a> for configuration, settlement and limits.</p>
+      <p>To check a chain's history at any time, re-execute it from genesis: <code>neuron-node replay --data-dir rollup/target/dev-chain</code>. See <a href="rollup.html">Neuron Network</a> for configuration, settlement and limits.</p>
 
       <h2 id="site">Preview the website</h2>
 <pre><code>npm run site        # http://localhost:4173 (docs at /docs/)</code></pre>

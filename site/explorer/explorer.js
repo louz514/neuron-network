@@ -1,6 +1,7 @@
-// Neuron Explorer: a dependency-free block explorer for the Neuron rollup (and any
-// Solana-compatible RPC). Neuron accounts, instructions and events are decoded from
-// the program IDLs in ./idl. Everything from the RPC is escaped before rendering.
+// Neuron Explorer: a dependency-free block explorer for Solana devnet, Neuron Network and any
+// Solana-compatible RPC. It opens on devnet, on the Neuron LLM's own transactions. Neuron
+// accounts, instructions and events are decoded from the program IDLs in ./idl, and the LLM
+// program (native, no IDL) by hand. Everything from the RPC is escaped before rendering.
 (() => {
   "use strict";
 
@@ -71,13 +72,13 @@
   const session = safeStore("sessionStorage");
 
   // ---------------------------------------------------------------- RPC
-  // Run locally, the explorer reads the local rollup. On the public site it reads Solana devnet,
-  // where the LLM program runs, so the first screen works without a node.
+  // The explorer opens on Solana devnet, Solana's public test network, where the Neuron LLM
+  // runs, on the public site and on your own computer alike, so the first screen shows real
+  // Neuron transactions without a node. A local Neuron Network is one click away.
   const LOCAL_ROLLUP = "http://127.0.0.1:8999";
   const LOCAL_VALIDATOR = "http://127.0.0.1:8899";
   const DEVNET = "https://api.devnet.solana.com";
-  const ON_LOCALHOST = ["localhost", "127.0.0.1", ""].includes(location.hostname);
-  const DEFAULT_ENDPOINT = ON_LOCALHOST ? LOCAL_ROLLUP : DEVNET;
+  const DEFAULT_ENDPOINT = DEVNET;
   const isLocalUrl = (url) => /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(url);
   /** URLs that carry credentials (?api-key=…, user:pass@) are kept for this tab only, never in localStorage. */
   const hasCredentials = (url) => {
@@ -158,6 +159,148 @@
       } catch { /* explorer still works without decoding */ }
     }));
   }
+  // ---------------------------------------------------------------- the Neuron LLM program
+  // A native program with no IDL, decoded here. Its devnet address is fixed. On a Neuron Network
+  // chain it's set at genesis, so the explorer also recognizes it by what it does: the summary
+  // line every Step logs, the model it describes when it's locked, or an account it owns.
+  const LLM_DEVNET = "BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt";
+  const LLM_DEVNET_MODEL = "CutfHeMxCDB9ytiA9XrVRBepzjTmH42HPXtrpWrQJs7S";
+  const LLM_DEVNET_STORY = "4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1";
+  const llm = new Set([LLM_DEVNET]);
+  Object.assign(LABELS, { [LLM_DEVNET]: "Neuron LLM", [LLM_DEVNET_MODEL]: "Neuron LLM model", [LLM_DEVNET_STORY]: "First story on devnet" });
+  const learnLlm = (id) => {
+    if (!id) return;
+    llm.add(id);
+    LABELS[id] ||= "Neuron LLM";
+  };
+  // Instruction = first byte (rollup/programs/neuron_llm/src/lib.rs).
+  const LLM_IX = {
+    0: ["InitModel", "Create the model account", ["model", "authority"]],
+    1: ["WriteModel", "Upload part of the model", ["model", "authority"]],
+    2: ["FinalizeModel", "Check the model and lock it for good", ["model", "authority"]],
+    3: ["StartSession", "Start a story", ["session", "model", "authority"]],
+    4: ["Step", "Write the next words", ["session", "model"]],
+  };
+  const LLM_SUMMARY = /^units (\d+) tokens (\d+) pos (\d+) done (\d+)$/;
+  const LLM_NOT_TEXT = /^(sha256 [0-9a-f]{64}|Neuron LLM model: .*|prof\|.*)$/;
+
+  /** What the LLM program logged in one transaction: the word pieces it wrote, in order, and
+   *  its Step summary. Learns the program's address from the summary line on the way. */
+  function llmSaid(logs) {
+    const frames = (fn) => {
+      const stack = [];
+      for (const line of logs || []) {
+        let m;
+        if ((m = /^Program (\w+) invoke \[\d+\]/.exec(line))) stack.push(m[1]);
+        else if (/^Program \w+ (success|failed)/.test(line)) stack.pop();
+        else if (line.startsWith("Program log: ")) fn(stack[stack.length - 1], line.slice(13));
+      }
+    };
+    frames((id, msg) => { if (LLM_SUMMARY.test(msg) || /^Neuron LLM model: /.test(msg)) learnLlm(id); });
+    let text = "", tokens = 0, done = 0, step = false;
+    frames((id, msg) => {
+      if (!llm.has(id)) return;
+      const m = LLM_SUMMARY.exec(msg);
+      if (m) { step = true; tokens += Number(m[2]); done = Number(m[4]); }
+      else if (!LLM_NOT_TEXT.test(msg)) text += msg;
+    });
+    return step || text ? { text, tokens, done } : null;
+  }
+
+  function decodeLlmIx(out, data, accountKeys) {
+    out.neuron = true;
+    const def = LLM_IX[data[0]];
+    if (!def) { out.name = `instruction ${data[0] ?? "?"}`; return out; }
+    [out.name, out.plain] = def;
+    out.accounts = accountKeys.map((key, i) => ({ key, name: def[2][i] }));
+    try {
+      const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      if (data[0] === 0) out.args = { size: `${dv.getUint32(1, true).toLocaleString()} bytes` };
+      if (data[0] === 1) out.args = { offset: dv.getUint32(1, true), length: data.length - 5 };
+      if (data[0] === 3) {
+        const temp = dv.getUint32(3, true);
+        out.args = {
+          max_length: dv.getUint16(1, true),
+          sampling: temp === 0 ? "greedy (always the likeliest next word)" : `temperature ${(temp / 65536).toFixed(2)}, min-p ${(dv.getUint32(7, true) / 65536).toFixed(2)}, seed ${dv.getBigUint64(11, true)}`,
+          prompt_tokens: (data.length - 19) / 2,
+        };
+      }
+      if (data[0] === 4) out.args = { max_units: dv.getUint16(1, true), budget: dv.getUint32(3, true) };
+    } catch { /* short data */ }
+    return out;
+  }
+
+  /** The LLM's model and session accounts, recognized by their magic bytes. */
+  function decodeLlmAccount(owner, data) {
+    const ascii = (a, b) => String.fromCharCode(...data.slice(a, b));
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    if (data.length >= 96 && ascii(0, 4) === "NMDL") {
+      learnLlm(owner);
+      const locked = dv.getUint32(4, true) === 1;
+      return { kind: "model", title: "Neuron LLM · Model", locked, size: dv.getUint32(8, true), fields: {
+        status: locked ? "Locked: nobody can change it" : "Uploading",
+        size: `${dv.getUint32(8, true).toLocaleString()} bytes`,
+        authority: { pubkey: b58encode(data.slice(16, 48)) },
+        sha256: locked ? hex(data.slice(48, 80)) : "—",
+      } };
+    }
+    if (data.length >= 128 && ascii(32, 36) === "NSS1") {
+      learnLlm(owner);
+      const u32 = (o) => dv.getUint32(32 + o, true);
+      const temp = u32(28), done = u32(24), written = u32(16) - u32(20);
+      return { kind: "session", title: "Neuron LLM · Story session", written, done, fields: {
+        status: done === 1 ? "Finished: the model ended the story" : done === 2 ? "Finished: it reached its length limit" : "Writing",
+        written: `${written.toLocaleString()} word pieces (tokens)`,
+        model: { pubkey: b58encode(data.slice(96, 128)) },
+        authority: { pubkey: b58encode(data.slice(0, 32)) },
+        max_length: u32(4),
+        sampling: temp === 0 ? "greedy (always the likeliest next word)" : `temperature ${(temp / 65536).toFixed(2)}, seeded`,
+      } };
+    }
+    return null;
+  }
+
+  /** Transactions -> what each one did, cached by signature so refreshes only fetch new ones.
+   *  Old devnet transactions can be slow to fetch; a failure leaves the rows undecoded. */
+  const txSummaries = new Map();
+  async function summarize(sigs) {
+    const missing = sigs.filter((s) => !txSummaries.has(s));
+    // Five at a time with a pause between: devnet's public RPC limits each method separately.
+    for (let i = 0; i < missing.length; i += 5) {
+      const chunk = missing.slice(i, i + 5);
+      if (i) await new Promise((r) => setTimeout(r, 1200));
+      try {
+        const got = await rpcBatch(chunk.map((s) => ["getTransaction", [s, { encoding: "json", maxSupportedTransactionVersion: MAX_TX_VERSION }]]));
+        got.forEach((r, j) => {
+          const t = r.result;
+          if (!t) return; // not fetched this time; tried again on the next refresh
+          const said = llmSaid(t.meta?.logMessages);
+          const { keys } = txKeys(t);
+          const ix = t.transaction.message.instructions.map((x) => decodeIx(x, keys)).find((d) => llm.has(d.programId));
+          txSummaries.set(chunk[j], { ix, said, err: t.meta?.err, time: t.blockTime });
+        });
+      } catch { break; /* shown without summaries */ }
+    }
+    return sigs.map((s) => txSummaries.get(s));
+  }
+  const quote = (text, max = 90) => {
+    const t = text.replace(/\s+/g, " ").trim();
+    return t ? `<span class="said">“${esc(t.length > max ? `${t.slice(0, max)}…` : t)}”</span>` : "";
+  };
+  // A token takes six units of work (five layers, then the classifier), and on Solana a Step
+  // fits about two, so most Steps write nothing yet: they say so instead of "0 words".
+  function whatItDid(sum) {
+    if (!sum) return '<span class="muted">Not loaded yet (the public RPC is busy); it fills in on the next refresh</span>';
+    if (!sum.ix) return '<span class="muted">—</span>';
+    const { ix, said } = sum;
+    if (ix.name === "Step" && said) {
+      if (said.tokens > 0) return `Wrote ${said.text.trim() ? quote(said.text) : `${esc(said.tokens)} word piece${said.tokens === 1 ? "" : "s"}`}`;
+      if (said.done) return '<span class="muted">Nothing left to write: the story had ended</span>';
+      return '<span class="muted">Worked on the next word piece (each takes about three steps on Solana)</span>';
+    }
+    return esc(ix.plain || ix.name);
+  }
+
   const label = (key) => LABELS[key];
   const addrLink = (key, opts = {}) => {
     if (!key) return "—";
@@ -295,6 +438,7 @@
     let data;
     try { data = b58decode(ix.data || ""); } catch { data = new Uint8Array(); }
     const out = { programId, label: label(programId) || short(programId, 6), name: "unknown", accounts: accountKeys.map((key) => ({ key })) };
+    if (llm.has(programId)) return decodeLlmIx(out, data, accountKeys);
     const p = programs.get(programId);
     if (p) {
       out.neuron = true;
@@ -361,30 +505,96 @@
   const status = (err) => (err ? `<span class="pill pill--bad" title="${esc(JSON.stringify(err))}">Failed</span>` : '<span class="pill pill--ok">Success</span>');
   const notice = (html) => `<div class="notice">${html}</div>`;
 
+  // Every failure says what happened in plain words and offers a way on: try again, or read
+  // Solana devnet, which always has the LLM program. Developer detail comes last, smaller.
   function failure(e) {
+    const button = (attr, label, primary) => `<button type="button" class="btn btn--small ${primary ? "btn--primary" : "btn--secondary"}" ${attr}>${label}</button>`;
+    const actions = (...b) => `<p class="notice__actions">${b.filter(Boolean).join("")}</p>`;
+    const onDevnet = endpoint === DEVNET;
+    const toDevnet = (primary) => (onDevnet ? "" : button("data-use-devnet", "Read Solana devnet instead", primary));
+    const nodeHelp = `<p class="notice__tech">To start a <code>neuron-node</code>: <code>npm run rollup:node</code>. If one is running, check that this page's origin, <span class="mono">${esc(location.origin)}</span>, is listed in its <code>rpc_cors_origins</code>.</p>`;
     if (e instanceof Unreachable) {
-      return notice(`<p><strong>Can't reach the RPC at <span class="mono">${esc(labelFor(endpoint))}</span>.</strong></p>
-        <p>If it's a <code>neuron-node</code>: make sure it's running (<code>npm run rollup:node</code>) and that this page's origin, <span class="mono">${esc(location.origin)}</span>, is listed in <code>rpc_cors_origins</code>.</p>`);
+      if (endpoint === LOCAL_ROLLUP) {
+        return notice(`<p><strong>Neuron Network isn't running on this computer.</strong></p>${actions(toDevnet(true), button("data-retry", "Try again"))}${nodeHelp}`);
+      }
+      if (onDevnet) {
+        return notice(`<p><strong>Can't reach Solana's devnet right now.</strong> It may be busy. Try again in a few seconds.</p>${actions(button("data-retry", "Try again", true))}`);
+      }
+      return notice(`<p><strong>Can't reach <span class="mono">${esc(labelFor(endpoint))}</span>.</strong></p>${actions(button("data-retry", "Try again", true), toDevnet())}${isLocalUrl(endpoint) ? nodeHelp : ""}`);
+    }
+    if (e instanceof RpcError && (e.code === 429 || e.code >= 500)) {
+      const who = onDevnet ? "Solana's devnet is busy." : `<span class="mono">${esc(labelFor(endpoint))}</span> is busy.`;
+      return notice(`<p><strong>${who}</strong> Try again in a few seconds.</p>${actions(button("data-retry", "Try again", true), toDevnet())}<p class="notice__tech">The server answered HTTP ${esc(e.code)}.</p>`);
+    }
+    if (e instanceof RpcError) {
+      return notice(`<p><strong>${esc(e.message || String(e))}</strong></p>${actions(button("data-retry", "Try again", true))}`);
     }
     return notice(`<p><strong>${esc(e.message || String(e))}</strong></p>`);
   }
+  view.addEventListener("click", (e) => {
+    if (e.target.closest("[data-retry]")) go();
+    else if (e.target.closest("[data-use-devnet]")) useEndpoint(DEVNET, "");
+  });
 
   // ---------------------------------------------------------------- views
   let refreshTimer = null;
 
   async function viewHome() {
-    const [slotR, heightR, countR, healthR, versionR, genesisR] = await rpcBatch([
+    const [slotR, heightR, countR, healthR, versionR, genesisR, llmAccR, llmSigsR] = await rpcBatch([
       ["getSlot", [{ commitment: "confirmed" }]],
       ["getBlockHeight", []],
       ["getTransactionCount", []],
       ["getHealth", []],
       ["getVersion", []],
       ["getGenesisHash", []],
+      // One call for the three accounts: devnet's public RPC refuses a batch that repeats getAccountInfo.
+      ["getMultipleAccounts", [[LLM_DEVNET, LLM_DEVNET_MODEL, LLM_DEVNET_STORY], HEAD]],
+      ["getSignaturesForAddress", [LLM_DEVNET, { limit: 10 }]],
     ]);
     if (slotR.error) throw slotR.error;
     const slot = slotR.result;
     const stat = (k, v, small) => `<div class="stat"><dt>${k}</dt><dd${small ? ' class="small"' : ""}>${v}</dd></div>`;
     const health = healthR.error ? `<span class="pill pill--bad">${esc(healthR.error.message)}</span>` : '<span class="pill pill--ok">Healthy</span>';
+
+    // Where the Neuron LLM is deployed (Solana devnet, or a validator loaded with the same
+    // program), the first screen is its own activity: the model, the first story, and the
+    // program's latest transactions with the words each one wrote. The network's numbers follow.
+    const [programAcc, modelAcc, storyAcc] = llmAccR.result?.value || [];
+    if (programAcc) {
+      const modelHead = modelAcc && b64bytes(modelAcc.data[0]), storyHead = storyAcc && b64bytes(storyAcc.data[0]);
+      const model = modelHead && decodeLlmAccount(LLM_DEVNET, modelHead), story = storyHead && decodeLlmAccount(LLM_DEVNET, storyHead);
+      const card = (href, k, v, addr) => `<a class="ex-card" href="${href}"><span class="ex-card__k">${k}</span><strong>${v}</strong><span class="mono">${esc(short(addr, 6))}</span></a>`;
+      const sigs = llmSigsR.result || [];
+      const sums = await summarize(sigs.map((x) => x.signature));
+      let opening = null;
+      if (story) {
+        try { opening = await storyText(LLM_DEVNET_STORY, LLM_DEVNET_MODEL, { session: storyHead, model: modelHead }); } catch { /* card without the quote */ }
+      }
+      const clip = (t, max) => (t.length > max ? `${t.slice(0, max).replace(/\s+\S*$/, "")}…` : t);
+      const rows = sigs.map((x, i) => `<tr><td>${when(x.blockTime)}</td><td>${whatItDid(sums[i])}</td><td>${txLink(x.signature)}</td><td>${status(x.err)}</td></tr>`).join("");
+      const onDevnet = endpoint === DEVNET;
+      render(`<div class="ex-title"><h1>${onDevnet ? "Neuron on Solana devnet" : "Neuron LLM on this network"}</h1><span class="mono">${esc(labelFor(endpoint))}</span></div>
+        <p class="ex-lead">${onDevnet ? "Solana devnet is Solana's public test network. " : ""}The Neuron LLM runs here: its model is stored in one account, and every word of its stories is written by the transactions below. Open any of them to see what it wrote.</p>
+        <div class="ex-cards">
+          ${card(`#/address/${LLM_DEVNET_MODEL}`, "The model", model ? (model.locked ? `Locked · ${esc(model.size.toLocaleString())} bytes` : "Uploading") : "Not found here", LLM_DEVNET_MODEL)}
+          ${card(`#/address/${LLM_DEVNET}`, "The program", "Neuron LLM", LLM_DEVNET)}
+          ${card(`#/address/${LLM_DEVNET_STORY}`, "The first story", story ? `${esc(story.written.toLocaleString())} word pieces · ${story.done ? "finished" : "writing"}` : "Not found here", LLM_DEVNET_STORY)}
+        </div>
+        ${opening?.text ? `<blockquote class="ex-quote"><p>${opening.prompt ? `<span class="muted">${esc(opening.prompt)}</span>` : ""}${esc(clip(opening.text, 220))}</p><footer>The first story the model wrote on devnet${opening.prompt ? ", from the prompt in grey" : ""}. <a href="#/address/${LLM_DEVNET_STORY}">Read all of it</a></footer></blockquote>` : ""}
+        ${panel("Neuron LLM transactions", rows
+          ? `<div class="ex-scroll"><table class="ex-table"><thead><tr><th>Time</th><th>What it did</th><th>Signature</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : '<p class="empty">No transactions yet.</p>', `<a class="refresh" href="#/address/${LLM_DEVNET}">All transactions</a>`)}
+        <h2 class="ex-sub">${esc(labelFor(endpoint))} right now</h2>
+        <dl class="stats-grid">
+          ${stat("Slot", esc(slot.toLocaleString()))}
+          ${stat("Block height", heightR.error ? "—" : esc(heightR.result.toLocaleString()))}
+          ${stat("Transactions", countR.error ? "—" : esc(countR.result.toLocaleString()))}
+          ${stat("Status", health, true)}
+        </dl>`);
+      scheduleRefresh();
+      return;
+    }
+
     let html = `<div class="ex-title"><h1>Overview</h1><span class="mono">${esc(labelFor(endpoint))}</span></div>
       <dl class="stats-grid">
         ${stat("Slot", esc(slot.toLocaleString()))}
@@ -425,8 +635,9 @@
     if (typeof refreshTimer === "number") clearTimeout(refreshTimer);
     if (refreshTimer === false) return;
     if (route().name !== "home") { refreshTimer = null; return; }
-    // Every 3 s against a local node; every 15 s against a remote RPC, inside public rate limits.
-    const every = isLocalUrl(endpoint) ? 3000 : 15000;
+    // Every 3 s against a local node; every 30 s against a remote RPC, well inside public rate
+    // limits (devnet's public RPC limits each method separately).
+    const every = isLocalUrl(endpoint) ? 3000 : 30000;
     refreshTimer = setTimeout(() => { refreshTimer = null; if (route().name === "home" && !document.hidden) viewHome().catch(() => {}); else scheduleRefresh(); }, every);
   }
 
@@ -442,6 +653,7 @@
     }
     if (!b) throw new Error(`No block at slot ${slot}.`);
     const txs = b.transactions || [];
+    txs.forEach((t) => llmSaid(t.meta?.logMessages)); // recognize the LLM program on a Neuron chain
     const rows = txs.map((t) => {
       const { keys } = txKeys(t);
       const progs = [...new Set(t.transaction.message.instructions.map((ix) => keys[ix.programIdIndex]))]
@@ -463,7 +675,7 @@
   }
 
   function renderIx(d, inner = []) {
-    const head = `<div class="ix__head"><strong>${esc(d.name)}</strong> ${d.neuron ? `<span class="pill pill--neuron">${esc(d.label)}</span>` : `<span class="pill pill--muted">${esc(d.label)}</span>`}</div>`;
+    const head = `<div class="ix__head"><strong>${esc(d.name)}</strong> ${d.neuron ? `<span class="pill pill--neuron">${esc(d.label)}</span>` : `<span class="pill pill--muted">${esc(d.label)}</span>`}${d.plain ? ` <span class="muted">${esc(d.plain)}</span>` : ""}</div>`;
     const args = d.args && Object.keys(d.args).length ? `<dl class="args">${Object.entries(d.args).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${show(v, k)}</dd>`).join("")}</dl>` : "";
     const ev = d.event ? `<dl class="args"><dt>event</dt><dd><strong>${esc(d.event.name)}</strong></dd>${Object.entries(d.event.fields).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${show(v, k)}</dd>`).join("")}</dl>` : "";
     const accts = d.accounts.length && !d.event ? `<dl class="args">${d.accounts.map((a, i) => `<dt>${esc(a.name || `account ${i}`)}</dt><dd>${addrLink(a.key)}</dd>`).join("")}</dl>` : "";
@@ -513,6 +725,7 @@
     if (!isBase58(sig)) throw new Error("That isn't a valid transaction signature.");
     const t = await rpc("getTransaction", [sig, { encoding: "json", maxSupportedTransactionVersion: MAX_TX_VERSION, commitment: "confirmed" }]);
     if (!t) throw new Error("Transaction not found (it may be too old, or not landed yet).");
+    const said = llmSaid(t.meta?.logMessages); // also learns the LLM's address on a Neuron chain
     const msg = t.transaction.message;
     const { keys, ownCount, writable } = txKeys(t);
     const nSigners = msg.header.numRequiredSignatures;
@@ -543,6 +756,7 @@
         ${txVersionRows(t)}
         <dt>Signed by</dt><dd>${keys.slice(0, nSigners).map((k) => addrLink(k)).join(", ")}</dd>
         <dt>Recent blockhash</dt><dd class="mono">${esc(msg.recentBlockhash)}</dd></dl>`)}
+      ${said ? panel("What the model wrote", `<div class="panel__body--pad"><p class="story">${said.text ? esc(said.text) : '<span class="muted">No new words in this transaction (it ran the model’s inner layers).</span>'}</p><p class="fine">${esc(said.tokens)} word piece${said.tokens === 1 ? "" : "s"} (tokens) in this transaction.${said.done === 1 ? " The model ended the story here." : said.done === 2 ? " The story reached its length limit here." : ""}</p></div>`) : ""}
       ${eventsHtml ? panel("Neuron events", eventsHtml) : ""}
       ${panel("Instructions", top.map((x) => renderIx(x.d, x.inner)).join(""))}
       ${panel("Accounts", `<div class="ex-scroll"><table class="ex-table"><thead><tr><th>#</th><th>Address</th><th>Role</th><th>SOL change</th></tr></thead><tbody>${accRows}</tbody></table></div>`)}
@@ -571,7 +785,11 @@
         <dt>Executable</dt><dd>${info.executable ? "yes (program)" : "no"}</dd>
         <dt>Data</dt><dd>${esc(data.length.toLocaleString())} bytes</dd></dl>`);
       const neuron = decodeNeuronAccount(info.owner, data);
-      if (neuron) {
+      const llmAcc = !neuron && decodeLlmAccount(info.owner, data);
+      if (llmAcc) {
+        html += panel(esc(llmAcc.title), fieldList(llmAcc.fields));
+        if (llmAcc.kind === "session") html += await storyPanel(addr, llmAcc.fields.model.pubkey);
+      } else if (neuron) {
         const ctx = {};
         if (neuron.fields.mint?.pubkey) ctx.decimals = await mintDecimals(neuron.fields.mint.pubkey);
         html += panel(`${esc(neuron.program.label)} · ${esc(neuron.name)}`, fieldList(neuron.fields, ctx));
@@ -595,6 +813,70 @@
     render(html);
   }
 
+  // A story's text comes straight from its accounts, in three small reads: the session holds
+  // every token, and the model's vocabulary (the last part of the model account) turns tokens
+  // into text. Offsets follow llm/core/src/layout.rs. Cheaper on a public RPC than fetching
+  // dozens of transactions, and exactly what the program wrote.
+  const align8 = (x) => (x + 7) & ~7;
+  const vocabs = new Map();
+  const HEAD = { encoding: "base64", dataSlice: { offset: 0, length: 160 } }; // model header + config, session header
+  async function llmVocab(model, head) {
+    if (vocabs.has(model)) return vocabs.get(model);
+    head ||= b64bytes((await rpc("getAccountInfo", [model, HEAD])).value.data[0]);
+    const dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const blobLen = dv.getUint32(8, true);
+    const u = (o) => dv.getUint32(96 + o, true);
+    const c = { dim: u(4), hidden: u(8), layers: u(12), heads: u(16), kvHeads: u(20), vocab: u(24), seq: u(28), bos: u(36) };
+    const hs = c.dim / c.heads, kv = c.kvHeads * hs;
+    let cur = 0;
+    const take = (n) => { const o = cur; cur = align8(o + n); return o; };
+    const mat = (k, n) => { take(k * n); take(n * 4); take(n * 4); };
+    take(c.dim * 4); mat(c.dim, c.dim); mat(c.dim, kv); mat(c.dim, kv); mat(c.dim, c.dim);
+    take(c.dim * 4); mat(c.dim, c.hidden); mat(c.dim, c.hidden); mat(c.hidden, c.dim);
+    const stride = cur;
+    cur = 64; // model blob header
+    take(stride * c.layers); take(c.dim * 4); mat(c.dim, c.vocab); take(c.seq * (hs / 2) * 8);
+    const vocabOff = take((c.vocab + 1) * 4), piecesAt = cur - vocabOff;
+    const tail = b64bytes((await rpc("getAccountInfo", [model, { encoding: "base64", dataSlice: { offset: 96 + vocabOff, length: blobLen - vocabOff } }])).value.data[0]);
+    const tv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+    const pieces = Array.from({ length: c.vocab }, (_, i) => tail.slice(piecesAt + tv.getUint32(i * 4, true), piecesAt + tv.getUint32(i * 4 + 4, true)));
+    const v = { cfg: c, pieces };
+    vocabs.set(model, v);
+    return v;
+  }
+  /** { prompt, text } of a story session, as the program logs it (no space after the start token). */
+  async function storyText(session, model, heads) {
+    if (!heads) {
+      const [s, m] = (await rpc("getMultipleAccounts", [[session, model], HEAD])).value;
+      heads = { session: b64bytes(s.data[0]), model: b64bytes(m.data[0]) };
+    }
+    const { cfg, pieces } = await llmVocab(model, heads.model);
+    const hv = new DataView(heads.session.buffer, heads.session.byteOffset + 32, 32);
+    const n = hv.getUint32(16, true), nPrompt = hv.getUint32(20, true);
+    const toks = b64bytes((await rpc("getAccountInfo", [session, { encoding: "base64", dataSlice: { offset: 32 + align8(96 + cfg.dim * 4), length: n * 2 } }])).value.data[0]);
+    const tv = new DataView(toks.buffer, toks.byteOffset, toks.byteLength);
+    const parts = [[], []];
+    let prev = null;
+    for (let i = 0; i < n; i++) {
+      const tok = tv.getUint16(i * 2, true);
+      if (tok !== cfg.bos && tok < pieces.length) {
+        let piece = pieces[tok];
+        if (prev === cfg.bos && piece[0] === 32) piece = piece.slice(1);
+        parts[i < nPrompt ? 0 : 1].push(...piece);
+      }
+      prev = tok;
+    }
+    const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
+    return { prompt: dec(parts[0]), text: dec(parts[1]) };
+  }
+  async function storyPanel(session, model) {
+    try {
+      const { prompt, text } = await storyText(session, model);
+      if (!prompt && !text) return "";
+      return panel("The story", `<div class="panel__body--pad"><p class="story">${prompt ? `<span class="muted">${esc(prompt)}</span>` : ""}${esc(text)}</p><p class="fine">Read from this account's tokens and the model's vocabulary: exactly what the program wrote.</p></div>`);
+    } catch { return ""; }
+  }
+
   // ---------------------------------------------------------------- router
   function route() {
     const [, name = "", arg = ""] = (location.hash.replace(/^#/, "") || "/").split("/");
@@ -606,7 +888,7 @@
 
   async function go() {
     const r = route();
-    if (r.name !== "home") render('<p class="loading">Loading…</p>');
+    if (r.name !== "home" || !view.innerHTML.trim()) render('<p class="loading">Loading…</p>');
     try {
       if (r.name === "block") await viewBlock(r.arg);
       else if (r.name === "tx") await viewTx(r.arg);
@@ -648,7 +930,7 @@
   const preset = $("[data-endpoint-preset]");
   const customRow = $("[data-custom-url]");
   const fld = (name) => form.elements.namedItem(name);
-  const ENDPOINT_LABELS = { [LOCAL_ROLLUP]: "Rollup on this computer", [LOCAL_VALIDATOR]: "Validator on this computer", [DEVNET]: "Solana devnet" };
+  const ENDPOINT_LABELS = { [LOCAL_ROLLUP]: "Neuron Network on this computer", [LOCAL_VALIDATOR]: "Validator on this computer", [DEVNET]: "Solana devnet" };
   const labelFor = (url) => ENDPOINT_LABELS[url] || url.replace(/^https?:\/\//, "").replace(/[?#].*$/, "");
   function setDot(ok) {
     const dot = $("[data-endpoint-dot]");
@@ -671,8 +953,13 @@
     e.preventDefault();
     const url = preset.value === "custom" ? fld("url").value.trim() : preset.value;
     try { new URL(url); } catch { fld("url").focus(); return; }
+    useEndpoint(url, fld("token").value.trim());
+  });
+
+  /** Switch the RPC this page reads, remember it, and reload the view. */
+  function useEndpoint(url, tok) {
     endpoint = url;
-    token = fld("token").value.trim();
+    token = tok;
     if (hasCredentials(endpoint)) {
       session.set("neuron-explorer-endpoint", endpoint);
       local.set("neuron-explorer-endpoint", "");
@@ -685,7 +972,7 @@
     panelEl.hidden = true;
     toggle.setAttribute("aria-expanded", "false");
     go();
-  });
+  }
 
   window.addEventListener("hashchange", () => { window.scrollTo(0, 0); go(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && route().name === "home") scheduleRefresh(); });

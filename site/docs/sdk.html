@@ -26,7 +26,7 @@
       <div class="callout"><p>Not published to npm yet. Import from <code>sdk/src</code> in this repository. It builds on <code>@coral-xyz/anchor</code> 0.32, <code>@solana/web3.js</code> 1.x and <code>@solana/spl-token</code>.</p></div>
 
       <h2 id="example">Example: verify a payment</h2>
-      <p>The "verified checkmark" for a paid tool call: read the payment's <code>Spent</code> event, find its receipt in the published batch, and check the proof on chain.</p>
+      <p>To show the "verified" checkmark for a paid tool call, read the payment's <code>Spent</code> event, find its receipt in the published batch, and check the proof on chain.</p>
 <pre><code>import { BN } from "@coral-xyz/anchor";
 import { allowanceProgram, receiptsProgram, cpiEventsOf, batchFromFile, proveReceipt } from "./sdk/src";
 

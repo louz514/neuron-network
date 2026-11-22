@@ -19,7 +19,7 @@ const PROGRAMS = [
     file: "neuron_bridge.json",
     title: "neuron_bridge",
     blurb:
-      "Moves SPL tokens between Solana and the Neuron rollup; one program on both chains. On Solana: per-asset vaults, numbered deposits folded into a hash chain, and <code>finalize_withdrawal</code>, which pays a rollup withdrawal once a Merkle proof shows it in a state root <code>neuron_settlement</code> has settled. On the rollup (<code>rollup_*</code>): the relayer mints wrapped tokens in deposit order; <code>rollup_withdraw</code> burns them and writes a permanent withdrawal record.",
+      "Moves SPL tokens between Solana and Neuron Network (our rollup); one program on both chains. On Solana: per-asset vaults, numbered deposits folded into a hash chain, and <code>finalize_withdrawal</code>, which pays a Neuron Network withdrawal once a Merkle proof shows it in a state root <code>neuron_settlement</code> has settled. On Neuron Network (<code>rollup_*</code>): the relayer mints wrapped tokens in deposit order; <code>rollup_withdraw</code> burns them and writes a permanent withdrawal record.",
   },
   {
     file: "neuron_receipts.json",
@@ -31,12 +31,14 @@ const PROGRAMS = [
     file: "neuron_settlement.json",
     title: "neuron_settlement",
     blurb:
-      "Records the Neuron rollup's checkpoints on Solana: forward-only, parent-linked and hash-chained. Recent state roots are verifiable on chain after a challenge window.",
+      "Records Neuron Network's checkpoints on Solana: forward-only, parent-linked and hash-chained. Recent state roots are verifiable on chain after a challenge window.",
   },
 ];
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const docs = (d) => (Array.isArray(d) && d.length ? esc(d.join(" ")) : "");
+// Doc comments mark code with `backticks`, as Rust does; render those spans as <code>.
+const inlineCode = (html) => html.replace(/`([^`]+)`/g, "<code>$1</code>");
+const docs = (d) => (Array.isArray(d) && d.length ? inlineCode(esc(d.join(" "))) : "");
 
 function typeName(t) {
   if (typeof t === "string") return t === "pubkey" ? "Pubkey" : t;

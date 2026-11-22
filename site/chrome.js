@@ -14,16 +14,18 @@
   // Clean URLs: the homepage is "./" (or "../", "/"), never index.html.
   const home = root || "./";
 
-  // Order of importance, the one action last (serial position); five links (Hick's law).
+  // Order of importance, the one action last (serial position); five links (Hick's law),
+  // named for someone new to crypto and AI. The architecture page sits in the footer.
   const LINKS = [
     ["how", "How it works", "#how"],
-    ["runtimes", "Runtimes", "#runtimes"],
-    ["agents", "Agents", "#agents"],
-    ["architecture", "Architecture", "architecture/"],
+    ["live", "Watch live", "terminal/"],
+    ["proof", "Check it", "#proof"],
+    ["explorer", "Explorer", "explorer/"],
     ["docs", "Docs", "docs/"],
   ];
   const FOOT_LINKS = [
-    ["Terminal", "terminal/"],
+    ["Watch live", "terminal/"],
+    ["Check it", "#proof"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
     ["Explorer", "explorer/"],
@@ -62,6 +64,28 @@
         </div>
       </footer>`;
   }
+
+  // Wide figures and diagrams scroll sideways on small screens. Above each one that does, a
+  // line says so; it goes once the reader has scrolled it (home.js does the same on the
+  // landing page).
+  const swipeHints = () => {
+    for (const box of document.querySelectorAll(".scroll, .diagram__scroll, .prose .diagram")) {
+      let hint = box.previousElementSibling?.classList.contains("swipe") ? box.previousElementSibling : null;
+      if (!hint) {
+        hint = document.createElement("p");
+        hint.className = "swipe";
+        hint.setAttribute("aria-hidden", "true");
+        hint.textContent = "Swipe to see the rest \u2192";
+        box.before(hint);
+        box.addEventListener("scroll", () => { box.dataset.swiped = "1"; hint.hidden = true; }, { once: true, passive: true });
+      }
+      hint.hidden = box.dataset.swiped === "1" || box.scrollWidth <= box.clientWidth + 4;
+    }
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", swipeHints);
+  else swipeHints();
+  let swipeTimer = 0;
+  window.addEventListener("resize", () => { clearTimeout(swipeTimer); swipeTimer = setTimeout(swipeHints, 150); });
 
   // Mobile menu: opens and closes at once (Doherty), closes on a link or Escape.
   const nav = document.querySelector("[data-nav]");

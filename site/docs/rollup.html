@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
-  <title>Rollup &amp; sol_infer · Neuron docs</title>
-  <meta name="description" content="The Neuron rollup: an SVM chain where Solana programs run unchanged, plus sol_infer for on-chain inference.">
+  <title>Neuron Network (the rollup) · Neuron docs</title>
+  <meta name="description" content="Neuron Network, our SVM rollup: Solana programs run unchanged, plus sol_infer for on-chain inference.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -20,9 +20,13 @@
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
-      <p class="eyebrow">Neuron rollup</p>
-      <h1>Rollup &amp; sol_infer</h1>
-      <p class="lead">The Neuron rollup is a single-sequencer SVM chain built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. It settles to Solana through <code>neuron_settlement</code>.</p>
+      <p class="eyebrow">The rollup</p>
+      <h1>Neuron Network</h1>
+      <p class="lead">Neuron Network is a chain we built from Solana's own software. Every few seconds it posts a checkpoint to Solana. Technically, it's a single-sequencer SVM rollup built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. It settles to Solana through <code>neuron_settlement</code>.</p>
+
+      <h2 id="kind">What kind of rollup it is</h2>
+      <p>It isn't a ZK rollup. A ZK rollup attaches a mathematical proof to every checkpoint, and proving every step of a language model that way would cost far more than running it. Neuron Network works more like an optimistic rollup. Each checkpoint carries a slot, blockhash and state root, it's accepted once its challenge window passes, and a bad one can be thrown out before then.</p>
+      <p>Two pieces are still missing. Today only the admin can invalidate a checkpoint, and block data stays on our servers instead of being posted to Solana. Fraud proofs, which let anyone challenge a checkpoint, come next, along with publishing the block data.</p>
 
       <h2 id="sol-infer">sol_infer</h2>
 <pre><code>sol_infer_matmul_i8(a, b, out, dims, flags) -&gt; 0
@@ -31,7 +35,7 @@
   b    = k×n int8, row-major
   out  = m×n int32 (little-endian), out[i][j] = Σ a[i][t]·b[t][j]
   flags must be 0</code></pre>
-      <p>Integer math on a CPU is bit-exact, so every node that re-executes a block gets identical bytes. The inner dimension is capped so no accumulator overflows, and results are exact. The call costs <code>100 + ⌈multiply-adds / 64⌉</code> compute units, charged before any work; the per-call cap is 2<sup>26</sup> multiply-adds and 10 MiB of output. The rate of 64 multiply-adds per CU is a placeholder until it's calibrated on real hardware. Programs that call it only deploy on the rollup; Solana mainnet rejects them at load time.</p>
+      <p>Integer math on a CPU is bit-exact, so every node that re-executes a block gets identical bytes. The inner dimension is capped so no accumulator overflows, and results are exact. The call costs <code>100 + ⌈multiply-adds / 64⌉</code> compute units, charged before any work; the per-call cap is 2<sup>26</sup> multiply-adds and 10 MiB of output. The rate of 64 multiply-adds per CU is a placeholder until it's calibrated on real hardware. Programs that call it only deploy on Neuron Network; Solana mainnet rejects them at load time.</p>
       <h3 id="measured">Measured</h3>
       <table>
         <thead><tr><th>Workload</th><th>Plain SBF bytecode (Solana today)</th><th><code>sol_infer</code></th></tr></thead>
@@ -40,7 +44,7 @@
           <tr><td>64×256×64 (1,048,576 multiply-adds)</td><td>Over the 1.4M CU transaction limit</td><td>18,255 CU</td></tr>
         </tbody>
       </table>
-      <p>Both figures include transaction overhead. At about 23 CU per multiply-add, an 8M-parameter model needs roughly 140 mainnet transactions per token; on the rollup it's one.</p>
+      <p>Both figures include transaction overhead. At this naive rate, about 23 CU per multiply-add, an 8M-parameter model would need roughly 140 Solana transactions per token; on Neuron Network it's one. The 260K-parameter model we run today uses a faster packed kernel and takes about 2 transactions per token on Solana (<a href="llm.html#measured">measured</a>).</p>
 
       <h2 id="node">Run a node</h2>
 <pre><code>neuron-node --config rollup/node/dev.toml          # run (the default command)
@@ -84,7 +88,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <p>Standard Solana clients ignore the extra field, so web3.js <code>getBlock</code> and <code>getParsedBlock</code> work unchanged. A <code>full</code> block larger than 16 MiB returns <code>-32012</code>; ask for <code>signatures</code> and fetch the transactions one by one.</p>
 
       <h3 id="explorer">Neuron Explorer</h3>
-      <p>The website includes <a href="../explorer/">Neuron Explorer</a>, a block explorer that reads straight from any Solana-compatible RPC: recent blocks, blocks, transactions (legacy, v0 with lookup tables, and v1) and account history, with Neuron allowances, receipt logs, settlement state, instructions and events decoded from the program IDLs. Point it at a rollup running on your computer (<code>127.0.0.1:8999</code> by default) or a private RPC; a URL that carries an API key is kept for the browser tab only. A browser can only reach a node that lists the explorer's origin in <code>rpc_cors_origins</code>; <code>dev.toml</code> already allows the local site (<code>http://localhost:4173</code> and <code>http://127.0.0.1:4173</code>).</p>
+      <p>The website includes <a href="../explorer/">Neuron Explorer</a>, a block explorer that reads straight from any Solana-compatible RPC: recent blocks, blocks, transactions (legacy, v0 with lookup tables, and v1) and account history, with Neuron allowances, receipt logs, settlement state, instructions and events decoded from the program IDLs. Point it at Neuron Network running on your computer (<code>127.0.0.1:8999</code> by default) or a private RPC; a URL that carries an API key is kept for the browser tab only. A browser can only reach a node that lists the explorer's origin in <code>rpc_cors_origins</code>; <code>dev.toml</code> already allows the local site (<code>http://localhost:4173</code> and <code>http://127.0.0.1:4173</code>).</p>
 
       <h2 id="limits">Limits</h2>
       <table>
@@ -110,21 +114,21 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       </ul>
 
       <h2 id="settlement-poster">Settlement</h2>
-      <p>With a <code>[settlement]</code> section, the node posts a checkpoint every <code>every_blocks</code> blocks to <code>neuron_settlement</code> on Solana. It runs off the block path, so a slow or unreachable Solana never stalls the rollup. It resyncs from the on-chain state after restarts or rejections, backs off between retries, and scrubs RPC credentials from its logs. Set it up once with <code>neuron-node init-settlement</code>, signed by the program's upgrade authority. Use separate keys for the faucet, genesis funds and the sequencer.</p>
+      <p>With a <code>[settlement]</code> section, the node posts a checkpoint every <code>every_blocks</code> blocks to <code>neuron_settlement</code> on Solana. It runs off the block path, so a slow or unreachable Solana never stalls Neuron Network. It resyncs from the on-chain state after restarts or rejections, backs off between retries, and scrubs RPC credentials from its logs. Set it up once with <code>neuron-node init-settlement</code>, signed by the program's upgrade authority. Use separate keys for the faucet, genesis funds and the sequencer.</p>
 
       <h2 id="bridge">Bridge</h2>
-      <p><code>neuron_bridge</code> moves SPL tokens (USDC, and SOL as wrapped SOL) between Solana and the rollup. It is one program, deployed on both chains.</p>
+      <p><code>neuron_bridge</code> moves SPL tokens (USDC, and SOL as wrapped SOL) between Solana and Neuron Network. It is one program, deployed on both chains.</p>
       <ul>
-        <li><strong>Deposit:</strong> lock tokens in the bridge's vault on Solana. The node's relayer reads deposits once they're finalized and mints the same amount of a wrapped token on the rollup, in order. Both chains keep the same hash chain over every deposit.</li>
-        <li><strong>Withdraw:</strong> burn the wrapped tokens on the rollup, which writes a permanent withdrawal record. Once a checkpoint containing it is past the challenge window, anyone can pay it out on Solana. The payout needs a Merkle proof of the record against that checkpoint's state root (from the node's <code>getAccountProof</code>), checked by the bridge program and <code>neuron_settlement</code>. Each withdrawal pays out once, to its recipient.</li>
-        <li><strong>Limits today:</strong> per-asset deposit caps, a pause switch, and the challenge window. The rollup's native lamports can't be withdrawn. Withdrawals are only as safe as the sequencer until fraud proofs exist. It runs locally (solana-test-validator plus a node) and is not deployed.</li>
+        <li><strong>Deposit:</strong> lock tokens in the bridge's vault on Solana. The node's relayer reads deposits once they're finalized and mints the same amount of a wrapped token on Neuron Network, in order. Both chains keep the same hash chain over every deposit.</li>
+        <li><strong>Withdraw:</strong> burn the wrapped tokens on Neuron Network, which writes a permanent withdrawal record. Once a checkpoint containing it is past the challenge window, anyone can pay it out on Solana. The payout needs a Merkle proof of the record against that checkpoint's state root (from the node's <code>getAccountProof</code>), checked by the bridge program and <code>neuron_settlement</code>. Each withdrawal pays out once, to its recipient.</li>
+        <li><strong>Limits today:</strong> per-asset deposit caps, a pause switch, and the challenge window. Neuron Network's native lamports can't be withdrawn. Withdrawals are only as safe as the sequencer until fraud proofs exist. It runs locally (solana-test-validator plus a node) and is not deployed.</li>
       </ul>
 
       <h2 id="not-yet">Not yet</h2>
       <ul>
         <li>Fraud proofs against posted checkpoints</li>
         <li>Deploying the bridge to devnet</li>
-        <li>More <code>sol_infer</code> operations (activations, attention), weights in accounts, a real small model</li>
+        <li>More <code>sol_infer</code> operations (activations, normalization) and a larger model; matrix math and attention are built, and the 260K-parameter model already runs from weights in an account</li>
         <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
       </ul>
     </main>

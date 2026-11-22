@@ -22,7 +22,7 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
 | `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. A CRT take on the brand palette. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
-| `explorer/` | The block explorer for the rollup or a local validator |
+| `explorer/` | The block explorer: opens on the Neuron LLM's devnet transactions; also reads Neuron Network or a local validator |
 | `fonts/` | JetBrains Mono, self-hosted (OFL) |
 
 **Fonts and requests:** Satoshi, the brand typeface, loads from Fontshare (its foundry's CDN), so pages make requests to `api.fontshare.com` and `cdn.fontshare.com`. Self-hosting it would need a license check for redistributing the files. Everything else is local, apart from the proof links to Solana Explorer.
@@ -53,13 +53,13 @@ The "Follow the build" form (`#follow`) POSTs JSON `{ email, role, source }` to 
 <form class="form" data-waitlist data-endpoint="https://formspree.io/f/your-id" novalidate>
 ```
 
-Until `data-endpoint` is set, the form says sign-ups open soon and points to the live terminal. It never pretends a sign-up worked.
+Until `data-endpoint` is set, the card shows no form: it says sign-ups aren't open yet and offers the live terminal. Once it's set, `home.js` shows the form instead. It never pretends a sign-up worked.
 
 ## Content notes
 
 - **The page leads with the mission:** the first LLM that runs entirely on Solana. Its weights are in a Solana account, a Solana program computes every token, and anyone can replay it.
 - **"First" is a claim people will check.** `chatslm-io/solana-language-model` reported a tiny model run on a local validator (see `docs/03`). The defensible version is a complete model with nothing off chain, on mainnet.
-- **Where it runs:** the plain-bytecode build is on Solana devnet (program `BfH35VV5…3yMt`, model `CutfHeMx…JQs7S`, first story session `4pRrT19F…SK1`, all linked from the proof strip). Mainnet is next.
+- **Where it runs:** the plain-bytecode build is on Solana devnet (program `BfH35VV5…3yMt`, model `CutfHeMx…JQs7S`, first story session `4pRrT19F…SK1`, all linked from the "Check it yourself" section, `#proof`). Mainnet is next.
 - **Numbers and where they come from:**
   - **2.85 transactions per token** on Solana: the deployed build over a full 255-token story. It budgets each step with an estimate because devnet and mainnet don't expose the remaining-compute syscall.
   - **0.27 transactions per token** on the rollup, with the `sol_infer` matrix and attention syscalls: `rollup/sequencer/tests/llm.rs`.

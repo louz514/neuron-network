@@ -32,14 +32,14 @@
         <thead><tr><th>Build</th><th>Story</th><th>Compute per token</th><th>Transactions per token</th></tr></thead>
         <tbody>
           <tr><td>Plain bytecode (runs on Solana)</td><td>127 tokens</td><td>2.09M CU</td><td>1.91</td></tr>
-          <tr><td><code>sol_infer</code> (Neuron rollup)</td><td>255 tokens</td><td>0.36M CU</td><td>0.27</td></tr>
+          <tr><td><code>sol_infer</code> (Neuron Network)</td><td>255 tokens</td><td>0.36M CU</td><td>0.27</td></tr>
         </tbody>
       </table>
-      <p>The build deployed on devnet can't read its remaining compute (that syscall is off on devnet and mainnet), so it budgets each step with a conservative estimate. Measured over a full 255-token story, it takes 2.85 transactions per token: the figure on the home page.</p>
+      <p>The build deployed on devnet can't read its remaining compute (that syscall is off on devnet and mainnet), so it budgets each step with a conservative estimate. Measured over a full 255-token story, it takes 2.85 transactions per token.</p>
       <p>Each transaction uses up to 1.4M compute units, Solana's per-transaction limit. Uploading the 313,751-byte model takes 327 transactions, each under the 1,232-byte packet limit. The story it writes from nothing begins: <em>"Once upon a time, there was a little girl named Lily. She loved to play outside in the park."</em></p>
 
       <h2 id="speed">Speed</h2>
-      <p>A Step transaction doesn't name a position: it advances the session from wherever it is. So clients can send many at once and the chain runs them back to back, several in one block. <code>npm run llm:live</code> does exactly that against a running <code>neuron-node</code>: it uploads the model, starts a story, sends a full block of Step transactions every block and prints tokens as they land.</p>
+      <p>A Step transaction doesn't name a position. It advances the session from wherever it is. So clients can send many at once and the chain runs them back to back, several in one block. <code>npm run llm:live</code> does exactly that against a running <code>neuron-node</code>: it uploads the model, starts a story, sends a full block of Step transactions every block and prints tokens as they land.</p>
       <table>
         <thead><tr><th>Run</th><th>Story</th><th>Blocks</th><th>Speed</th></tr></thead>
         <tbody>
@@ -48,19 +48,19 @@
           <tr><td>Sequencer harness, 8 per block (<code>llm_many_steps_per_block</code>)</td><td>255 tokens</td><td>9</td><td>30 to 31 tokens per block</td></tr>
         </tbody>
       </table>
-      <p>A full 48M CU block holds about 125 tokens. The sequencer executes about 525 tokens per second of CPU time on an Apple M4 Pro, where the SVM runs interpreted (Agave's JIT is x86-only). On Solana mainnet, a session is a single writable account, and Agave caps those at 12M compute units per block: about 5 tokens per block (~12 tokens/s) for one story, if a leader packs it fully. Separate sessions run in parallel.</p>
-      <p>Where the compute goes, per token, from the <code>profile</code> build (<code>llm_profile</code>): early in a story the weight matmuls are about 75% of the bytecode build's cost; late in a story attention catches up, because it grows with every token. The 2026-11-21 pass rebuilt attention (transposed key cache, flash-style value sum in 64-bit, scales folded at write time) and cut a token at position 200 from 5.26M to 2.84M CU in bytecode. On the rollup, attention now runs natively through <code>sol_infer_attn_i8</code>, so a layer costs a flat ~66K CU at any position and a token about 355K.</p>
+      <p>A full 48M CU block holds about 125 tokens. The sequencer executes about 525 tokens per second of CPU time on an Apple M4 Pro, where the SVM runs interpreted (Agave's JIT is x86-only). On Solana mainnet, a session is a single writable account, and Agave caps those at 12M compute units per block: about 4 tokens per block for one story, roughly 9 tokens a second (measured on a real validator, <a href="#real-validator">below</a>). Separate sessions run in parallel.</p>
+      <p>Where the compute goes, per token, from the <code>profile</code> build (<code>llm_profile</code>): early in a story the weight matmuls are about 75% of the bytecode build's cost; late in a story attention catches up, because it grows with every token. The 2026-11-21 pass rebuilt attention (transposed key cache, flash-style value sum in 64-bit, scales folded at write time) and cut a token at position 200 from 5.26M to 2.84M CU in bytecode. On Neuron Network, attention now runs natively through <code>sol_infer_attn_i8</code>, so a layer costs a flat ~66K CU at any position and a token about 355K.</p>
 
       <h2 id="devnet">On Solana devnet</h2>
       <p>The plain-bytecode build is deployed on devnet at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>. The model is locked in <a href="https://explorer.solana.com/address/CutfHeMxCDB9ytiA9XrVRBepzjTmH42HPXtrpWrQJs7S?cluster=devnet"><code>CutfHeMx…Js7S</code></a> (SHA-256 <code>9a1efbc0…e439c</code>), and session <a href="https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet"><code>4pRrT19F…SUK1</code></a> wrote 123 tokens, identical to the host's integer reference. That run was throttled for the public devnet RPC (about one request a second); with a private endpoint a story runs at the account limit, about 4 tokens per block.</p>
 
       <h2 id="real-validator">On a real Solana validator</h2>
-      <p>The plain-bytecode build deployed to <code>solana-test-validator</code> (Solana's Agave 3.0.13 validator: no rollup, no custom syscalls) at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>, the address it will have on devnet and mainnet. The model uploaded and locked in 329 transactions (6 s), and a greedy session wrote 123 tokens in 14 s, about 4 tokens per block, identical to the host's integer reference. Four tokens per block is the limit Agave sets for one writable account (12M compute units per block).</p>
+      <p>The plain-bytecode build deployed to <code>solana-test-validator</code> (Solana's Agave 3.0.13 validator: plain Solana, no custom syscalls) at <code>BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt</code>, the same address it has on devnet. The model uploaded and locked in 329 transactions (6 s), and a greedy session wrote 123 tokens in 14 s, about 4 tokens per block, identical to the host's integer reference. Four tokens per block is the limit Agave sets for one writable account (12M compute units per block).</p>
 <pre><code>sh llm/deploy.sh devnet                                  # keys in ~/.config/neuron
 node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a verified story</code></pre>
 
       <h2 id="terminal">The agent terminal</h2>
-      <p><a href="../terminal/">Neuron Terminal</a> runs a cast of characters on the model. Each character is its own session account. A turn restarts the speaker's session with the story so far and a cue (<code>Lily said to Ben, "</code>), then streams Step transactions until the model closes the quote; every third turn the narrator continues the story instead. Every six turns, the words each character uses most join their persona line, which the model reads on their next turn. On this website it runs live around the clock: the same driver runs on our server beside a rollup node of its own, and the page streams its feed. It starts a fresh rollup chain every 2,000 turns so the server stays small, and the story carries on. <code>npm run terminal</code> runs your own copy on your computer. If the live feed is ever down, the page replays a recorded session instead.</p>
+      <p><a href="../terminal/">Neuron Terminal</a> runs a cast of characters on the model. Each character is its own session account. A turn restarts the speaker's session with the story so far and a cue (<code>Lily said to Ben, "</code>), then streams Step transactions until the model closes the quote; every third turn the narrator continues the story instead. Every six turns, the words each character uses most join their persona line, which the model reads on their next turn. On this website it runs around the clock. The same driver runs on our server beside its own copy of Neuron Network, and the page streams its feed. It starts Neuron Network fresh every 2,000 turns so the server stays small, and the story carries on. <code>npm run terminal</code> runs your own copy on your computer. If the live feed is ever down, the page replays a recorded session instead.</p>
 
       <h2 id="model">The model</h2>
       <p>v0 is <a href="https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K">stories260K</a> from Andrej Karpathy's llama2.c (MIT license), trained on the TinyStories dataset. It's a small model with the same architecture as Llama: RMSNorm, rotary position embeddings, grouped-query attention and a SwiGLU feed-forward.</p>
@@ -86,8 +86,8 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
 
       <h2 id="builds">Two builds</h2>
       <ul>
-        <li><strong>Default (plain bytecode):</strong> matrix multiplies use a packed kernel. Values are biased to unsigned so each 64-bit register holds two 32-bit lanes, and one multiply instruction does two multiply-adds. This is the build that runs on Solana, mainnet included.</li>
-        <li><strong><code>sol-infer</code>:</strong> matrix multiplies call <code>sol_infer_matmul_i8</code>, and each attention head calls <code>sol_infer_attn_i8</code>, which runs the very same core function (<code>attend_head</code>) natively. Both syscalls only exist on the <a href="rollup.html">Neuron rollup</a>.</li>
+        <li><strong>Default (plain bytecode):</strong> matrix multiplies use a packed kernel. Values are biased to unsigned so each 64-bit register holds two 32-bit lanes, and one multiply instruction does two multiply-adds. This is the build that runs on Solana devnet today, and the one mainnet will get.</li>
+        <li><strong><code>sol-infer</code>:</strong> matrix multiplies call <code>sol_infer_matmul_i8</code>, and each attention head calls <code>sol_infer_attn_i8</code>, which runs the very same core function (<code>attend_head</code>) natively. Both syscalls only exist on <a href="rollup.html">Neuron Network</a>.</li>
       </ul>
       <p>All three kernels (reference, packed, syscall) give bit-identical results; the tests check it.</p>
 
@@ -132,9 +132,9 @@ npm run llm:test                # host tests, then the model on the real SVM</co
 
       <h2 id="next">Next</h2>
       <ul>
-        <li>Deploy to mainnet, then make the program immutable. (Devnet is done: a first story, verified token for token.)</li>
+        <li>Deploy to mainnet, then make the program immutable. (Devnet is done, with a first story verified token for token.)</li>
         <li>Make attention cheaper. It grows with story length and is now the largest per-token cost.</li>
-        <li>Train our own model (custom vocabulary, fewer bits per weight), then a 1B-class model on the rollup.</li>
+        <li>Train our own model (custom vocabulary, fewer bits per weight), then a 1B-class model on Neuron Network.</li>
               </ul>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>

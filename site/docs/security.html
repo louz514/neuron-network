@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <title>Security &amp; trust model · Neuron docs</title>
-  <meta name="description" content="What Neuron Network enforces on chain, what receipts prove, what the rollup's trust model is, and what isn't proven yet.">
+  <meta name="description" content="What Neuron Network enforces on chain, what receipts prove, what Neuron Network's trust model is, and what isn't proven yet.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -47,7 +47,7 @@
           <tr><td>Prompts, outputs, tool arguments and results</td><td>Only you, and anyone you give a receipt's salt to</td></tr>
         </tbody>
       </table>
-      <p>So conversations are private, but spending isn't: a payment shows who was paid, how much and when. Rollup blocks are public in the same way.</p>
+      <p>So conversations are private, but spending isn't. A payment shows who was paid, how much and when. Neuron Network blocks are public in the same way.</p>
       <h3 id="private-payments">Private payments (planned)</h3>
       <p>The plugin pays through a <em>payment rail</em> (<code>paymentRail</code>, default <code>"allowance"</code>), so a private rail can replace the public USDC transfer without changing the rules, the journal or the receipts. The candidate is <a href="https://www.helius.dev/docs/privacy">Solana Privacy Rings</a>, which went live on mainnet in November 2026. A devnet test showed:</p>
       <ul>
@@ -58,13 +58,13 @@
       </ul>
       <p>That's a significant build with its own audit, planned after the core is live on devnet.</p>
 
-      <h2 id="rollup">Rollup trust today</h2>
+      <h2 id="rollup">Neuron Network trust today</h2>
       <ul>
         <li><strong>A single, trusted sequencer.</strong> It orders and executes transactions. Anyone with the data can re-execute every block (<code>neuron-node replay</code>) and check the state roots.</li>
         <li><strong>Checkpoints are claims.</strong> <code>neuron_settlement</code> guarantees they form one forward-only, linked, tamper-evident chain signed by the sequencer key, not that each state root is correct.</li>
         <li><strong>Safety valves.</strong> Recent roots only verify after a challenge window; the admin can invalidate a bad root, pause verification, or rewind to a known-good checkpoint. Admin handover is two-step, and only the program's upgrade authority can create a rollup's settlement state.</li>
-        <li><strong>The bridge inherits this.</strong> Withdrawals are paid against settled state roots, so they are only as safe as the sequencer until fraud proofs exist. Its rails: the challenge window, per-asset deposit caps, a pause switch, and deposits read at finalized commitment. The rollup's gas lamports can never be withdrawn.</li>
-        <li><strong>Not yet:</strong> fraud or validity proofs. Until then, treat rollup state (and bridged funds on it) as trusted-sequencer state.</li>
+        <li><strong>The bridge inherits this.</strong> Withdrawals are paid against settled state roots, so they are only as safe as the sequencer until fraud proofs exist. Its rails: the challenge window, per-asset deposit caps, a pause switch, and deposits read at finalized commitment. Neuron Network's gas lamports can never be withdrawn.</li>
+        <li><strong>Not yet:</strong> fraud or validity proofs. Until then, treat Neuron Network state (and bridged funds on it) as trusted-sequencer state.</li>
       </ul>
 
       <h2 id="failure">When things go wrong</h2>
@@ -76,7 +76,7 @@
           <tr><td>Process dies mid-payment</td><td>The payment was journaled before sending and is reconciled at the next start</td></tr>
           <tr><td>Allowance unreadable for 5 minutes</td><td>Every tool is blocked, since Pause can't be confirmed</td></tr>
           <tr><td>Receipts can't be posted</td><td>Retried with backoff; never re-posted once landed; saved to disk rather than dropped</td></tr>
-          <tr><td>A block-production crash on the rollup</td><td>The node exits, and health reports unhealthy, rather than running broken</td></tr>
+          <tr><td>A block-production crash on Neuron Network</td><td>The node exits, and health reports unhealthy, rather than running broken</td></tr>
         </tbody>
       </table>
 
@@ -84,12 +84,12 @@
       <ul>
         <li>Session keys hold no SOL and can only act through the programs' rules. A leaked session key can spend at most the remaining period allowance, and the owner can rotate it at once.</li>
         <li>RPC API keys belong in environment variables (<code>${HELIUS_API_KEY}</code>), not config files. The plugin and the node scrub credentials from logs and from anything shown to the assistant.</li>
-        <li>By default the rollup only accepts connections from the computer it runs on (it listens on localhost), refuses browser requests from other sites (no CORS), and can require an access token (a bearer token).</li>
-        <li>Prompts and outputs never leave the machine: receipts hold salted commitments. The private batch records hold the salts and must not be published.</li>
+        <li>By default a Neuron Network node only accepts connections from the computer it runs on (it listens on localhost), refuses browser requests from other sites (no CORS), and can require an access token (a bearer token).</li>
+        <li>Prompts and outputs never leave the machine. Receipts hold only salted commitments. The private batch records hold the salts and must not be published.</li>
       </ul>
 
       <h2 id="reviews">Reviews</h2>
-      <p>The programs, the plugin and SDK, and the rollup each had an independent security review. Every critical, high and medium finding was fixed with a regression test, including duplicate-account supply inflation and a one-transaction halt in the rollup, front-running of rollup initialization, and approval-time payee substitution in the allowance. Remaining known limits: rollup account scans are a full pass (no owner index yet), block headers are kept in memory, timestamps rely on the sequencer's clock, and Token-2022 mints aren't supported. None of this has had an external audit; that comes before mainnet.</p>
+      <p>The programs, the plugin and SDK, and Neuron Network each had an independent security review. Every critical, high and medium finding was fixed with a regression test, including duplicate-account supply inflation and a one-transaction halt in Neuron Network, front-running of its initialization, and approval-time payee substitution in the allowance. Remaining known limits: Neuron Network account scans are a full pass (no owner index yet), block headers are kept in memory, timestamps rely on the sequencer's clock, and Token-2022 mints aren't supported. None of this has had an external audit; that comes before mainnet.</p>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
   </div>

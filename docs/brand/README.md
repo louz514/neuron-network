@@ -19,9 +19,9 @@ Every page follows both: landing, architecture, terminal, docs and explorer. Bra
 
 | Color | Hex | Role on the site |
 |---|---|---|
-| Neuron Pink | `#E88CCB` | Primary: the brand, the one filled button per view, links, focus, the rollup |
+| Neuron Pink | `#E88CCB` | Primary: the brand, the one filled button per view, links, focus, Solana |
 | Solana Purple | `#9945FF` | Secondary: hover borders, shading in the background graphic |
-| Solana Green | `#14F195` | Accent: Solana, done, verified, live, success |
+| Solana Green | `#14F195` | Accent: the Neuron rollup, done, verified, live, success |
 | Launch Orange | `#FF5A3C` | Action: what's happening now, errors |
 | Bone | `#FAF7F2` | Text |
 | Deep Black | `#0B0A0F` | Background |
@@ -82,18 +82,19 @@ Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA
 ### 7. Tesler's law: complexity has to live somewhere, so the site carries it
 - The console plays by itself, so no setup is needed to see the model write.
 - Code blocks have copy buttons.
-- The explorer defaults to the local rollup and works out whether input is a slot, a signature or an address.
+- The explorer opens on Solana devnet, on the Neuron LLM's own transactions and the words each one wrote, and works out whether input is a slot, a signature or an address.
 - Chain jargon is explained in plain words where it first appears.
+- The landing page is written for someone new to crypto and AI. It says "words", not "tokens" (a newcomer reads "token" as a coin), and it carries no diagrams of model internals, no compute units, syscalls or commands. Each plain section links one step down to its technical version in the docs or on the architecture page, where the full detail lives.
 
 ### 8. Peak-end rule: people judge an experience by its peak and its end
 - The peak is watching the model write (the console and the terminal). It must start at once and run smoothly.
-- Every page ends on a clear next step: the follow form on the landing page, previous and next in the docs, the shared footer everywhere.
-- No page ends on an error. If sign-ups aren't connected, the form says so plainly and offers the live terminal.
+- Every page ends on a clear next step: the follow card on the landing page, previous and next in the docs, the shared footer everywhere.
+- No page ends on an error. Until sign-ups are connected, the follow card says so up front and offers the live terminal instead of a form.
 
 ### 9. Serial position effect: first and last are remembered best
 - Nav order is "How it works" first and "Follow the build" last.
 - Sections open with the claim and close with the action.
-- The FAQ opens with "Is it live?". The proof strip opens with the model hash and closes with the devnet verification.
+- The FAQ opens with "What is Solana?", the question a newcomer needs answered first. The landing page ends on proof ("Check it yourself": the model, the program, the first story), then the follow card.
 
 ### 10. Doherty threshold: responses under 400ms keep people engaged
 - Hover and press feedback lands within `--fast` (160ms).
