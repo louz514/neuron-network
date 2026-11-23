@@ -6,6 +6,7 @@
   "params": 260032,
   "config": {"dim": 64, "hidden": 172, "layers": 5, "heads": 8, "kv_heads": 4, "vocab": 512, "context": 512},
   "held_out": {"source": "TinyStories-valid.txt, the dataset's official validation split", "stories": 300, "max_chars": 700, "bytes": 180745, "tokens": 86355, "int_bits_per_byte": 0.8950, "float_bits_per_byte": 0.8929},
+  "general": {"source": "wikitext2-test.txt", "texts": 200, "max_chars": 600, "bytes": 63634, "tokens": 39085, "int_bits_per_byte": 3.7844, "float_bits_per_byte": 3.7845},
   "stories": {"prompts": 8, "seeds": 3, "temp": 0.8, "min_p": 0.1, "max_tokens": 256, "ended_on_their_own": 0.1250, "repeated_4grams": 0.0274, "avg_words": 115.5},
   "samples": [
     {"prompt": "Once upon a time", "seed": 1, "text": "Once upon a time, there was a little boy named Timmy. Timmy loved to play outside with his friends. One day, Timmy's friend Tommy came over to play. Tommy said, \"Timmy, can we play with the swings?\" Timmy didn't want to go.\nTimmy said, \"It's okay, but I need to put the swings in the swing.\" But he didn't want to go back to the swings. He didn't want to go to the swing. But then, Timmy's mom came in and said, \"That's a great idea. You can have it.\" Timmy looked at the swing and said, \"Okay, but be careful not to come back.\"\nAfter a while, Timmy's mom told him to look a"},
