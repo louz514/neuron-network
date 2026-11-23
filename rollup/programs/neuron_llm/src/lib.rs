@@ -170,7 +170,7 @@ impl From<LlmError> for ProgramError {
 
 #[cfg(feature = "sol-infer")]
 use neuron_llm_core::{
-    forward::{ClassifyIn, Head},
+    forward::{ClassifyIn, Head, LayerIn, LayerKv},
     matmul::MatMul,
 };
 
@@ -226,6 +226,50 @@ impl MatMul for Kernel {
         #[cfg(not(target_os = "solana"))]
         {
             neuron_llm_core::forward::attend_head(self, h, dots, att, out)
+        }
+    }
+
+    /// A whole transformer layer via `sol_infer_layer_i8`, which runs the same core function
+    /// (`layer_slices`) natively, so none of the per-element work between the matmuls runs as
+    /// bytecode.
+    fn layer<P: Probe>(&mut self, li: &LayerIn, kv: &mut LayerKv, s: &mut Scratch, p: &mut P) {
+        let c = li.cfg;
+        let slots = c.n_kv_heads * li.max_seq;
+        assert!(s.x.len() >= c.dim && li.w.len() >= neuron_llm_core::layout::Layout::new(&c).layer_stride && li.rope.len() >= c.seq_len * (c.head_size() / 2) * 8);
+        assert!(kv.kt.len() >= slots * c.head_size() && kv.vc.len() >= slots * c.head_size() && kv.ks.len() >= slots * 4 && kv.kam.len() >= slots * 4 && kv.va.len() >= slots * 4);
+        #[cfg(target_os = "solana")]
+        {
+            extern "C" {
+                fn sol_infer_layer_i8(args: *const u8) -> u64;
+            }
+            let _ = p;
+            let mut args = [0u8; 104];
+            let ptrs = [
+                s.x.as_mut_ptr() as u64,
+                li.w.as_ptr() as u64,
+                li.rope.as_ptr() as u64,
+                kv.kt.as_mut_ptr() as u64,
+                kv.vc.as_mut_ptr() as u64,
+                kv.ks.as_mut_ptr() as u64,
+                kv.kam.as_mut_ptr() as u64,
+                kv.va.as_mut_ptr() as u64,
+            ];
+            for (i, v) in ptrs.iter().enumerate() {
+                args[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            let words = [c.dim as u32, c.hidden as u32, c.n_heads as u32, c.n_kv_heads as u32, c.seq_len as u32, c.attn_mult as u32, li.pos as u32, li.max_seq as u32, 0, 0];
+            for (i, v) in words.iter().enumerate() {
+                args[64 + i * 4..68 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            // SAFETY: every pointer is a live slice of at least the length the syscall derives
+            // from the config (asserted above), and the written ones are mutable borrows; the
+            // syscall checks each against the VM memory map.
+            let rc = unsafe { sol_infer_layer_i8(args.as_ptr()) };
+            assert!(rc == 0);
+        }
+        #[cfg(not(target_os = "solana"))]
+        {
+            neuron_llm_core::forward::layer_slices(self, li, kv, s, p)
         }
     }
 

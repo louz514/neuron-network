@@ -29,6 +29,16 @@ pub trait MatMul {
         crate::forward::attend_head(self, head, dots, att, out)
     }
 
+    /// One transformer layer (see [`crate::forward::layer_slices`]). The default runs the core
+    /// code with this kernel's matmuls; a kernel may run it natively instead (the rollup's
+    /// `sol_infer_layer_i8`), as long as `s.x` and the cache come out identical.
+    fn layer<P: crate::forward::Probe>(&mut self, li: &crate::forward::LayerIn, kv: &mut crate::forward::LayerKv, s: &mut crate::forward::Scratch, p: &mut P)
+    where
+        Self: Sized,
+    {
+        crate::forward::layer_slices(self, li, kv, s, p)
+    }
+
     /// A position's final unit: norm, classifier and pick (see
     /// [`crate::forward::classify_slices`]). The default runs the core code with this
     /// kernel's matmuls; a kernel may run it natively instead (the rollup's

@@ -707,6 +707,9 @@ fn llm_vocab_32k_classifier_cost() {
         w3: rnd(l * d * h),
         rms_final: vec![1.0; d],
         wcls: emb,
+        rope_theta: 10000.0,
+        bos: 1,
+        eos: 1,
     };
     let blob = convert(&ck, &tok);
     println!("blob {} bytes", blob.len());

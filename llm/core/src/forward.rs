@@ -141,24 +141,77 @@ fn matvec<M: MatMul>(mm: &mut M, xq: &[i8], amax: i32, w: &MatView, out: &mut [i
     }
 }
 
+/// One layer for the session's current position: its slice of the blob, the RoPE table and
+/// its part of the key/value cache, handed to the kernel (`MatMul::layer`), which runs
+/// [`layer_slices`] in bytecode or natively.
 fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos: usize, s: &mut Scratch, mm: &mut M, p: &mut P) {
     let c = model.cfg;
+    let li = LayerIn {
+        cfg: c,
+        w: model.span(model.lay.layer_base(l), model.lay.layer_stride),
+        rope: model.span(model.lay.rope, c.seq_len * (c.head_size() / 2) * 8),
+        pos,
+        max_seq: ss.lay.max_seq,
+    };
+    let mut kv = ss.layer_kv(l);
+    mm.layer(&li, &mut kv, s, p);
+}
+
+/// What one layer reads, as plain slices, so the Neuron rollup's `sol_infer_layer_i8` can run
+/// exactly [`layer_slices`] natively.
+pub struct LayerIn<'a> {
+    pub cfg: crate::layout::Config,
+    /// The layer's region of the blob (`Layout::layer_stride` bytes, laid out as `Layout::layer`).
+    pub w: &'a [u8],
+    /// The whole RoPE table: `seq_len × head_size/2` (cos, sin) pairs, Q30.
+    pub rope: &'a [u8],
+    pub pos: usize,
+    /// The session's positions (its cache is `max_seq` positions per key/value head).
+    pub max_seq: usize,
+}
+
+/// One layer's part of the session's key/value cache: `n_kv_heads` slots of `max_seq`
+/// positions each (see [`crate::layout::SessionLayout`]).
+pub struct LayerKv<'a> {
+    pub kt: &'a mut [u8],
+    pub vc: &'a mut [u8],
+    pub ks: &'a mut [u8],
+    pub kam: &'a mut [u8],
+    pub va: &'a mut [u8],
+}
+
+/// One transformer layer on `s.x` (the residual for position `li.pos`, read and written),
+/// appending this position's keys and values to `kv`. The single definition of a layer: the
+/// bytecode build runs it in the program, and the rollup's `sol_infer_layer_i8` runs it natively.
+pub fn layer_slices<M: MatMul, P: Probe>(mm: &mut M, li: &LayerIn, kv: &mut LayerKv, s: &mut Scratch, p: &mut P) {
+    let c = li.cfg;
     let (dim, hs, kv_dim) = (c.dim, c.head_size(), c.kv_dim());
-    let base = model.lay.layer_base(l);
-    let ll = model.lay.layer;
+    let ll = crate::layout::Layout::new(&c).layer;
+    let pos = li.pos;
+    let mat = |m: crate::layout::Mat| MatView {
+        w: as_i8(&li.w[m.w..m.w + m.k * m.n]),
+        m: &li.w[m.m..m.m + m.n * 4],
+        s: &li.w[m.s..m.s + m.n * 4],
+        k: m.k,
+        n: m.n,
+    };
+    let rope = |f: usize| {
+        let i = (pos * (hs / 2) + f) * 2;
+        (rd_i32(li.rope, i), rd_i32(li.rope, i + 1))
+    };
 
     // Attention: q, k, v from the normalized input.
-    rmsnorm(s.xb, s.x, model.bytes(base + ll.rms_att, dim * 4));
+    rmsnorm(s.xb, s.x, &li.w[ll.rms_att..ll.rms_att + dim * 4]);
     let amax = quantize(s.xb, &mut s.qa[..dim]);
     p.mark("norm + quantize");
-    matvec(mm, s.qa, amax, &model.mat(base, ll.wq), s.q, s.acc);
-    matvec(mm, s.qa, amax, &model.mat(base, ll.wk), s.k, s.acc);
-    matvec(mm, s.qa, amax, &model.mat(base, ll.wv), s.v, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.wq), s.q, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.wk), s.k, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.wv), s.v, s.acc);
     p.mark("q k v matmuls");
 
     // RoPE: rotate pairs of q (all heads) and k (kv heads) by position.
     for i in (0..dim).step_by(2) {
-        let (cs, sn) = model.rope(pos, (i % hs) / 2);
+        let (cs, sn) = rope((i % hs) / 2);
         let (cs, sn) = (cs as i64, sn as i64);
         let (q0, q1) = (s.q[i] as i64, s.q[i + 1] as i64);
         s.q[i] = sat32((q0 * cs - q1 * sn) >> 30);
@@ -175,37 +228,35 @@ fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos
     // in transposed, with their sum and their scale pre-multiplied by the attention scale and
     // log2(e), so scoring a position below is one multiply.
     let attn2 = (c.attn_mult as i64 * LOG2E_Q16) >> 16;
-    let ms = ss.lay.max_seq;
+    let ms = li.max_seq;
     for kvh in 0..c.n_kv_heads {
-        let base = ss.slot(l, kvh);
-        let lay = ss.lay;
+        let base = kvh * ms;
         let ka = quantize(&s.k[kvh * hs..(kvh + 1) * hs], &mut s.qa[..hs]);
         let mut ksum: i32 = 0;
         for d in 0..hs {
-            ss.buf[lay.kt + base * hs + d * ms + pos] = s.qa[d] as u8;
+            kv.kt[base * hs + d * ms + pos] = s.qa[d] as u8;
             ksum += s.qa[d] as i32;
         }
-        wr_i32(&mut ss.buf[lay.ks..], base + pos, ksum);
-        wr_i32(&mut ss.buf[lay.kam..], base + pos, sat32((ka as i64 * attn2) >> 16));
-        let va = quantize(&s.v[kvh * hs..(kvh + 1) * hs], as_i8_mut(&mut ss.buf[lay.vc + (base + pos) * hs..lay.vc + (base + pos + 1) * hs]));
-        wr_i32(&mut ss.buf[lay.va..], base + pos, va);
+        wr_i32(kv.ks, base + pos, ksum);
+        wr_i32(kv.kam, base + pos, sat32((ka as i64 * attn2) >> 16));
+        let va = quantize(&s.v[kvh * hs..(kvh + 1) * hs], as_i8_mut(&mut kv.vc[(base + pos) * hs..(base + pos + 1) * hs]));
+        wr_i32(kv.va, base + pos, va);
     }
     p.mark("kv cache write");
 
     // Attention over positions 0..=pos, one head at a time (see `attend_head`).
     let t_len = pos + 1;
     for h in 0..c.n_heads {
-        let base = ss.slot(l, h / c.kv_mul());
-        let lay = ss.lay;
+        let base = (h / c.kv_mul()) * ms;
         let aq = quantize(&s.q[h * hs..(h + 1) * hs], &mut s.qa[..hs]) as i64;
         let head = Head {
             q: &s.qa[..hs],
             aq,
-            keys_t: as_i8(&ss.buf[lay.kt + base * hs..lay.kt + (base + ms) * hs]),
-            ksums: &ss.buf[lay.ks + base * 4..lay.ks + (base + ms) * 4],
-            kam: &ss.buf[lay.kam + base * 4..lay.kam + (base + t_len) * 4],
-            vals: &ss.buf[lay.vc + base * hs..lay.vc + (base + t_len) * hs],
-            vscale: &ss.buf[lay.va + base * 4..lay.va + (base + t_len) * 4],
+            keys_t: as_i8(&kv.kt[base * hs..(base + ms) * hs]),
+            ksums: &kv.ks[base * 4..(base + ms) * 4],
+            kam: &kv.kam[base * 4..(base + t_len) * 4],
+            vals: &kv.vc[base * hs..(base + t_len) * hs],
+            vscale: &kv.va[base * 4..(base + t_len) * 4],
             hs,
             ms,
             t_len,
@@ -216,25 +267,25 @@ fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos
 
     // Output projection and residual.
     let amax = quantize(s.xb, &mut s.qa[..dim]);
-    matvec(mm, s.qa, amax, &model.mat(base, ll.wo), s.xb2, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.wo), s.xb2, s.acc);
     for i in 0..dim {
         s.x[i] = sat32(s.x[i] as i64 + s.xb2[i] as i64);
     }
     p.mark("wo matmul");
 
     // Feed-forward (SwiGLU) and residual.
-    rmsnorm(s.xb, s.x, model.bytes(base + ll.rms_ffn, dim * 4));
+    rmsnorm(s.xb, s.x, &li.w[ll.rms_ffn..ll.rms_ffn + dim * 4]);
     let amax = quantize(s.xb, &mut s.qa[..dim]);
     p.mark("norm + quantize");
-    matvec(mm, s.qa, amax, &model.mat(base, ll.w1), s.hb, s.acc);
-    matvec(mm, s.qa, amax, &model.mat(base, ll.w3), s.hb2, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.w1), s.hb, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.w3), s.hb2, s.acc);
     p.mark("w1 w3 matmuls");
     for i in 0..c.hidden {
         s.hb[i] = sat32((silu(s.hb[i]) as i64 * s.hb2[i] as i64) >> 16);
     }
     let amax = quantize(s.hb, &mut s.qa[..c.hidden]);
     p.mark("silu + quantize");
-    matvec(mm, s.qa, amax, &model.mat(base, ll.w2), s.xb, s.acc);
+    matvec(mm, s.qa, amax, &mat(ll.w2), s.xb, s.acc);
     for i in 0..dim {
         s.x[i] = sat32(s.x[i] as i64 + s.xb[i] as i64);
     }

@@ -616,6 +616,25 @@ impl<'a> Session<'a> {
             self.buf[o + i * 4..o + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
         }
     }
+    /// Layer `l`'s part of the key/value cache: its `n_kv_heads` slots in each of the five
+    /// regions (keys, values, key sums, key scales, value scales), which are disjoint.
+    pub fn layer_kv(&mut self, l: usize) -> crate::forward::LayerKv<'_> {
+        let (lay, hs) = (self.lay, self.cfg.head_size());
+        let slots = self.cfg.n_kv_heads * lay.max_seq;
+        let at = l * slots;
+        let (_, rest) = self.buf.split_at_mut(lay.kt + at * hs);
+        let (kt, rest) = rest.split_at_mut(slots * hs);
+        let (_, rest) = rest.split_at_mut(lay.vc - (lay.kt + (at + slots) * hs) + at * hs);
+        let (vc, rest) = rest.split_at_mut(slots * hs);
+        let (_, rest) = rest.split_at_mut(lay.ks - (lay.vc + (at + slots) * hs) + at * 4);
+        let (ks, rest) = rest.split_at_mut(slots * 4);
+        let (_, rest) = rest.split_at_mut(lay.kam - (lay.ks + (at + slots) * 4) + at * 4);
+        let (kam, rest) = rest.split_at_mut(slots * 4);
+        let (_, rest) = rest.split_at_mut(lay.va - (lay.kam + (at + slots) * 4) + at * 4);
+        let (va, _) = rest.split_at_mut(slots * 4);
+        crate::forward::LayerKv { kt, vc, ks, kam, va }
+    }
+
     /// Index of the cache slot for (layer, kv head), in units of positions.
     pub fn slot(&self, l: usize, kvh: usize) -> usize {
         (l * self.cfg.n_kv_heads + kvh) * self.lay.max_seq

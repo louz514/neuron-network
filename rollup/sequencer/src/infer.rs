@@ -15,10 +15,11 @@
 //! The output is mapped (and must be writable VM memory) before any work is done,
 //! and results are written straight into it.
 //!
-//! Two more run whole pieces of the Neuron LLM natively, by calling the same
+//! Three more run whole pieces of the Neuron LLM natively, by calling the same
 //! `neuron-llm-core` functions the program's bytecode build runs: `sol_infer_attn_i8`
-//! (one attention head) and `sol_infer_classify_i8` (a position's final norm, classifier and
-//! token pick). Their argument layouts are below.
+//! (one attention head), `sol_infer_layer_i8` (one whole transformer layer) and
+//! `sol_infer_classify_i8` (a position's final norm, classifier and token pick). Their argument
+//! layouts are below.
 //!
 //! Integer math on the CPU is bit-exact, so every node that re-executes a block
 //! gets identical bytes: deterministic by construction. `k` is capped so no
@@ -27,8 +28,8 @@
 use {
     agave_syscalls::create_program_runtime_environment_v1,
     neuron_llm_core::{
-        forward::{attend_head, classify_slices, ClassifyIn, Head},
-        layout::MatView,
+        forward::{attend_head, classify_slices, layer_slices, ClassifyIn, Head, LayerIn, LayerKv, Scratch},
+        layout::{Config, Layout, MatView},
         matmul::Reference,
     },
     solana_program_runtime::{execution_budget::SVMTransactionExecutionBudget, invoke_context::InvokeContext},
@@ -43,6 +44,7 @@ use {
 pub const SOL_INFER_MATMUL_I8: &str = "sol_infer_matmul_i8";
 pub const SOL_INFER_ATTN_I8: &str = "sol_infer_attn_i8";
 pub const SOL_INFER_CLASSIFY_I8: &str = "sol_infer_classify_i8";
+pub const SOL_INFER_LAYER_I8: &str = "sol_infer_layer_i8";
 
 /// Fixed cost per call (argument checks, memory translation).
 pub const INFER_BASE_CU: u64 = 100;
@@ -73,6 +75,8 @@ pub enum InferError {
     BadAttention { hs: u32, ms: u32, t_len: u32 },
     #[error("sol_infer_classify: dim {dim}, vocab {vocab}, min_p {min_p}, flags {flags:#x}: need 1 <= dim <= 4096, 2 <= vocab <= 65535, dim·vocab <= {MAX_MACS}, min_p <= 65536, flags 0")]
     BadClassify { dim: u32, vocab: u32, min_p: u32, flags: u64 },
+    #[error("sol_infer_layer: dim {dim}, hidden {hidden}, heads {heads}/{kv_heads}, position {pos} of {max_seq} (context {seq_len}): not a layer the Neuron LLM can run, or flags set")]
+    BadLayer { dim: u32, hidden: u32, heads: u32, kv_heads: u32, seq_len: u32, pos: u32, max_seq: u32 },
 }
 
 /// Validate dims; returns the number of multiply-adds. Exact for any u32 inputs
@@ -435,6 +439,182 @@ declare_builtin_function!(
     }
 );
 
+// ---- sol_infer_layer_i8 ------------------------------------------------------------
+//
+// One transformer layer of the Neuron LLM (`neuron_llm_core::forward::layer_slices`), run
+// natively: norms, matmuls, RoPE, the key/value cache append, attention, the feed-forward. The
+// program's bytecode build runs the same function in the VM, so the residual and the cache come
+// out identical; natively, all of the per-element work between the matmuls costs no bytecode.
+// Arguments are a 104-byte struct in VM memory (all little-endian):
+//
+//   x, w, rope, kt, vc, ks, kam, va             eight u64 VM addresses
+//   dim, hidden, n_heads, n_kv_heads, seq_len   u32
+//   attn_mult                                   i32
+//   pos, max_seq, flags, reserved               u32 (flags and reserved 0)
+//
+//   x     dim i32, the residual (read, and written back)
+//   w     the layer's region of the model blob (Layout::layer_stride bytes)
+//   rope  seq_len × head_size/2 (cos, sin) i32 pairs
+//   kt, vc   n_kv_heads × max_seq × head_size int8 (keys transposed per slot, values by row)
+//   ks, kam, va   n_kv_heads × max_seq i32
+// Of the cache, only position `pos`'s entries are written.
+
+pub const LAYER_ARGS_LEN: u64 = 104;
+/// Per element of the residual and the feed-forward, the equivalent of this many multiply-adds
+/// for the norms, quantizing, RoPE and SiLU, charged at `MACS_PER_CU` with the matmuls.
+pub const LAYER_ELEMENT_MACS: u64 = 64;
+/// Most multiply-adds one layer call may ask for (a 1B-class layer is ~30M).
+pub const MAX_LAYER_MACS: u64 = 1 << 28;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerArgs {
+    pub ptr: [u64; 8],
+    pub dim: u32,
+    pub hidden: u32,
+    pub n_heads: u32,
+    pub n_kv_heads: u32,
+    pub seq_len: u32,
+    pub attn_mult: i32,
+    pub pos: u32,
+    pub max_seq: u32,
+    pub flags: u32,
+    pub reserved: u32,
+}
+
+impl LayerArgs {
+    pub fn parse(b: &[u8]) -> LayerArgs {
+        let u64_at = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        let mut ptr = [0u64; 8];
+        for (i, p) in ptr.iter_mut().enumerate() {
+            *p = u64_at(i * 8);
+        }
+        LayerArgs {
+            ptr,
+            dim: u32_at(64),
+            hidden: u32_at(68),
+            n_heads: u32_at(72),
+            n_kv_heads: u32_at(76),
+            seq_len: u32_at(80),
+            attn_mult: u32_at(84) as i32,
+            pos: u32_at(88),
+            max_seq: u32_at(92),
+            flags: u32_at(96),
+            reserved: u32_at(100),
+        }
+    }
+
+    /// The layer's config (the fields a layer reads), if it's one the core can run.
+    pub fn config(&self) -> Result<Config, InferError> {
+        let cfg = Config {
+            dim: self.dim as usize,
+            hidden: self.hidden as usize,
+            n_layers: 1,
+            n_heads: self.n_heads as usize,
+            n_kv_heads: self.n_kv_heads as usize,
+            vocab: 3,
+            seq_len: self.seq_len as usize,
+            attn_mult: self.attn_mult,
+            bos: 0,
+            eos: 0,
+        };
+        let ok = self.flags == 0
+            && self.reserved == 0
+            && cfg.validate().is_ok()
+            && self.max_seq >= 1
+            && self.max_seq <= self.seq_len
+            && self.pos < self.max_seq
+            && layer_macs(&cfg) <= MAX_LAYER_MACS;
+        if ok {
+            Ok(cfg)
+        } else {
+            Err(InferError::BadLayer { dim: self.dim, hidden: self.hidden, heads: self.n_heads, kv_heads: self.n_kv_heads, seq_len: self.seq_len, pos: self.pos, max_seq: self.max_seq })
+        }
+    }
+}
+
+fn layer_macs(c: &Config) -> u64 {
+    (c.dim * (2 * c.dim + 2 * c.kv_dim()) + 3 * c.dim * c.hidden) as u64
+}
+
+pub fn layer_cost(c: &Config, pos: u32) -> u64 {
+    let attention = c.n_heads as u64 * (pos as u64 + 1) * (2 * c.head_size() as u64 + ATTN_EXP_MACS);
+    INFER_BASE_CU + (layer_macs(c) + attention + (c.dim + c.hidden) as u64 * LAYER_ELEMENT_MACS).div_ceil(MACS_PER_CU)
+}
+
+declare_builtin_function!(
+    /// One transformer layer of the Neuron LLM; see the argument layout above.
+    SyscallInferLayerI8,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        args_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        let a = LayerArgs::parse(&read_vm(memory_mapping, args_addr, LAYER_ARGS_LEN)?);
+        let cfg = a.config()?;
+        // Charge before doing the work.
+        invoke_context.consume_checked(layer_cost(&cfg, a.pos))?;
+
+        let (dim, hs, ms, kvh) = (cfg.dim as u64, cfg.head_size() as u64, a.max_seq as u64, cfg.n_kv_heads as u64);
+        let stride = Layout::new(&cfg).layer_stride as u64;
+        let rope_len = cfg.seq_len as u64 * (hs / 2) * 8;
+        let [x_a, w_a, rope_a, kt_a, vc_a, ks_a, kam_a, va_a] = a.ptr;
+        let (kvb, kvs) = (kvh * ms * hs, kvh * ms * 4);
+        // Map everything written first: a call whose outputs aren't writable fails here.
+        let x_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Store, x_a, dim * 4))?;
+        let w_host = |addr: u64, len: u64| Result::<u64, _>::from(memory_mapping.map(AccessType::Store, addr, len));
+        let (kt_h, vc_h, ks_h, kam_h, va_h) = (w_host(kt_a, kvb)?, w_host(vc_a, kvb)?, w_host(ks_a, kvs)?, w_host(kam_a, kvs)?, w_host(va_a, kvs)?);
+        // The cache and the residual are copied in (the layer reads earlier positions and
+        // rewrites this one); the weights and the RoPE table are read in place.
+        // SAFETY: each `map` above checked its range is writable VM memory and returned its host
+        // address; the VM doesn't run during the syscall, and these copies end before any write.
+        let copy = |h: u64, len: u64| unsafe { std::slice::from_raw_parts(h as *const u8, len as usize) }.to_vec();
+        let (mut kt, mut vc, mut ks, mut kam, mut va) = (copy(kt_h, kvb), copy(vc_h, kvb), copy(ks_h, kvs), copy(kam_h, kvs), copy(va_h, kvs));
+        let x: Vec<i32> = copy(x_host, dim * 4).chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
+        let wl = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, w_a, stride))?;
+        let rl = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, rope_a, rope_len))?;
+        // SAFETY: as above, for readable ranges; nothing writes VM memory while these live.
+        let (w, rope) = unsafe { (std::slice::from_raw_parts(wl as *const u8, stride as usize), std::slice::from_raw_parts(rl as *const u8, rope_len as usize)) };
+
+        let (ni, nb) = Scratch::sizes(&cfg, a.max_seq as usize);
+        let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
+        let mut s = Scratch::new(&cfg, a.max_seq as usize, &mut i32s, &mut i8s);
+        s.x.copy_from_slice(&x);
+        let li = LayerIn { cfg, w, rope, pos: a.pos as usize, max_seq: a.max_seq as usize };
+        let mut kv = LayerKv { kt: &mut kt, vc: &mut vc, ks: &mut ks, kam: &mut kam, va: &mut va };
+        layer_slices(&mut Reference, &li, &mut kv, &mut s, &mut ());
+
+        // Write back the residual and this position's cache entries only.
+        let pos = a.pos as usize;
+        let (hs, ms) = (hs as usize, ms as usize);
+        // SAFETY: the host ranges were checked writable above; the borrows of VM memory (w,
+        // rope) end here, and each write stays inside its mapped range.
+        unsafe {
+            let out = |h: u64, off: usize, src: &[u8]| std::ptr::copy_nonoverlapping(src.as_ptr(), (h as *mut u8).add(off), src.len());
+            let xb: Vec<u8> = s.x.iter().flat_map(|v| v.to_le_bytes()).collect();
+            out(x_host, 0, &xb);
+            for k in 0..cfg.n_kv_heads {
+                let base = k * ms;
+                for d in 0..hs {
+                    let o = base * hs + d * ms + pos;
+                    out(kt_h, o, &kt[o..o + 1]);
+                }
+                let o = (base + pos) * hs;
+                out(vc_h, o, &vc[o..o + hs]);
+                let o = (base + pos) * 4;
+                out(ks_h, o, &ks[o..o + 4]);
+                out(kam_h, o, &kam[o..o + 4]);
+                out(va_h, o, &va[o..o + 4]);
+            }
+        }
+        Ok(0)
+    }
+);
+
 /// The standard Solana syscall set for this feature set, plus Neuron's `sol_infer` syscalls.
 pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<InvokeContext<'static>> {
     let budget = SVMTransactionExecutionBudget::new_with_defaults(feature_set.raise_cpi_nesting_limit_to_8);
@@ -446,6 +626,8 @@ pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<Invoke
         .expect("sol_infer_attn_i8 registers");
     env.register_function(SOL_INFER_CLASSIFY_I8, SyscallInferClassifyI8::vm)
         .expect("sol_infer_classify_i8 registers");
+    env.register_function(SOL_INFER_LAYER_I8, SyscallInferLayerI8::vm)
+        .expect("sol_infer_layer_i8 registers");
     env
 }
 
@@ -547,6 +729,32 @@ mod tests {
         let bytes: Vec<u8> = [1u64, 2, 3, 4, 5, 6].iter().flat_map(|v| v.to_le_bytes()).chain([288u32, 32000, 7, 8, 0, 0].iter().flat_map(|v| v.to_le_bytes())).collect();
         let p = ClassifyArgs::parse(&bytes);
         assert_eq!((p.x, p.out, p.dim, p.vocab, p.temp_q16, p.min_p_q16), (1, 6, 288, 32000, 7, 8));
+    }
+
+    #[test]
+    fn layer_args_are_checked() {
+        let ok = LayerArgs { ptr: [0; 8], dim: 960, hidden: 2560, n_heads: 15, n_kv_heads: 5, seq_len: 2048, attn_mult: 33_000, pos: 10, max_seq: 1024, flags: 0, reserved: 0 };
+        assert!(ok.config().is_ok());
+        for bad in [
+            LayerArgs { pos: 1024, ..ok },
+            LayerArgs { max_seq: 4096, seq_len: 2048, ..ok },
+            LayerArgs { n_heads: 7, ..ok },
+            LayerArgs { dim: 0, ..ok },
+            LayerArgs { flags: 1, ..ok },
+            LayerArgs { reserved: 1, ..ok },
+            LayerArgs { hidden: 0, ..ok },
+            LayerArgs { n_kv_heads: 4, ..ok },
+        ] {
+            assert!(bad.config().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn layer_cost_grows_with_position() {
+        let cfg = LayerArgs { ptr: [0; 8], dim: 960, hidden: 2560, n_heads: 15, n_kv_heads: 5, seq_len: 2048, attn_mult: 33_000, pos: 0, max_seq: 1024, flags: 0, reserved: 0 }.config().unwrap();
+        // SmolLM2-360M: ~9.8M multiply-adds a layer, about 155K CU, plus attention per position.
+        assert!((150_000..170_000).contains(&layer_cost(&cfg, 0)));
+        assert!(layer_cost(&cfg, 1000) > layer_cost(&cfg, 0) + 30_000);
     }
 
     #[test]
