@@ -19,7 +19,7 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 | Path | What it is |
 |---|---|
 | `index.html`, `home.css`, `home.js` | The landing page: the entry screen, the claim and the live 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
-| `neuron.js`, `brand/neuron-points.bin`, `brand/neuron-poster.jpg` | The live 3D neuron (drag to spin) and its poster |
+| `neuron.js`, `brand/neuron-points.bin`, `brand/neuron-poster.webp` | The live 3D neuron (drag to spin) and its poster |
 | `brand/model-260k.png` | FIG. 01's numbers; sources for both in `docs/brand/art/` |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
 | `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. The shared header, the story at a reading size, and how each line was made behind one switch. |
@@ -33,13 +33,13 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 ## The hero neuron
 
-`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen and in the hero: drag to spin, it coasts and turns slowly on its own, and it pulses on each line of the live story (`neuron:fire` from `home.js`). The file holds 70,000 points that Blender scattered over the neuron's surface, each with a signal coordinate (branch tips to cell body to axon end) for the pulse:
+`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen and in the hero. The file holds about 73,000 points that Blender scattered over an anatomical neuron (soma and nucleus, spiny dendrites, a myelinated axon, boutons), each with its surface normal, a signal coordinate (branch tips, cell body, axon end) and its part:
 
 ```bash
-blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin export 70000
+blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin 76000
 ```
 
-`brand/neuron-poster.jpg` is a Cycles render of the same neuron (`blender -b -P docs/brand/art/neuron.py -- poster.png points 1800 256 0`, then a soft bloom). It shows until the points are drawn, and stays on devices without WebGL2.
+Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
 
 ## Preview
 
