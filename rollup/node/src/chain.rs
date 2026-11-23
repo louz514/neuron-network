@@ -2,19 +2,25 @@
 //! signature index. Every state change goes through `produce`, which is also what
 //! replay re-runs.
 //!
-//! Memory: headers are kept for every slot (144 bytes each, for getBlockTime,
-//! getBlocks and the settlement poster); landed transactions, and the address index
-//! over them (getSignaturesForAddress: 16 bytes per account key of each landed
-//! transaction), are kept for `tx_history_slots` (all of them by default); statuses
-//! of rejected transactions for 150 slots.
+//! Memory: block headers (144 bytes each, for getBlockTime, getBlocks and the settlement
+//! poster), landed transactions and the address index over them (getSignaturesForAddress:
+//! 16 bytes per account key of each landed transaction) are kept for `tx_history_slots`
+//! (all of them by default); statuses of rejected transactions for 150 slots.
+//!
+//! A chain can also start from a snapshot (`Chain::restore`) instead of genesis; its recent
+//! history then comes back from the block log (`index_history`), without re-executing.
 
 use {
     crate::{
         genesis::Genesis,
-        store::{for_each_block, BlockRecord},
+        snapshot::Snapshot,
+        store::{for_each_block_after, BlockRecord},
+        util::parse_hex32,
     },
-    anyhow::Result,
-    neuron_sequencer::{Block, Rollup, TxOutcome, MAX_RECENT_BLOCKHASHES},
+    anyhow::{anyhow, bail, Result},
+    log::{info, warn},
+    neuron_sequencer::{transactions_root, Block, Rollup, TxOutcome, MAX_RECENT_BLOCKHASHES},
+    std::str::FromStr,
     solana_clock::Slot,
     solana_hash::Hash,
     solana_pubkey::Pubkey,
@@ -22,7 +28,7 @@ use {
     solana_transaction::Transaction,
     solana_transaction_error::TransactionError,
     std::{
-        collections::{HashMap, VecDeque},
+        collections::{HashMap, HashSet, VecDeque},
         fmt,
         path::Path,
         sync::Arc,
@@ -108,8 +114,13 @@ impl ProofSnapshot {
 pub struct Chain {
     pub rollup: Rollup,
     pub genesis: Genesis,
-    /// headers[slot]; headers[0] is genesis.
-    headers: Vec<Header>,
+    genesis_header: Header,
+    /// Every slot's header from `headers_start` to the tip, in order (pruned with
+    /// `tx_history_slots`, and after a restore only as far back as the log allowed).
+    headers: VecDeque<Header>,
+    headers_start: Slot,
+    /// Each genesis account's state-root leaf: a snapshot holds only accounts that differ.
+    genesis_leaves: HashMap<Pubkey, [u8; 32]>,
     landed: HashMap<Signature, Arc<IndexedTx>>,
     /// Landed signatures by slot, in block order, oldest slot first (slots without
     /// landed transactions have no entry). Pruned with `tx_history_slots`.
@@ -155,10 +166,14 @@ impl Chain {
             state_root: rollup.state_root(),
             transactions_root: [0; 32],
         };
+        let genesis_leaves = rollup.state_leaves().into_iter().collect();
         Ok(Chain {
             rollup,
             genesis,
-            headers: vec![header],
+            genesis_header: header,
+            headers: VecDeque::new(),
+            headers_start: 1,
+            genesis_leaves,
             landed: HashMap::new(),
             landed_by_slot: VecDeque::new(),
             by_address: HashMap::new(),
@@ -218,15 +233,19 @@ impl Chain {
     }
 
     pub fn genesis_hash(&self) -> Hash {
-        self.headers[0].blockhash
+        self.genesis_header.blockhash
     }
 
+    /// The header of `slot`, while it's held (genesis always is).
     pub fn header(&self, slot: Slot) -> Option<&Header> {
-        self.headers.get(slot as usize)
+        if slot == 0 {
+            return Some(&self.genesis_header);
+        }
+        self.headers.get(slot.checked_sub(self.headers_start)? as usize)
     }
 
     pub fn tip(&self) -> &Header {
-        self.headers.last().expect("genesis header")
+        self.headers.back().unwrap_or(&self.genesis_header)
     }
 
     pub fn transaction_count(&self) -> u64 {
@@ -237,12 +256,14 @@ impl Chain {
         self.landed.get(signature).cloned()
     }
 
-    /// The oldest slot whose transactions are still held (0 unless `tx_history_slots`
-    /// prunes them). Every slot from here to the tip has a block.
+    /// The oldest slot whose block (header and transactions) is still held: 0 unless
+    /// `tx_history_slots` prunes them or the chain was restored from a snapshot. Every slot
+    /// from here to the tip has a block.
     pub fn first_available_slot(&self) -> Slot {
+        let held = if self.headers_start <= 1 { 0 } else { self.headers_start };
         match self.tx_history_slots {
-            Some(keep) => self.slot().saturating_sub(keep),
-            None => 0,
+            Some(keep) => self.slot().saturating_sub(keep).max(held),
+            None => held,
         }
     }
 
@@ -323,7 +344,7 @@ impl Chain {
     }
 
     fn index(&mut self, block: &Block, txs: Vec<Transaction>) {
-        self.headers.push(Header {
+        self.push_header(Header {
             slot: block.slot,
             unix_timestamp: block.unix_timestamp,
             parent_blockhash: block.parent_blockhash,
@@ -332,33 +353,116 @@ impl Chain {
             transactions_root: block.transactions_root,
         });
         self.snapshot_if_due(block.slot, block.state_root);
+        self.index_transactions(block.slot, block.unix_timestamp, txs, &block.transactions, true);
+        self.prune_rejected(block.slot);
+        self.prune_landed();
+    }
+
+    fn push_header(&mut self, header: Header) {
+        if self.headers.is_empty() {
+            self.headers_start = header.slot;
+        }
+        debug_assert_eq!(header.slot, self.headers_start + self.headers.len() as u64);
+        self.headers.push_back(header);
+    }
+
+    /// Index a block's transactions: landed ones for lookups (counted when `count`), and
+    /// statuses of rejected ones.
+    fn index_transactions(&mut self, slot: Slot, block_time: i64, txs: Vec<Transaction>, outcomes: &[TxOutcome], count: bool) {
         let mut landed = Vec::new();
-        for (tx, outcome) in txs.into_iter().zip(&block.transactions) {
+        for (tx, outcome) in txs.into_iter().zip(outcomes) {
             let signature = outcome.signature;
             if outcome.processed {
-                self.transaction_count += 1;
+                if count {
+                    self.transaction_count += 1;
+                }
                 self.rejected.remove(&signature);
-                let position = (block.slot, landed.len() as u32);
+                let position = (slot, landed.len() as u32);
                 for key in unique_keys(&tx) {
                     self.by_address.entry(key).or_default().push_back(position);
                 }
-                self.landed.insert(
-                    signature,
-                    Arc::new(IndexedTx { slot: block.slot, block_time: block.unix_timestamp, tx, outcome: outcome.clone() }),
-                );
+                self.landed.insert(signature, Arc::new(IndexedTx { slot, block_time, tx, outcome: outcome.clone() }));
                 landed.push(signature);
             } else if !self.landed.contains_key(&signature) {
                 // A duplicate of a landed transaction must not shadow its real status.
-                self.rejected
-                    .insert(signature, TxStatus { slot: block.slot, err: outcome.status.clone().err() });
-                self.rejected_order.push_back((block.slot, signature));
+                self.rejected.insert(signature, TxStatus { slot, err: outcome.status.clone().err() });
+                self.rejected_order.push_back((slot, signature));
             }
         }
         if !landed.is_empty() {
-            self.landed_by_slot.push_back((block.slot, landed));
+            self.landed_by_slot.push_back((slot, landed));
         }
-        self.prune_rejected(block.slot);
+    }
+
+    // ----- snapshots -----
+
+    /// The chain at its tip, for `Snapshot::write`: what the rollup is besides its accounts,
+    /// and the accounts that differ from genesis.
+    pub fn snapshot(&self) -> Snapshot {
+        let leaves = self.rollup.state_leaves();
+        let live: HashSet<Pubkey> = leaves.iter().map(|(k, _)| *k).collect();
+        let changed = leaves
+            .iter()
+            .filter(|(k, leaf)| self.genesis_leaves.get(k) != Some(leaf))
+            .map(|(k, _)| (*k, self.rollup.get_account(k).expect("a live account")))
+            .collect();
+        let mut deleted: Vec<Pubkey> = self.genesis_leaves.keys().filter(|k| !live.contains(k)).copied().collect();
+        deleted.sort();
+        Snapshot {
+            genesis_blockhash: self.genesis_hash(),
+            meta: self.rollup.meta(),
+            tip: self.tip().clone(),
+            transaction_count: self.transaction_count,
+            changed,
+            deleted,
+        }
+    }
+
+    /// The chain as it was when `snapshot` was taken: genesis rebuilt from the data dir,
+    /// with the snapshot's accounts and state on top, checked against its state root. Its
+    /// history starts at the snapshot's slot; `index_history` brings back recent blocks.
+    pub fn restore(genesis: Genesis, data_dir: &Path, snapshot: Snapshot) -> Result<Chain> {
+        let mut chain = Chain::new(genesis, data_dir)?;
+        if snapshot.genesis_blockhash != chain.genesis_hash() {
+            bail!("the snapshot belongs to the chain with genesis {}, not {}", snapshot.genesis_blockhash, chain.genesis_hash());
+        }
+        if snapshot.tip.slot != snapshot.meta.slot || snapshot.tip.blockhash != snapshot.meta.blockhash {
+            bail!("the snapshot's tip header isn't its block");
+        }
+        let Snapshot { meta, tip, transaction_count, changed, deleted, .. } = snapshot;
+        chain.rollup.restore(meta, changed, &deleted).map_err(|e| anyhow!("restoring the snapshot: {e}"))?;
+        chain.headers_start = tip.slot;
+        chain.headers.push_back(tip);
+        chain.transaction_count = transaction_count;
+        Ok(chain)
+    }
+
+    /// Bring back what lookups need about the blocks before the snapshot this chain was
+    /// restored from (`History`, filled from their records): headers, landed transactions,
+    /// the address index. Returns how many blocks came back (0 if the records don't join up
+    /// with the snapshot's block).
+    pub fn index_history(&mut self, history: History) -> usize {
+        let tip = self.tip().clone();
+        if self.headers.len() != 1 || self.headers_start != tip.slot || history.tip.blockhash != tip.blockhash {
+            warn!("history is only for a chain just restored from the same snapshot");
+            return 0;
+        }
+        let History { headers, blocks, .. } = history;
+        let joins = headers.back().is_some_and(|h| h.slot == tip.slot && h.blockhash == tip.blockhash && h.state_root == tip.state_root);
+        if !joins {
+            if !headers.is_empty() {
+                warn!("the block log's records don't end at the snapshot's block {}: no history before it", tip.slot);
+            }
+            return 0;
+        }
+        let n = headers.len();
+        self.headers_start = headers.front().expect("at least the tip").slot;
+        self.headers = headers;
+        for (slot, block_time, txs, outcomes) in blocks {
+            self.index_transactions(slot, block_time, txs, &outcomes, false);
+        }
         self.prune_landed();
+        n
     }
 
     fn prune_rejected(&mut self, slot: Slot) {
@@ -378,6 +482,11 @@ impl Chain {
     fn prune_landed(&mut self) {
         let Some(keep) = self.tx_history_slots else { return };
         let oldest = self.slot().saturating_sub(keep);
+        // Headers go with their blocks' transactions (genesis is kept apart, always).
+        while self.headers.len() > 1 && self.headers_start < oldest {
+            self.headers.pop_front();
+            self.headers_start += 1;
+        }
         while let Some((slot, _)) = self.landed_by_slot.front() {
             if *slot >= oldest {
                 break;
@@ -441,6 +550,54 @@ impl Chain {
     }
 }
 
+/// The blocks before a snapshot, read back from their records for `Chain::index_history`
+/// (nothing is re-executed: each record was checked when its block was made). Takes records
+/// oldest first and keeps only an unbroken run ending at the snapshot's block, at most
+/// `tx_history_slots` long.
+pub struct History {
+    tip: Header,
+    keep: Option<u64>,
+    headers: VecDeque<Header>,
+    blocks: VecDeque<(Slot, i64, Vec<Transaction>, Vec<TxOutcome>)>,
+}
+
+impl History {
+    /// For `chain`, just restored from a snapshot.
+    pub fn new(chain: &Chain) -> Self {
+        History { tip: chain.tip().clone(), keep: chain.tx_history_slots, headers: VecDeque::new(), blocks: VecDeque::new() }
+    }
+
+    /// The first slot worth reading.
+    pub fn from_slot(&self) -> Slot {
+        match self.keep {
+            Some(keep) => self.tip.slot.saturating_sub(keep).max(1),
+            None => 1,
+        }
+    }
+
+    pub fn push(&mut self, record: BlockRecord) -> Result<()> {
+        if record.slot > self.tip.slot || record.slot < self.from_slot() {
+            return Ok(());
+        }
+        if self.headers.back().is_some_and(|h| h.slot + 1 != record.slot) {
+            // A gap: only what follows it can join up with the tip.
+            self.headers.clear();
+            self.blocks.clear();
+        }
+        let outcomes = record.transactions.iter().map(|t| t.outcome()).collect::<Result<Vec<_>>>()?;
+        self.headers.push_back(Header {
+            slot: record.slot,
+            unix_timestamp: record.unix_timestamp,
+            parent_blockhash: Hash::from_str(&record.parent_blockhash)?,
+            blockhash: Hash::from_str(&record.blockhash)?,
+            state_root: parse_hex32(&record.state_root)?,
+            transactions_root: transactions_root(&outcomes),
+        });
+        self.blocks.push_back((record.slot, record.unix_timestamp, record.decode_transactions()?, outcomes));
+        Ok(())
+    }
+}
+
 /// A transaction's account keys, each once (sanitized messages have no duplicates;
 /// this doesn't rely on it).
 fn unique_keys(tx: &Transaction) -> Vec<Pubkey> {
@@ -455,10 +612,18 @@ fn unique_keys(tx: &Transaction) -> Vec<Pubkey> {
 
 pub struct Replayed {
     pub chain: Chain,
-    /// Byte length of the block log's well-formed prefix.
+    /// Byte length of the active log's well-formed prefix.
     pub valid_len: u64,
     pub torn_tail: Option<String>,
+    /// Blocks re-executed.
     pub blocks: usize,
+    /// The snapshot it started from (`None`: genesis).
+    pub from_snapshot: Option<Slot>,
+    /// Blocks before that snapshot brought back for lookups (`Chain::index_history`).
+    pub history: usize,
+    /// The first and last slot in the active log (`blocks.jsonl`), if it has any blocks.
+    pub active_first: Option<Slot>,
+    pub active_last: Option<Slot>,
 }
 
 /// Rebuild a data dir's chain from genesis by re-executing every recorded block,
@@ -478,17 +643,98 @@ pub fn replay_data_dir_opts(
     data_dir: &Path,
     tx_history_slots: Option<u64>,
     proof_snapshots: Option<ProofSnapshotOptions>,
+    on_block: impl FnMut(&Block),
+) -> Result<Replayed> {
+    let genesis = load_genesis(data_dir)?;
+    let chain = Chain::new(genesis, data_dir)?;
+    replay_after(chain, data_dir, tx_history_slots, proof_snapshots, false, on_block)
+}
+
+/// Rebuild from the newest snapshot that restores (its accounts hash to its state root),
+/// bring back the history before it and re-execute every block recorded after it. A
+/// snapshot that can't be read or restored is skipped for an older one, then genesis. A
+/// block that doesn't re-execute to its record is an error, whichever the start.
+pub fn restore_data_dir(
+    data_dir: &Path,
+    tx_history_slots: Option<u64>,
+    proof_snapshots: Option<ProofSnapshotOptions>,
+    on_block: impl FnMut(&Block),
+) -> Result<Replayed> {
+    for (slot, path) in crate::snapshot::list(data_dir)?.into_iter().rev() {
+        let started = std::time::Instant::now();
+        let restored = Snapshot::read(&path).and_then(|s| Chain::restore(load_genesis(data_dir)?, data_dir, s));
+        match restored {
+            Ok(chain) => {
+                info!("restored the snapshot at slot {slot} in {:.1?}", started.elapsed());
+                return replay_after(chain, data_dir, tx_history_slots, proof_snapshots, true, on_block);
+            }
+            Err(e) => warn!("skipping the snapshot at slot {slot}: {e:#}"),
+        }
+    }
+    replay_data_dir_opts(data_dir, tx_history_slots, proof_snapshots, on_block)
+}
+
+/// Rebuild from `snapshot` (restored and checked against its state root) and re-execute every
+/// block recorded after it.
+pub fn replay_data_dir_from(data_dir: &Path, snapshot: Snapshot, on_block: impl FnMut(&Block)) -> Result<Replayed> {
+    let chain = Chain::restore(load_genesis(data_dir)?, data_dir, snapshot)?;
+    replay_after(chain, data_dir, None, None, false, on_block)
+}
+
+fn load_genesis(data_dir: &Path) -> Result<Genesis> {
+    Genesis::load(data_dir)?.ok_or_else(|| anyhow!("{} has no genesis.json", data_dir.display()))
+}
+
+/// Re-execute the blocks recorded after `chain`'s tip (genesis, or a snapshot, whose
+/// history is brought back first when `with_history`).
+fn replay_after(
+    mut chain: Chain,
+    data_dir: &Path,
+    tx_history_slots: Option<u64>,
+    proof_snapshots: Option<ProofSnapshotOptions>,
+    with_history: bool,
     mut on_block: impl FnMut(&Block),
 ) -> Result<Replayed> {
-    let genesis = Genesis::load(data_dir)?
-        .ok_or_else(|| anyhow::anyhow!("{} has no genesis.json", data_dir.display()))?;
-    let mut chain = Chain::new(genesis, data_dir)?;
     chain.set_tx_history_slots(tx_history_slots);
     chain.set_proof_snapshots(proof_snapshots);
-    let scanned = for_each_block(data_dir, |record| {
+    let after = chain.slot();
+    let mut history = (after > 0 && with_history).then(|| History::new(&chain));
+    let read_after = history.as_ref().map_or(after, |h| h.from_slot() - 1);
+    let (mut blocks, mut history_blocks) = (0usize, 0usize);
+    let scanned = for_each_block_after(data_dir, read_after, |record| {
+        if record.slot <= after {
+            if let Some(h) = history.as_mut() {
+                h.push(record)?;
+            }
+            return Ok(());
+        }
+        if let Some(h) = history.take() {
+            history_blocks = chain.index_history(h);
+        }
+        if blocks == 0 && record.slot != after + 1 {
+            bail!(
+                "the block log has no blocks {}..{} (pruned, or lost){}",
+                after + 1,
+                record.slot - 1,
+                if after == 0 { ", and no snapshot could be restored to start after them" } else { "" }
+            );
+        }
         let block = chain.replay(&record)?;
+        blocks += 1;
         on_block(&block);
         Ok(())
     })?;
-    Ok(Replayed { chain, valid_len: scanned.valid_len, torn_tail: scanned.torn_tail, blocks: scanned.blocks })
+    if let Some(h) = history.take() {
+        history_blocks = chain.index_history(h);
+    }
+    Ok(Replayed {
+        chain,
+        valid_len: scanned.valid_len,
+        torn_tail: scanned.torn_tail,
+        blocks,
+        from_snapshot: (after > 0).then_some(after),
+        history: history_blocks,
+        active_first: scanned.active_first,
+        active_last: scanned.active_last,
+    })
 }

@@ -56,6 +56,29 @@ pub struct Config {
     /// The deposit relayer for `neuron_bridge` (needs `[settlement]`: same Solana RPC and chain id).
     #[serde(default)]
     pub bridge: Option<BridgeConfig>,
+    /// Snapshots and a bounded block log. Unset: neither, and a restart re-executes every
+    /// block since genesis.
+    #[serde(default)]
+    pub storage: Option<StorageConfig>,
+}
+
+/// How a long-running chain keeps restarts quick and its disk bounded. Every
+/// `snapshot_every_slots` slots, and when the node stops, it writes a snapshot
+/// (`data_dir/snapshots`) and rolls the block log over into an archive (`data_dir/blocks`),
+/// which is then gzipped. A restart restores the newest snapshot and re-executes only the
+/// blocks after it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageConfig {
+    #[serde(default = "default_snapshot_every_slots")]
+    pub snapshot_every_slots: u64,
+    /// Snapshots kept, newest first (at least 1).
+    #[serde(default = "default_snapshots_keep")]
+    pub snapshots_keep: usize,
+    /// Bytes of archived blocks kept on disk: past this, the oldest archives are deleted,
+    /// but never one that the oldest kept snapshot doesn't cover yet. 0 keeps every block.
+    #[serde(default)]
+    pub archive_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -166,6 +189,12 @@ fn default_proof_snapshots() -> usize {
 fn default_bridge_poll_ms() -> u64 {
     2_000
 }
+fn default_snapshot_every_slots() -> u64 {
+    1_000
+}
+fn default_snapshots_keep() -> usize {
+    3
+}
 
 impl Config {
     pub fn load(path: &Path) -> Result<Config> {
@@ -248,6 +277,11 @@ impl Config {
         for a in &self.genesis.accounts {
             if a.pubkey.is_some() == a.keypair.is_some() {
                 bail!("each genesis account needs exactly one of `pubkey` or `keypair`");
+            }
+        }
+        if let Some(s) = &self.storage {
+            if s.snapshot_every_slots == 0 || s.snapshots_keep == 0 {
+                bail!("storage.snapshot_every_slots and storage.snapshots_keep must be > 0");
             }
         }
         if let Some(b) = &self.bridge {

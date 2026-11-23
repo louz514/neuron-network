@@ -2,10 +2,11 @@
 
 use {
     crate::{
-        chain::{replay_data_dir_opts, Chain, IndexedTx, ProofSnapshotOptions},
-        config::{GenesisConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
+        chain::{replay_data_dir_opts, restore_data_dir, Chain, IndexedTx, ProofSnapshotOptions},
+        config::{GenesisConfig, StorageConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
         genesis::Genesis,
-        store::BlockLog,
+        snapshot,
+        store::{list_archives, tidy_archives, BlockLog},
         util::now_unix,
     },
     anyhow::{bail, Result},
@@ -94,6 +95,8 @@ pub struct NodeOptions {
     pub tx_history_slots: Option<u64>,
     /// Keep state root leaves at checkpoint slots, for `getAccountProof`.
     pub proof_snapshots: Option<ProofSnapshotOptions>,
+    /// Snapshots and a bounded block log (`None`: neither; a restart replays from genesis).
+    pub storage: Option<StorageConfig>,
     pub rpc: RpcOptions,
 }
 
@@ -106,6 +109,7 @@ impl Default for NodeOptions {
             airdrop_max_lamports: DEFAULT_AIRDROP_MAX_LAMPORTS,
             tx_history_slots: None,
             proof_snapshots: None,
+            storage: None,
             rpc: RpcOptions::default(),
         }
     }
@@ -204,6 +208,10 @@ pub struct Node {
     last_block: Mutex<Instant>,
     heavy: Limiter,
     ws_connections: AtomicUsize,
+    /// The newest snapshot's slot (0: none).
+    last_snapshot: Mutex<Slot>,
+    /// Archives are being compressed or old files pruned (one pass at a time).
+    maintaining: Arc<AtomicBool>,
     pub options: NodeOptions,
 }
 
@@ -225,11 +233,20 @@ impl Node {
         }
 
         let started = Instant::now();
-        let replayed = replay_data_dir_opts(&data_dir, options.tx_history_slots, options.proof_snapshots, |_| {})?;
+        let replayed = if options.storage.is_some() {
+            tidy_archives(&data_dir)?;
+            snapshot::tidy(&data_dir)?;
+            restore_data_dir(&data_dir, options.tx_history_slots, options.proof_snapshots, |_| {})?
+        } else {
+            replay_data_dir_opts(&data_dir, options.tx_history_slots, options.proof_snapshots, |_| {})?
+        };
         if let Some(reason) = &replayed.torn_tail {
             warn!("dropping an incomplete last block record ({reason})");
         }
-        if replayed.blocks > 0 {
+        if let Some(slot) = replayed.from_snapshot {
+            info!("started from the snapshot at slot {slot}, with {} blocks of history before it", replayed.history);
+        }
+        if replayed.blocks > 0 || replayed.from_snapshot.is_some() {
             info!(
                 "replayed {} blocks to slot {} in {:.1?}, state root {}",
                 replayed.blocks,
@@ -238,7 +255,8 @@ impl Node {
                 hex::encode(replayed.chain.rollup.state_root())
             );
         }
-        let log = BlockLog::open(&data_dir, replayed.valid_len)?;
+        let log = BlockLog::open(&data_dir, replayed.valid_len, replayed.active_first, replayed.active_last)?;
+        let last_snapshot = snapshot::list(&data_dir)?.last().map_or(0, |(slot, _)| *slot);
         let chain = replayed.chain;
         let tip = Tip { slot: chain.slot(), blockhash: chain.tip().blockhash, state_root: chain.tip().state_root };
         let (events, _) = broadcast::channel(1024);
@@ -252,8 +270,78 @@ impl Node {
             last_block: Mutex::new(Instant::now()),
             heavy: Limiter::new(options.rpc.max_concurrent_heavy),
             ws_connections: AtomicUsize::new(0),
+            last_snapshot: Mutex::new(last_snapshot),
+            maintaining: Arc::new(AtomicBool::new(false)),
             options,
         })
+        .inspect(|node| node.spawn_maintenance())
+    }
+
+    // ----- snapshots and the block log on disk -----
+
+    /// Write a snapshot of the tip (when snapshots are on and there's anything since the last
+    /// one) and roll the block log over into an archive; then compress and prune in the
+    /// background. Called by the block loop every `snapshot_every_slots` slots, and when the
+    /// node stops. Returns the snapshot's slot.
+    pub fn save_snapshot(&self) -> Result<Option<Slot>> {
+        if self.options.storage.is_none() {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let snapshot = {
+            let chain = self.chain();
+            let slot = chain.slot();
+            if slot == 0 || slot <= *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) {
+                return Ok(None);
+            }
+            chain.snapshot()
+        };
+        let slot = snapshot.slot();
+        snapshot.write(self.data_dir())?;
+        *self.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = slot;
+        // The archive's blocks are all at or before the snapshot. If the log can't be rolled
+        // over, its state is unknown: stop, and let a restart pick up from the snapshot.
+        if let Err(e) = self.log.lock().unwrap().rotate() {
+            error!("FATAL: cannot roll the block log over at slot {slot}: {e:#}");
+            std::process::exit(70);
+        }
+        info!(
+            "snapshot at slot {slot}: {} accounts, {:.1} MB of account data, in {:.1?}",
+            snapshot.changed.len(),
+            snapshot.data_bytes() as f64 / 1e6,
+            started.elapsed()
+        );
+        self.spawn_maintenance();
+        Ok(Some(slot))
+    }
+
+    /// Wait for a background storage pass (compressing, pruning) to finish.
+    pub fn wait_for_upkeep(&self) {
+        while self.maintaining.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// In the background, one pass at a time: gzip archives not compressed yet, keep the
+    /// newest snapshots, and delete the oldest archives past `archive_max_bytes` (never one
+    /// the oldest kept snapshot doesn't cover).
+    fn spawn_maintenance(&self) {
+        let Some(storage) = self.options.storage.clone() else { return };
+        if self.maintaining.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let data_dir = self.data_dir().to_path_buf();
+        let busy = self.maintaining.clone();
+        let spawned = std::thread::Builder::new().name("storage".into()).spawn(move || {
+            if let Err(e) = maintain(&data_dir, &storage) {
+                warn!("storage upkeep: {e:#}");
+            }
+            busy.store(false, Ordering::Release);
+        });
+        if let Err(e) = spawned {
+            warn!("storage upkeep: can't start a thread: {e}");
+            self.maintaining.store(false, Ordering::Release);
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -420,6 +508,12 @@ impl Node {
         }
         let _ = self.events.send(Arc::new(event));
         self.tip.send_replace(Tip { slot: block.slot, blockhash: block.blockhash, state_root: block.state_root });
+        if self.options.storage.as_ref().is_some_and(|s| block.slot % s.snapshot_every_slots == 0) {
+            // A snapshot that can't be written isn't fatal: the log still has every block.
+            if let Err(e) = self.save_snapshot() {
+                error!("snapshot at slot {} failed: {e:#}", block.slot);
+            }
+        }
         block
     }
 
@@ -498,6 +592,39 @@ impl Node {
             })
             .expect("spawn block loop")
     }
+}
+
+/// One pass of storage upkeep (see `Node::spawn_maintenance`).
+fn maintain(data_dir: &Path, storage: &StorageConfig) -> Result<()> {
+    for archive in list_archives(data_dir)? {
+        if !archive.compressed {
+            let started = Instant::now();
+            let before = archive.bytes();
+            let done = archive.compress()?;
+            info!(
+                "archived blocks {}..={}: {:.1} MB, gzipped to {:.1} MB in {:.1?}",
+                done.first,
+                done.last,
+                before as f64 / 1e6,
+                done.bytes() as f64 / 1e6,
+                started.elapsed()
+            );
+        }
+    }
+    let oldest_kept = snapshot::prune(data_dir, storage.snapshots_keep)?;
+    if storage.archive_max_bytes > 0 {
+        let archives = list_archives(data_dir)?;
+        let mut total: u64 = archives.iter().map(|a| a.bytes()).sum();
+        for a in archives {
+            if total <= storage.archive_max_bytes || oldest_kept.is_none_or(|kept| a.last > kept) {
+                break;
+            }
+            total -= a.bytes();
+            std::fs::remove_file(&a.path)?;
+            info!("deleted archived blocks {}..={} (over the {} MB budget)", a.first, a.last, storage.archive_max_bytes / 1_000_000);
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]

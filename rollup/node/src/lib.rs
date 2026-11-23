@@ -10,11 +10,12 @@ pub mod node;
 pub mod rpc;
 pub mod server;
 pub mod settlement;
+pub mod snapshot;
 pub mod store;
 pub mod util;
 
 pub use {
-    chain::{replay_data_dir, Chain, Mismatch},
+    chain::{replay_data_dir, restore_data_dir, Chain, Mismatch},
     config::Config,
     genesis::Genesis,
     node::{Node, NodeOptions},

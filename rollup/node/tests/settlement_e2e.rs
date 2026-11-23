@@ -256,4 +256,37 @@ every_blocks = {EVERY_BLOCKS}
     assert_eq!(third.latest_slot, tip.slot);
     assert_eq!(third.checkpoint_count, second.checkpoint_count + 1);
     println!("WrongParent / SlotNotIncreasing classified; manual post at slot {} accepted", tip.slot);
+
+    // 8. Snapshots on, for the chain as it is: a graceful stop saves one, a restart starts from
+    // it (re-executing nothing), and the poster checks Solana's latest checkpoint against the
+    // history the restart brought back from the archived blocks, then carries on.
+    let with_storage = std::fs::read_to_string(&config_path).unwrap() + "\n[storage]\nsnapshot_every_slots = 7\nsnapshots_keep = 2\n";
+    std::fs::write(&config_path, with_storage).unwrap();
+    let mut node = run_node("node-3.log");
+    let fourth = wait_for("2 more checkpoints with snapshots on", Duration::from_secs(90), || async {
+        fetch().await.filter(|s: &RollupState| s.checkpoint_count >= third.checkpoint_count + 2)
+    })
+    .await;
+    let stopped = Command::new("kill").args(["-INT", &node.0.id().to_string()]).status().unwrap();
+    assert!(stopped.success());
+    let exit = node.0.wait().unwrap();
+    assert!(exit.success(), "a graceful stop: {exit}");
+    let log3 = std::fs::read_to_string(dir.join("node-3.log")).unwrap();
+    assert!(log3.contains("saved a snapshot at slot"), "a stop saves a snapshot:\n{log3}");
+    assert!(!neuron_node::snapshot::list(&data_dir).unwrap().is_empty());
+
+    let node = run_node("node-4.log");
+    let fifth = wait_for("2 more checkpoints after a restart from the snapshot", Duration::from_secs(90), || async {
+        fetch().await.filter(|s: &RollupState| s.checkpoint_count >= fourth.checkpoint_count + 2)
+    })
+    .await;
+    drop(node);
+    let log4 = std::fs::read_to_string(dir.join("node-4.log")).unwrap();
+    assert!(log4.contains("started from the snapshot at slot"), "restores the snapshot:\n{log4}");
+    assert!(log4.contains("replayed 0 blocks"), "re-executes nothing after a graceful stop:\n{log4}");
+    assert!(log4.contains("settlement: synced"), "poster resyncs:\n{log4}");
+    let (hash, root) = local_block(&data_dir, fifth.latest_slot);
+    assert_eq!(Hash::new_from_array(fifth.latest_blockhash).to_string(), hash);
+    assert_eq!(hex::encode(fifth.latest_state_root), root);
+    println!("snapshots on: {} checkpoints, latest slot {}, across a restart from a snapshot", fifth.checkpoint_count, fifth.latest_slot);
 }

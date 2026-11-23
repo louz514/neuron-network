@@ -156,6 +156,13 @@ class StorySession {
     return s;
   }
 
+  /** The session already at `session` (its cache parts follow from its address). */
+  static async attach(llm, model, session) {
+    const kv = [];
+    for (let j = 0; j < model.info.kv_parts.length; j++) kv.push(await PublicKey.createWithSeed(session, `kv${j}`, model.program));
+    return new StorySession(llm, model, session, kv);
+  }
+
   constructor(llm, model, session, kv) {
     this.llm = llm;
     this.model = model;

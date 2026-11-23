@@ -206,21 +206,85 @@ function writeKeypair(file, kp) {
   return file;
 }
 
-/** A throwaway neuron-node in `work` with `programSo` at genesis and a funded payer. */
+// Signal handlers are hooked once per process (see startLocalNode).
 let signalsHooked = false;
 
-async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null, models = [] }) {
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash("sha256");
+    fs.createReadStream(file)
+      .on("data", (d) => h.update(d))
+      .on("end", () => resolve(h.digest("hex")))
+      .on("error", reject);
+  });
+}
+
+function loadKeypairFile(file) {
+  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+}
+
+/** Why the chain in `work` can't carry on with `programSo` and `models`, or null if it can. */
+async function chainMismatch(work, programSo, models) {
+  const genesis = JSON.parse(fs.readFileSync(path.join(work, "data", "genesis.json"), "utf8"));
+  if (!genesis.programs || genesis.programs.length !== 1 || genesis.programs[0].sha256 !== (await sha256File(programSo))) return "the LLM program changed";
+  const placed = genesis.models || [];
+  if (placed.length !== models.length) return "the models changed";
+  for (let i = 0; i < models.length; i++) {
+    if (placed[i].sha256 !== (await sha256File(models[i].path))) return "the model changed";
+  }
+  return null;
+}
+
+/**
+ * A neuron-node in `work` with `programSo` at genesis, a funded payer, and `models` (each
+ * `{ path, address? }`) placed in its first block, already locked.
+ *
+ * By default it's a throwaway: `work` is wiped and new keys are made every time. With `keep`,
+ * the chain in `work` carries on across restarts, with the same keys, program and model
+ * addresses (`work/chain.json`). A new one is made only when there's none yet, or when
+ * `programSo` or a model differs from what the chain was made with; with `settlement` set
+ * that's an error instead, since a new chain needs registering on Solana again.
+ *
+ * `storage` and `settlement` become the node's `[storage]` (snapshots, a bounded block log)
+ * and `[settlement]` (checkpoints posted to Solana) sections, as given. Without `settlement`
+ * the node runs `--no-settlement`.
+ *
+ * Returns the RPC url and connection, the payer, the program, the models' addresses, whether
+ * the chain is new (`fresh`, and why), and `stop()` / `done` to shut the node down: it saves a
+ * snapshot on the way out (with `storage`), so wait for `done`.
+ */
+async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null, models = [], keep = false, storage = null, settlement = null }) {
   for (const [f, how] of [
     [NODE_BIN, "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node"],
     [programSo, "npm run llm:build-programs"],
   ]) {
     if (!fs.existsSync(f)) throw new Error(`${f} not found: ${how}`);
   }
-  fs.rmSync(work, { recursive: true, force: true });
-  fs.mkdirSync(work, { recursive: true });
-  const payer = Keypair.generate();
-  const faucet = Keypair.generate();
-  const program = Keypair.generate().publicKey;
+  const metaFile = path.join(work, "chain.json");
+  let meta = null;
+  let reason = keep ? "no chain yet" : "a new chain each run";
+  if (keep && fs.existsSync(metaFile) && fs.existsSync(path.join(work, "data", "genesis.json"))) {
+    const mismatch = await chainMismatch(work, programSo, models);
+    if (!mismatch) meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+    else if (settlement) throw new Error(`the chain in ${work} can't carry on: ${mismatch}. It reports to Solana, so a new chain needs registering there (see deploy/terminal/README.md); not starting one here`);
+    else reason = mismatch;
+  }
+  if (!meta) {
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.mkdirSync(work, { recursive: true });
+    writeKeypair(path.join(work, "payer.json"), Keypair.generate());
+    writeKeypair(path.join(work, "faucet.json"), Keypair.generate());
+    meta = {
+      program: Keypair.generate().publicKey.toBase58(),
+      models: models.map((m) => (m.address ? new PublicKey(m.address) : Keypair.generate().publicKey).toBase58()),
+      created: new Date().toISOString(),
+    };
+    if (keep) fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2));
+  }
+  const fresh = !fs.existsSync(path.join(work, "data", "genesis.json"));
+  const payer = loadKeypairFile(path.join(work, "payer.json"));
+  const program = new PublicKey(meta.program);
+  const modelAddresses = meta.models.map((a) => new PublicKey(a));
   const port = rpcPort || (await freePortPair());
   const config = {
     data_dir: path.join(work, "data"),
@@ -229,21 +293,24 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
     rpc_cors_origins: corsOrigins,
     // Long-running drivers keep only recent transactions in memory (the block log keeps all).
     ...(txHistorySlots ? { tx_history_slots: txHistorySlots } : {}),
+    ...(storage ? { storage } : {}),
+    ...(settlement ? { settlement } : {}),
     genesis: {
       accounts: [
-        { keypair: writeKeypair(path.join(work, "payer.json"), payer), lamports: 100_000 * LAMPORTS_PER_SOL },
-        { keypair: writeKeypair(path.join(work, "faucet.json"), faucet), lamports: 1000 * LAMPORTS_PER_SOL },
+        { keypair: path.join(work, "payer.json"), lamports: 100_000 * LAMPORTS_PER_SOL },
+        { keypair: path.join(work, "faucet.json"), lamports: 1000 * LAMPORTS_PER_SOL },
       ],
       programs: [{ program_id: program.toBase58(), path: programSo }],
       faucet_keypair: path.join(work, "faucet.json"),
-      // Models placed in the first block, already locked (no upload): each `{ path, address }`.
-      models: models.map((m) => ({ path: m.path, address: m.address.toBase58(), program_id: program.toBase58(), authority: payer.publicKey.toBase58() })),
+      models: models.map((m, i) => ({ path: m.path, address: modelAddresses[i].toBase58(), program_id: program.toBase58(), authority: payer.publicKey.toBase58() })),
     },
   };
   const configPath = path.join(work, "config.json");
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-  const log = fs.openSync(path.join(work, "node.log"), "w");
-  const node = spawn(NODE_BIN, ["--config", configPath, "--no-settlement"], { stdio: ["ignore", log, log], env: { ...process.env, RUST_LOG: "info" } });
+  // A kept chain's log keeps the last run's too (appended), so a restart's story is readable.
+  const log = fs.openSync(path.join(work, "node.log"), keep ? "a" : "w");
+  const args = ["--config", configPath, ...(settlement ? [] : ["--no-settlement"])];
+  const node = spawn(NODE_BIN, args, { stdio: ["ignore", log, log], env: { ...process.env, RUST_LOG: "info" } });
   let exited = false;
   let markExited;
   const done = new Promise((resolve) => (markExited = resolve));
@@ -266,16 +333,19 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
   }
   const url = `http://127.0.0.1:${port}`;
   const connection = new Connection(url, "confirmed");
+  // A kept chain may restore a snapshot and re-execute the blocks after it first: give it time.
+  const limit = keep ? 6000 : 150;
   for (let i = 0; ; i++) {
     if (exited) throw new Error(`neuron-node exited; see ${path.join(work, "node.log")}`);
     try {
       if ((await connection.getSlot()) >= 1) break;
     } catch (_) {}
-    if (i > 150) throw new Error("neuron-node did not start");
+    if (i > limit) throw new Error("neuron-node did not start");
     await sleep(100);
   }
+  const genesis = JSON.parse(fs.readFileSync(path.join(work, "data", "genesis.json"), "utf8"));
   // `done` resolves once the node process has exited (after `stop()`, or a crash).
-  return { url, connection, payer, program, stop, done, isRunning: () => !exited };
+  return { url, connection, payer, program, models: modelAddresses, genesis, fresh, reason: fresh ? reason : null, stop, done, isRunning: () => !exited };
 }
 
 class Llm {

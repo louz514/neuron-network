@@ -13,15 +13,18 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/health` reports the run, the turn, the chain and the client count.
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
-- `/rpc/info` names the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character; both restart at 0 on each fresh chain).
+- `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character).
 
-**It never stops, but stays small.**
+**One chain, for good, and it stays small.** The chain lives on the service's volume (`TERMINAL_WORK=/data/chain`: its keys, genesis, snapshots and blocks) and carries on across restarts and deploys (`--keep-chain`).
 - Turns are paced 2.5 s apart, so a story is readable.
-- Every 2,000 turns (several hours) the driver starts a fresh rollup chain, with the model in its first block again and a new story session. The story continues, and viewers see one line about it. Memory and disk stay bounded.
-- A failed turn starts a fresh chain instead of crashing. After five failures in a row the process exits and Railway restarts it.
+- Every 1,000 blocks (about 7 minutes at the live rate) and whenever it stops, the node saves a snapshot: the accounts that changed since the first block (about 50 MB: the story session and its cache; the 366 MB model never changes) and the chain's state. A restart restores the newest snapshot, checks that its accounts hash to the saved state root, and re-executes only the blocks recorded after it: none after a clean stop, at most 1,000 after a crash.
+- At each snapshot the block log (`blocks.jsonl`) rolls over into `/data/chain/data/blocks/`, where it's gzipped. The oldest archives are deleted past 20 GB (`ARCHIVE_MAX_BYTES`), never one the oldest kept snapshot doesn't cover. The live chain writes roughly 13 GB of blocks a day before compression.
+- In memory the node keeps the last 5,000 blocks' headers and transactions (about half an hour). A restart brings those back from the archives, so the explorer's links keep working through a deploy.
+- A failed turn restarts the node on the same chain and starts the chapter over. After five failures in a row the process exits and Railway restarts it.
+- A new chain is made only if the LLM program or the model in the image differs from the one the chain was made with (logged as `a new chain: …`). When the chain reports to Solana that's refused instead (see below): register the new chain first.
 - Every event has an id, so a viewer who reconnects gets only what they missed. The terminal page reconnects by itself, even after the site's proxy answers with an error while the terminal restarts, and a page that fell back to the recording switches to the live story once it's back.
 
-**A deploy doesn't restart the story.** The driver saves where the story is (`TERMINAL_STATE`, on the service's volume at `/data`) after every turn and when Railway stops it: the run, the feed's recent events, the turn number, the chapter, and everyone's likes and lines. On a stop it first tells viewers the characters are being updated and marks the unfinished turn. The next process picks the story up on a fresh chain, opens a new chapter and writes that turn again; open pages carry on without reloading. What a restart does lose is the old chain: links to its transactions stop working. Deploy the terminal at a quiet moment, and not often.
+**A deploy doesn't restart the story or the chain.** The driver saves where the story is (`TERMINAL_STATE`, on the volume) after every turn and when Railway stops it: the run, the feed's recent events, the turn number, the chapter, the story session, and everyone's likes and lines. On a stop it first tells viewers the characters are being updated, marks the unfinished turn, then stops the node, which saves a snapshot (the driver waits up to 25 s). The next process restores the chain, finishes the answer the stop cut short (a session can't be rewound mid-answer), opens a new chapter and writes that turn again; open pages carry on without reloading. Give Railway time for the snapshot: set `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30` on the service.
 
 **What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. A line keeps about one vCPU busy for a few seconds (each block's state root briefly uses several), so with the pause between lines it uses most of one vCPU.
 
@@ -64,6 +67,47 @@ and each Step loads up to 60 MB of them, so the service needs about 1.5 GB; give
 railway up --ci --service terminal    # from the repo root, Homebrew's Railway CLI v5
 ```
 
-The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile` and `PORT=8080`,
-and a volume is mounted at `/data` (`railway volume add --service terminal --mount-path /data`).
-To start a new story instead of continuing, delete `/data/terminal-state.json` before deploying.
+The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile`, `PORT=8080` and
+`RAILWAY_DEPLOYMENT_DRAINING_SECONDS=30`, and a volume is mounted at `/data`
+(`railway volume add --service terminal --mount-path /data`). To start a new story instead of
+continuing, delete `/data/terminal-state.json` before deploying; to start a new chain, delete
+`/data/chain` too.
+
+## Reporting to Solana (settlement)
+
+With these service variables the node posts a checkpoint of the chain (slot, blockhash, state
+root) to the `neuron_settlement` program on Solana about once a minute (every 150 blocks):
+
+- `SETTLEMENT_RPC_URL`: the Solana RPC, e.g. `https://api.devnet.solana.com`. It stays in the
+  environment (the node reads it there), so an API key in it is never written to the volume.
+- `SETTLEMENT_SEQUENCER_KEY`: the sequencer's keypair (the JSON array). It signs and pays for
+  each checkpoint, about 5,000 lamports, so it needs a little SOL. It's written outside the
+  volume at each start.
+- `SETTLEMENT_CHAIN_ID` (default 1) and `SETTLEMENT_EVERY_BLOCKS` (default 150).
+
+The chain is registered once, from your machine, with the settlement program's admin key (its
+upgrade authority), which never goes on the server. Until then the node logs `not initialized`
+and waits. Take the genesis values from `https://neuronnetwork.dev/rpc/info` (`genesis.blockhash`,
+`genesis.stateRoot`), write a config with the same `[settlement]` section (`data_dir` is unused),
+and run:
+
+```bash
+rollup/target/release/neuron-node init-settlement --config settle.toml \
+  --admin ~/.config/neuron/devnet-deployer.json \
+  --genesis-blockhash <genesis.blockhash> --genesis-state-root <genesis.stateRoot>
+```
+
+where `settle.toml` is:
+
+```toml
+data_dir = "unused"
+
+[settlement]
+solana_rpc_url = "https://api.devnet.solana.com"
+chain_id = 1
+sequencer_keypair = "/path/to/terminal-sequencer.json"
+```
+
+The node then logs `settlement: synced` and each checkpoint it posts. A checkpoint is the
+sequencer's claim: anyone can follow the chain's history on Solana, but until fraud proofs exist
+nobody can challenge one (see `programs/neuron_settlement`).

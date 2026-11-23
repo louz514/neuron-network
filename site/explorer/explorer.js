@@ -895,7 +895,7 @@
     ]);
     guard(my);
     const mark = freshness(`live:${info.chain}`);
-    // Lines on this chain come from the terminal (they restart at 0 on each fresh chain). An
+    // Lines on this chain come from the terminal (they restart at 0 only on a new chain). An
     // older terminal only reports totals since it started, so say that instead.
     const perChain = info.turnsOnChain !== undefined;
     const linesStat = perChain
@@ -1265,7 +1265,7 @@
     const head = (title) => `${crumbs(title)}<div class="ex-title"><h1>${esc(title)}</h1></div><p class="ex-id"><span class="mono">${esc(addr)}</span>${copyBtn(addr)}</p>`;
 
     if (!info) {
-      const why = endpoint === LIVE ? " Neuron Network starts a fresh chain every 2,000 turns, so addresses from an older chain are gone." : "";
+      const why = endpoint === LIVE ? " Accounts from Neuron Network's earlier chains (before it kept one chain going) are gone." : "";
       guard(my);
       render(`${head(name || "Account")}${summary(`This account doesn't exist on ${esc(networkName())}. It may be on the other network, or it was closed.${why}`, [], "bad")}${sigs.length ? section("Transactions", "Transactions that used this address before it closed.", panel(simpleTxTable(sigs))) : ""}`);
       return;

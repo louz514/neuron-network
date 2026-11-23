@@ -2172,6 +2172,7 @@ dependencies = [
  "bs58",
  "clap",
  "env_logger",
+ "flate2",
  "futures-util",
  "hex",
  "log",

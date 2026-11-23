@@ -17,15 +17,18 @@
 //
 // Always-on (deploy/terminal): `--host ::` serves the feed on the private network (the site
 // proxies it at neuronnetwork.dev/feed), `--pause-ms` paces turns for reading, and
-// `--season-turns N` restarts the rollup chain every N turns so memory and disk stay bounded
-// while the story carries on. Events carry ids, so a viewer who reconnects resumes where
-// they left off. A failed turn restarts the chain instead of the process. With a chat model and
-// TERMINAL_STATE set (a file on a volume), the story survives restarts too: see loadState.
+// `--keep-chain` keeps one chain going in TERMINAL_WORK (a volume) across restarts and deploys:
+// the node saves snapshots and archives old blocks, so memory and disk stay bounded (see
+// KEEP_CHAIN). Without it, `--season-turns N` starts a fresh chain every N turns instead. Events
+// carry ids, so a viewer who reconnects resumes where they left off. A failed turn restarts the
+// node (or, without --keep-chain, starts a fresh chain) instead of the process. With a chat
+// model and TERMINAL_STATE set (a file on a volume), the story survives restarts too: see
+// loadState.
 
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { Keypair } = require("@solana/web3.js");
+const { Keypair, PublicKey } = require("@solana/web3.js");
 const { loadInfo, Tokenizer, startLocalNode, Llm, stream, MODELS, ROLLUP, REPO } = require("./chain.cjs");
 const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, chatLine, isEcho } = require("./characters.cjs");
 const { chatInfo, Encoder, ChatModel, StorySession, DONE } = require("./story.cjs");
@@ -52,6 +55,41 @@ const PAUSE_MS = Number(arg("pause-ms", process.env.TURN_PAUSE_MS || 0));
 const SEASON_TURNS = Number(arg("season-turns", process.env.SEASON_TURNS || Infinity));
 const EXTRA_ORIGINS = (process.env.FEED_ORIGINS || "").split(",").map((o) => o.trim()).filter(Boolean);
 const TX_HISTORY_SLOTS = 5000;
+// One chain for good (chat models): it lives in TERMINAL_WORK and carries on after a restart or
+// a deploy. The node snapshots it every SNAPSHOT_EVERY_SLOTS blocks and when it stops, rolls its
+// block log into gzipped archives, and deletes the oldest past ARCHIVE_MAX_BYTES; a restart
+// restores the newest snapshot. A new chain is made only if the LLM program or the model
+// changed (and not at all when it reports to Solana: that needs registering a new chain).
+const KEEP_CHAIN = arg("keep-chain", null) !== null || process.env.TERMINAL_KEEP_CHAIN === "1";
+const STORAGE = {
+  snapshot_every_slots: Number(process.env.SNAPSHOT_EVERY_SLOTS || 1000),
+  snapshots_keep: 3,
+  archive_max_bytes: Number(process.env.ARCHIVE_MAX_BYTES || 20e9),
+};
+// Checkpoints to Solana (neuron_settlement) from a kept chain: SETTLEMENT_RPC_URL, a chain id,
+// and the sequencer's key (SETTLEMENT_SEQUENCER_KEY, the keypair's JSON, or a file in
+// SETTLEMENT_SEQUENCER_KEYPAIR). The URL stays in the environment (the node expands it), so an
+// API key in it is never written to disk. Registering the chain on Solana is a one-time step
+// with the settlement program's admin key, away from this server (deploy/terminal/README.md).
+function settlementConfig() {
+  if (!process.env.SETTLEMENT_RPC_URL) return null;
+  if (!KEEP_CHAIN) throw new Error("SETTLEMENT_RPC_URL needs --keep-chain: checkpoints are of one chain that carries on");
+  let keypair = process.env.SETTLEMENT_SEQUENCER_KEYPAIR;
+  if (!keypair && process.env.SETTLEMENT_SEQUENCER_KEY) {
+    // Outside the volume: written fresh at every start, gone with the container.
+    keypair = path.join(require("os").tmpdir(), "neuron-sequencer.json");
+    fs.writeFileSync(keypair, process.env.SETTLEMENT_SEQUENCER_KEY.trim(), { mode: 0o600 });
+  }
+  if (!keypair) throw new Error("SETTLEMENT_RPC_URL is set but not the sequencer's key (SETTLEMENT_SEQUENCER_KEY or SETTLEMENT_SEQUENCER_KEYPAIR)");
+  return {
+    solana_rpc_url: "${SETTLEMENT_RPC_URL}",
+    chain_id: Number(process.env.SETTLEMENT_CHAIN_ID || 1),
+    sequencer_keypair: keypair,
+    // About a minute of blocks on the live chain.
+    every_blocks: Number(process.env.SETTLEMENT_EVERY_BLOCKS || 150),
+  };
+}
+const SETTLEMENT = settlementConfig();
 const MAX_FAILURES = 5;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TURNS = arg("turns", null) === null ? Infinity : Number(arg("turns"));
@@ -516,19 +554,44 @@ const CHAT_SAMPLING = { temp: 1.0, minP: 0.1, repeat: 1.25, repeatWindow: 64 };
 const CHAPTER_TURNS = 16; // a small model starts to repeat itself in a long chapter
 const CHAT_ROOM = 220; // positions kept free for the next turn; less starts a new chapter
 
-/** A fresh rollup chain with the model placed in its first block, already locked. */
+/** A rollup chain with the model placed in its first block, already locked: a fresh one, or
+ *  with KEEP_CHAIN the one in TERMINAL_WORK, carrying on. */
 async function bootChatChain(info) {
-  const address = Keypair.generate().publicKey;
   const node = await startLocalNode({
-    work: path.join(ROLLUP, process.env.TERMINAL_WORK || "target/terminal"),
+    work: path.resolve(ROLLUP, process.env.TERMINAL_WORK || "target/terminal"),
     programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"),
     corsOrigins: ["http://localhost:4173", "http://127.0.0.1:4173"],
     txHistorySlots: TX_HISTORY_SLOTS,
     blockTimeMs: 50,
-    models: [{ path: info.blob, address }],
+    models: [{ path: info.blob }],
+    keep: KEEP_CHAIN,
+    storage: KEEP_CHAIN ? STORAGE : null,
+    settlement: SETTLEMENT,
   });
   const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
-  return { node, llm, model: await ChatModel.at(info, node.program, address) };
+  return { node, llm, model: await ChatModel.at(info, node.program, node.models[0]) };
+}
+
+/** The story session at `address` on `chain`, ready for the next turn: an answer a stop cut
+ *  short is finished first (a session can't be rewound mid-answer). Null if it's gone, or
+ *  doesn't start with `systemIds` (the cast changed): a new one is made then. */
+async function reattachStory(chain, address, systemIds) {
+  const story = await StorySession.attach(chain.llm, chain.model, new PublicKey(address));
+  let st;
+  try {
+    st = await story.read();
+  } catch (_) {
+    return null;
+  }
+  if (st.done === DONE.running) {
+    await story.run({ onTokens: () => {} });
+    st = await story.read();
+  }
+  if (st.tokens.length < systemIds.length || systemIds.some((t, i) => st.tokens[i] !== t)) {
+    await story.close().catch(() => {});
+    return null;
+  }
+  return story;
 }
 
 /** How many of `tokens` it takes to cover the first `chars` characters of their text. */
@@ -550,18 +613,33 @@ async function runChat() {
   // before the node starts, so it runs before chain.cjs's own handler.
   let snapshot = null;
   let now = null; // the turn being written, for the explorer: { n, who, kind }
-  process.once("SIGTERM", () => {
+  let chain = null;
+  // Set once a stop begins: from then on a turn that fails (its node is going away) waits for
+  // the exit instead of restarting anything.
+  let stopping = false;
+  const parkIfStopping = () => (stopping ? new Promise(() => {}) : null);
+  process.once("SIGTERM", async () => {
+    stopping = true;
     if (now) emit({ type: "skip", n: now.n, who: now.who });
     emit({ type: "pause", reason: "update" });
     if (snapshot) saveState(snapshot(now ? now.n : null));
     console.error("stopping: the story is saved");
+    // The node saves a snapshot of the chain as it stops: wait for it (but not forever).
+    if (chain && chain.node.isRunning()) {
+      chain.node.stop();
+      await Promise.race([chain.node.done, sleep(25_000)]);
+      console.error(chain.node.isRunning() ? "the node didn't stop in time" : "the node stopped");
+    }
     setTimeout(() => process.exit(143), 300);
   });
   const info = chatInfo(MODEL);
   const enc = new Encoder(MODEL);
-  let chain = await bootChatChain(info);
-  let chainNo = saved ? saved.chainNo + 1 : 1;
-  let turnsOnChain = 0;
+  chain = await bootChatChain(info);
+  // The saved story was written on this very chain (kept across the restart), or on an older one.
+  const sameChain = Boolean(saved && !chain.node.fresh && saved.genesis === chain.node.genesis.genesis_blockhash);
+  let chainNo = saved ? (sameChain ? saved.chainNo : saved.chainNo + 1) : 1;
+  let turnsOnChain = sameChain ? saved.turnsOnChain || 0 : 0;
+  if (chain.node.fresh) console.error(`a new chain: ${chain.node.reason}`);
   let turnNow = 0;
   const cast = CAST.map((c) => ({ ...c, likes: [], lines: [], tokens: 0 }));
   const voices = [...cast, { ...NARRATOR, likes: [], lines: [], tokens: 0 }];
@@ -570,6 +648,10 @@ async function runChat() {
   const askIds = (q) => enc.encode(`<|im_end|>\n<|im_start|>user\n${q}<|im_end|>\n<|im_start|>assistant\n`);
   let story = null; // the story session on the current chain (made on its first turn)
   const sessionOf = () => (story ? story.session.toBase58() : null);
+  if (sameChain && saved.session) {
+    story = await reattachStory(chain, saved.session, systemIds);
+    console.error(story ? `the story session ${saved.session} carries on` : `the story session ${saved.session} can't carry on: starting a new one`);
+  }
 
   const modelInfo = () => ({
     name: info.name,
@@ -582,6 +664,8 @@ async function runChat() {
     // Placed in the chain's first block, not uploaded; all voices share one session.
     genesis: true,
     shared: true,
+    // The chain carries on across restarts (snapshots), instead of starting fresh.
+    kept: KEEP_CHAIN,
   });
   const hello = () => ({
     type: "hello",
@@ -594,6 +678,9 @@ async function runChat() {
   const recentTurns = [];
   const rpcInfo = () => ({
     chain: chainNo,
+    // What registering this chain on Solana needs (neuron-node init-settlement).
+    genesis: { blockhash: chain.node.genesis.genesis_blockhash, stateRoot: chain.node.genesis.genesis_state_root, time: chain.node.genesis.genesis_time },
+    settlement: SETTLEMENT ? { chainId: SETTLEMENT.chain_id, everyBlocks: SETTLEMENT.every_blocks } : null,
     program: chain.node.program.toBase58(),
     model: chain.model.address.toBase58(),
     modelName: info.name,
@@ -606,11 +693,21 @@ async function runChat() {
     cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: sessionOf(), lines: v.spoken || 0, linesOnChain: v.chainLines || 0 })),
     turns: recentTurns,
   });
-  const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, clients: feed.clients.size, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
+  const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
   const rotate = async (reason) => {
     chain.node.stop();
     await chain.node.done;
     chain = await bootChatChain(info);
+    if (KEEP_CHAIN && !chain.node.fresh) {
+      // The same chain, restarted from its snapshot: the story session is still there.
+      const at = story ? story.session.toBase58() : null;
+      story = at ? await reattachStory(chain, at, systemIds) : null;
+      console.error(`chain ${chainNo} restarted (${reason})`);
+      // The failed turn may have left part of a question or answer in the story: start the
+      // chapter over from the setup.
+      if (story) newChapter();
+      return;
+    }
     story = null;
     chainNo += 1;
     turnsOnChain = 0;
@@ -622,7 +719,7 @@ async function runChat() {
 
   if (RECORD) emit(hello());
   else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo });
-  console.error(`${info.name} (${info.fingerprint.slice(0, 16)}…) at genesis on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` + (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") + (Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : ""));
+  console.error(`${info.name} (${info.fingerprint.slice(0, 16)}…) at genesis on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` + (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") + (KEEP_CHAIN ? `; one chain, kept in ${process.env.TERMINAL_WORK || "target/terminal"}` + (SETTLEMENT ? `, checkpointed to Solana every ${SETTLEMENT.every_blocks} blocks` : "") : Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : ""));
 
   const lines = [];
   let last = null;
@@ -656,22 +753,26 @@ async function runChat() {
     chapter,
     narrations,
     chainNo,
+    // The chain and story session it's on, so a restart on the same chain carries on with them.
+    genesis: chain.node.genesis.genesis_blockhash,
+    session: sessionOf(),
+    turnsOnChain,
     last: last ? last.id : null,
-    voices: voices.map((v) => ({ id: v.id, likes: v.likes, lines: v.lines, spoken: v.spoken || 0, tokens: v.tokens, spokeAt: v.spokeAt ?? null })),
+    voices: voices.map((v) => ({ id: v.id, likes: v.likes, lines: v.lines, spoken: v.spoken || 0, tokens: v.tokens, spokeAt: v.spokeAt ?? null, chainLines: v.chainLines || 0 })),
     lines: lines.slice(-200),
   });
   if (saved) {
     for (const s of saved.voices) {
       const v = voices.find((x) => x.id === s.id);
-      if (v) Object.assign(v, { likes: s.likes, lines: s.lines, spoken: s.spoken, tokens: s.tokens, spokeAt: s.spokeAt ?? undefined });
+      if (v) Object.assign(v, { likes: s.likes, lines: s.lines, spoken: s.spoken, tokens: s.tokens, spokeAt: s.spokeAt ?? undefined, chainLines: sameChain ? s.chainLines || 0 : 0 });
     }
     lines.push(...saved.lines);
     chapter = saved.chapter;
     narrations = saved.narrations;
     last = voices.find((v) => v.id === saved.last) || null;
     next = saved.n;
-    // A new chain, so a new chapter; open pages see both, as after a season's fresh chain.
-    emit({ type: "chain", chain: chainNo, reason: "update", model: modelInfo(), cast: hello().cast });
+    // Back after a stop, on the same chain (kept) or a new one; a new chapter either way.
+    emit({ type: "chain", chain: chainNo, reason: "update", kept: sameChain, model: modelInfo(), cast: hello().cast });
     newChapter();
     console.error(`picked up the story at turn ${next}, chapter ${chapter} (saved ${saved.savedAt})`);
   }
@@ -746,6 +847,7 @@ async function runChat() {
       slots = [firstSlot, await chain.node.connection.getSlot("processed")];
       now = null;
     } catch (e) {
+      await parkIfStopping();
       now = null;
       failures += 1;
       console.error(`turn ${n} failed (${failures}/${MAX_FAILURES}): ${e && e.message ? e.message : e}`);
@@ -792,7 +894,7 @@ async function runChat() {
     if (chapterTurn >= CHAPTER_TURNS || used > info.max_seq - CHAT_ROOM || (narrate && !starts && /happily ever after|\bthe end\b/i.test(line))) newChapter();
     if (lines.length > 400) lines.splice(0, lines.length - 200);
     for (const c of voices) if (c.lines.length > 50) c.lines.splice(0, c.lines.length - 50);
-    if (turnsOnChain >= SEASON_TURNS) await rotate("scheduled fresh chain");
+    if (!KEEP_CHAIN && turnsOnChain >= SEASON_TURNS) await rotate("scheduled fresh chain");
     next = n + 1;
     saveState(snapshot());
     if (PAUSE_MS) await sleep(PAUSE_MS);

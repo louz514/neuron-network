@@ -56,11 +56,12 @@ COPY LICENSES LICENSES
 # see deploy/terminal/README.md for its sha256 and how to refresh it.
 COPY deploy/terminal/neuron_llm_rollup.so rollup/target/deploy/neuron_llm_rollup.so
 COPY llm/chain.cjs llm/story.cjs llm/terminal.cjs llm/characters.cjs llm/cast.json llm/
-# The model the characters run on: SmolLM2-360M-Instruct, placed in each chain's first block.
-# Where the story is saved between deploys: a Railway volume mounted at /data.
-ENV NODE_ENV=production PORT=8080 NEURON_MODEL=smollm2-360m-instruct TERMINAL_STATE=/data/terminal-state.json
+# The model the characters run on: SmolLM2-360M-Instruct, placed in the chain's first block.
+# What carries on between deploys, on a Railway volume mounted at /data: the chain itself
+# (TERMINAL_WORK: its keys, genesis, snapshots and block archives) and where the story is.
+ENV NODE_ENV=production PORT=8080 NEURON_MODEL=smollm2-360m-instruct TERMINAL_STATE=/data/terminal-state.json TERMINAL_WORK=/data/chain
 EXPOSE 8080
 COPY deploy/terminal/start.sh deploy/terminal/start.sh
-# Listen on the private network (IPv6 and IPv4), pace turns for reading, and start a fresh
-# rollup chain every 2,000 turns so memory and disk stay bounded. The story carries on.
-CMD ["sh", "deploy/terminal/start.sh", "--host", "::", "--pause-ms", "2500", "--season-turns", "2000"]
+# Listen on the private network (IPv6 and IPv4), pace turns for reading, and keep one chain
+# going: the node snapshots it and archives old blocks, so memory and disk stay bounded.
+CMD ["sh", "deploy/terminal/start.sh", "--host", "::", "--pause-ms", "2500", "--keep-chain"]

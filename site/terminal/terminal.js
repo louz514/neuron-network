@@ -219,7 +219,8 @@
         refreshCast(ev);
         if (ev.reason === "update") {
           sys("The characters are back, and the story picks up where it left off.", "note");
-          sys(`Neuron Network started fresh (#${ev.chain}), with the model in its first block (${ev.model.sha256.slice(0, 16)}…).`, "note note--tech");
+          if (ev.kept) sys(`Same chain as before (#${ev.chain}): Neuron Network carried on from where it stopped, with the model locked in its first block (${ev.model.sha256.slice(0, 16)}…).`, "note note--tech");
+          else sys(`Neuron Network started fresh (#${ev.chain}), with the model in its first block (${ev.model.sha256.slice(0, 16)}…).`, "note note--tech");
           break;
         }
         sys(ev.model.genesis ? `Neuron Network started fresh (#${ev.chain}). The model is in the new chain from its first block (${ev.model.sha256.slice(0, 16)}…), and the story carries on.` : `Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on.`, "note note--tech");
@@ -230,7 +231,7 @@
         if (t) {
           const body = $(".l__body", t.el);
           body.classList.remove("thinking");
-          body.textContent = "This turn didn't finish. It's being written again on a fresh chain.";
+          body.textContent = "This turn didn't finish. It's being written again.";
           t.el.classList.add("l--pass");
           turns.delete(ev.n);
         }

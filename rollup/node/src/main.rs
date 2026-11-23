@@ -9,9 +9,12 @@ use {
         chain::ProofSnapshotOptions,
         config::Config,
         genesis::Genesis,
+        chain::replay_data_dir_from,
         replay_data_dir,
         server::{self, Listeners},
         settlement::{self, rollup_pda, Settlement},
+        snapshot::{self, Snapshot},
+        store,
         node::RpcOptions,
         util::read_keypair,
         Mismatch, Node, NodeOptions,
@@ -21,6 +24,7 @@ use {
     std::{
         net::SocketAddr,
         path::PathBuf,
+        str::FromStr,
         sync::{atomic::AtomicBool, Arc},
         time::Instant,
     },
@@ -55,6 +59,14 @@ enum Command {
         /// Admin keypair: signs and pays for the rollup state account.
         #[arg(long)]
         admin: PathBuf,
+        /// The chain's genesis blockhash (base58), for a chain whose data dir is on another
+        /// machine (its `neuron-node info`, or the terminal's /rpc/info). Without it and
+        /// --genesis-state-root, both come from the data dir.
+        #[arg(long, requires = "genesis_state_root")]
+        genesis_blockhash: Option<String>,
+        /// The chain's genesis state root (hex), with --genesis-blockhash.
+        #[arg(long, requires = "genesis_blockhash")]
+        genesis_state_root: Option<String>,
     },
 }
 
@@ -110,7 +122,9 @@ fn main() {
         Some(Command::Run(args)) => run(args),
         Some(Command::Replay { data_dir }) => replay(data_dir),
         Some(Command::Info(args)) => print_info(args),
-        Some(Command::InitSettlement { chain, admin }) => init_settlement(chain, admin),
+        Some(Command::InitSettlement { chain, admin, genesis_blockhash, genesis_state_root }) => {
+            init_settlement(chain, admin, genesis_blockhash.zip(genesis_state_root))
+        }
     };
     if let Err(e) = result {
         eprintln!("error: {e:#}");
@@ -150,6 +164,7 @@ fn run(args: RunArgs) -> Result<()> {
             .as_ref()
             .and_then(|c| c.settlement.as_ref())
             .map(|s| ProofSnapshotOptions { every: s.every_blocks, keep: s.proof_snapshots }),
+        storage: config.as_ref().and_then(|c| c.storage.clone()),
         rpc: RpcOptions {
             auth_token: config.as_ref().and_then(|c| c.rpc_auth_token.clone()),
             cors_origins: config.as_ref().map(|c| c.rpc_cors_origins.clone()).unwrap_or_default(),
@@ -213,13 +228,31 @@ fn run(args: RunArgs) -> Result<()> {
             tokio::spawn(bridge::run_relayer(settlement, bridge_config, relayer, node.clone()));
         }
 
+        // Ctrl-C or a kill (SIGTERM: what a host sends before stopping the process).
         let shutdown = async {
-            let _ = tokio::signal::ctrl_c().await;
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("a SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
             info!("shutting down");
         };
         let served = server::serve(node.clone(), listeners, shutdown).await;
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = tokio::task::spawn_blocking(move || block_loop.join()).await;
+        // With snapshots on, stop at a snapshot: the next start re-executes nothing.
+        let saved = tokio::task::spawn_blocking({
+            let node = node.clone();
+            move || node.save_snapshot()
+        })
+        .await;
+        match saved {
+            Ok(Ok(Some(slot))) => info!("saved a snapshot at slot {slot}"),
+            Ok(Ok(None)) => {}
+            Ok(Err(e)) => error!("couldn't save a snapshot on the way out: {e:#}"),
+            Err(e) => error!("couldn't save a snapshot on the way out: {e}"),
+        }
         info!("stopped at slot {}", node.chain().slot());
         served
     })
@@ -228,12 +261,26 @@ fn run(args: RunArgs) -> Result<()> {
 fn replay(data_dir: PathBuf) -> Result<()> {
     let started = Instant::now();
     let mut count = 0u64;
-    let result = replay_data_dir(&data_dir, |block| {
+    let progress = |block: &neuron_sequencer::Block| {
         count += 1;
         if count % 10_000 == 0 {
             eprintln!("  ... slot {}", block.slot);
         }
-    });
+    };
+    // From genesis while the log has every block; once old blocks were pruned, from the
+    // oldest snapshot (its accounts must hash to its state root) and every block after it.
+    let first_logged = store::list_archives(&data_dir)?.first().map(|a| a.first);
+    let result = match first_logged.filter(|&slot| slot > 1) {
+        None => replay_data_dir(&data_dir, progress),
+        Some(first) => {
+            let oldest = snapshot::list(&data_dir)?.into_iter().find(|(slot, _)| *slot + 1 >= first);
+            let Some((slot, path)) = oldest else {
+                bail!("the block log starts at slot {first} (older blocks were pruned) and no snapshot covers them")
+            };
+            println!("the block log starts at slot {first}: replaying from the snapshot at slot {slot}");
+            replay_data_dir_from(&data_dir, Snapshot::read(&path)?, progress)
+        }
+    };
     match result {
         Ok(replayed) => {
             let tip = replayed.chain.tip();
@@ -290,14 +337,22 @@ fn print_info(args: ChainArgs) -> Result<()> {
     Ok(())
 }
 
-fn init_settlement(args: ChainArgs, admin: PathBuf) -> Result<()> {
-    let (config, _, genesis) = load_genesis(&args)?;
+fn init_settlement(args: ChainArgs, admin: PathBuf, given: Option<(String, String)>) -> Result<()> {
+    let (genesis_blockhash, genesis_root, config) = match given {
+        Some((hash, root)) => {
+            let config = args.config.as_deref().map(Config::load).transpose()?;
+            let hash = Hash::from_str(&hash).with_context(|| format!("--genesis-blockhash {hash}"))?;
+            (hash, neuron_node::util::parse_hex32(&root).context("--genesis-state-root")?, config)
+        }
+        None => {
+            let (config, _, genesis) = load_genesis(&args)?;
+            (genesis.blockhash()?, genesis.state_root()?, config)
+        }
+    };
     let config = config.context("init-settlement needs --config with a [settlement] section")?;
     let s = config.settlement.context("the config has no [settlement] section")?;
     let admin = read_keypair(&admin)?;
     let sequencer = read_keypair(&s.sequencer_keypair)?.pubkey();
-    let genesis_blockhash = genesis.blockhash()?;
-    let genesis_root = genesis.state_root()?;
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {

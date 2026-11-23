@@ -254,6 +254,21 @@ pub struct Rollup {
     timings: BlockTimings,
 }
 
+/// What a rollup is besides its accounts, at its latest block: with the accounts, everything
+/// a snapshot needs to carry on from there (`Rollup::meta`, `Rollup::restore`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollupMeta {
+    pub slot: Slot,
+    pub unix_timestamp: UnixTimestamp,
+    pub blockhash: Hash,
+    pub state_root: [u8; 32],
+    /// Oldest first; the last is `blockhash`.
+    pub recent_blockhashes: Vec<Hash>,
+    /// Signatures that landed, by the recent blockhash they reference (duplicate
+    /// detection), in `recent_blockhashes` order, each list sorted.
+    pub seen_signatures: Vec<(Hash, Vec<Signature>)>,
+}
+
 /// Where the last block's time went: running its transactions, and the state root.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BlockTimings {
@@ -578,6 +593,70 @@ impl Rollup {
 
         self.accounts.store(program_id, program);
         self.accounts.store(programdata_address, programdata);
+    }
+
+    // ----- snapshots -----
+
+    /// Everything but the accounts, at the latest block.
+    pub fn meta(&self) -> RollupMeta {
+        RollupMeta {
+            slot: self.slot,
+            unix_timestamp: self.unix_timestamp,
+            blockhash: self.blockhash,
+            state_root: self.state_root,
+            recent_blockhashes: self.recent_blockhashes.iter().copied().collect(),
+            seen_signatures: self
+                .recent_blockhashes
+                .iter()
+                .filter_map(|h| {
+                    let seen = self.seen_signatures.get(h)?;
+                    let mut sigs: Vec<Signature> = seen.iter().copied().collect();
+                    sigs.sort_unstable();
+                    Some((*h, sigs))
+                })
+                .collect(),
+        }
+    }
+
+    /// Bring a rollup fresh from genesis (slot 0, nothing produced) to a saved point: store
+    /// `changed` (every account that differs from genesis), delete `deleted` (genesis
+    /// accounts that no longer exist), and take `meta`. The state root is recomputed and must
+    /// equal the saved one, so a restored rollup is the saved one, account for account.
+    pub fn restore(&mut self, meta: RollupMeta, changed: Vec<(Pubkey, AccountSharedData)>, deleted: &[Pubkey]) -> Result<(), String> {
+        if self.slot != 0 {
+            return Err(format!("restore needs a rollup at genesis, this one is at slot {}", self.slot));
+        }
+        if meta.recent_blockhashes.last() != Some(&meta.blockhash) || meta.recent_blockhashes.len() > MAX_RECENT_BLOCKHASHES {
+            return Err("the recent blockhashes don't end at the saved blockhash".into());
+        }
+        for key in deleted {
+            self.accounts.store(*key, AccountSharedData::default());
+        }
+        for (key, account) in changed {
+            self.accounts.store(key, account);
+        }
+        let root = self.compute_state_root();
+        if root != meta.state_root {
+            let hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            return Err(format!(
+                "the restored accounts hash to state root {}, the snapshot says {}",
+                hex(&root),
+                hex(&meta.state_root)
+            ));
+        }
+        self.slot = meta.slot;
+        self.unix_timestamp = meta.unix_timestamp;
+        self.blockhash = meta.blockhash;
+        self.state_root = meta.state_root;
+        self.recent_blockhashes = meta.recent_blockhashes.into_iter().collect();
+        self.seen_signatures =
+            meta.seen_signatures.into_iter().map(|(h, sigs)| (h, sigs.into_iter().collect())).collect();
+        // A processor for the restored slot, reading the restored clock (simulations before
+        // the next block see the same slot a block at this point would have).
+        let processor = self.processor.new_from(self.slot, self.epoch(self.slot));
+        processor.fill_missing_sysvar_cache_entries(&self.accounts);
+        self.processor = processor;
+        Ok(())
     }
 
     // ----- block production -----

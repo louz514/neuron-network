@@ -109,6 +109,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <ul>
         <li>Genesis (with program binaries pinned by sha256) and every block are written to <code>data_dir</code> and fsynced before anyone can see the block.</li>
         <li>On restart the node re-executes the whole log and refuses to start on any mismatch; <code>neuron-node replay</code> does the same as a check. A half-written last line from a crash is dropped.</li>
+        <li>With a <code>[storage]</code> section the node also saves a snapshot every <code>snapshot_every_slots</code> blocks and when it stops: the accounts that changed since genesis and the chain's state. A restart restores the newest snapshot, checks that its accounts hash to the saved state root, and re-executes only the blocks recorded after it. At each snapshot the block log rolls over into a gzipped archive, and the oldest archives go past <code>archive_max_bytes</code>, never one the oldest kept snapshot doesn't cover. Once blocks are pruned, <code>neuron-node replay</code> starts from the oldest snapshot.</li>
         <li>Each blockhash commits to its parent, slot, timestamp, the state root (a Merkle root over every account) and a root over the block's transactions.</li>
         <li>Block timestamps come from the sequencer's clock and never go backwards. Run NTP on the sequencer.</li>
       </ul>
@@ -129,7 +130,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
         <li>Fraud proofs against posted checkpoints</li>
         <li>Deploying the bridge to devnet</li>
         <li>Bigger models. Whole layers (<code>sol_infer_layer_i8</code>) and the classifier (<code>sol_infer_classify_i8</code>) run natively, and the 362M-parameter <a href="llm.html#smollm2">SmolLM2-360M-Instruct</a> runs from weights in 40 accounts. A model in the billions is next.</li>
-        <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
+        <li>An owner index for account scans</li>
       </ul>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>
