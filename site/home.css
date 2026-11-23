@@ -384,6 +384,171 @@ main, .foot { position: relative; }
 .neuron-callouts__lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .neuron-callouts__lines line { stroke: rgba(250, 247, 242, 0.32); stroke-width: 1; }
 .neuron-callouts__lines circle { fill: var(--color-primary); }
-.neuron-callout { position: absolute; left: 0; top: 0; white-space: nowrap; font: 500 11px/1.3 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); transition: opacity 300ms ease; }
+.neuron-callout { position: absolute; left: 0; top: 0; white-space: nowrap; font: 500 11px/1.3 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); transition: opacity 300ms ease, color 300ms ease; }
 .neuron-callout--math { color: var(--color-text-primary); }
 .intro-leaving .neuron-callouts { opacity: 0; }
+
+/* The output label shows the live story's latest word for a moment when the pulse arrives. */
+.neuron-callout--out { transition: opacity 300ms ease, color 300ms ease; }
+.neuron-callout.is-word { color: var(--color-primary); }
+
+/* With JavaScript the neuron assembles itself from points, so its poster only stands in where
+   WebGL2 can't draw it (neuron.js adds .no-gl), and without JavaScript at all. */
+.js .neuron-stage:not(.no-gl) .neuron-poster { display: none; }
+.neuron-hint { left: auto; right: 12%; bottom: auto; top: 10%; transform: none; }
+
+/* ----- How it works: the zoom (zoom.js) ----- */
+/* A tall section with a pinned screen: the levels on the left, the stage on the right. Scroll
+   zooms from the chain to a block, a transaction, and the math. Phones and reduced motion get it
+   unpinned or still. */
+.zoom { padding: 0; height: 560vh; }
+.zoom__pin { position: sticky; top: 64px; height: calc(100vh - 64px); height: calc(100dvh - 64px); display: grid; align-items: center; }
+.zoom__in { display: grid; gap: var(--space-8); align-items: center; width: 100%; }
+@media (min-width: 1000px) { .zoom__in { grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.55fr); gap: var(--space-12); } }
+.zoom__text h2 { margin: var(--space-3) 0 var(--space-6); }
+.zoom__levels { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.zoom__levels li { padding-left: var(--space-5); border-left: 2px solid var(--color-border); opacity: 0.3; transition: opacity 400ms var(--ease), border-color 400ms var(--ease); }
+.zoom__levels li.is-on { opacity: 1; border-left-color: var(--color-primary); }
+.zoom__n { font: 500 13px/1.3 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-primary); margin-bottom: var(--space-1); }
+.zoom__levels li > p:last-child { font-size: 16px; line-height: 1.55; color: var(--color-text-secondary); }
+.zoom__levels li.is-on > p:last-child { color: var(--color-text-primary); }
+.zoom__ticks { display: flex; gap: 6px; margin-top: var(--space-6); }
+.zoom__ticks i { flex: 1; height: 2px; background: var(--color-border); transition: background-color 400ms var(--ease); }
+.zoom__ticks i.is-on { background: var(--color-primary); }
+.zoom__stage { position: relative; width: 100%; aspect-ratio: 1.45; max-height: calc(100vh - 150px); max-height: calc(100dvh - 150px); border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden;
+  background: radial-gradient(70% 70% at 50% 45%, rgba(153, 69, 255, 0.08), transparent 70%), var(--color-background); }
+.zoom__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.zoom__hud, .zoom__hint { position: absolute; margin: 0; font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; pointer-events: none; }
+.zoom__hud { left: 18px; top: 14px; color: var(--color-text-secondary); }
+.zoom__hint { right: 18px; bottom: 14px; color: var(--color-text-faint); }
+/* the math: real numbers on the cells they replace, one column lit, the sum underneath */
+.zoom__math { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0; transition: opacity 600ms var(--ease); pointer-events: none; }
+.zoom__math.is-on { opacity: 1; }
+.zm-grid { display: grid; grid-template-columns: repeat(12, 1fr); grid-template-rows: repeat(8, 1fr); width: var(--gw, 80%); height: var(--gh, 50%); }
+.zm-grid span { display: grid; place-items: center; background: rgba(11, 10, 15, 0.62); font: 600 clamp(10px, 1.15vw, 16px)/1 var(--font-mono); color: var(--color-text-primary); opacity: 0; transform: scale(0.85); transition: opacity 400ms var(--ease) var(--d, 0ms), transform 400ms var(--ease) var(--d, 0ms); }
+.zoom__math.is-on .zm-grid span { opacity: 1; transform: none; }
+.zm-grid .is-col { background: rgba(232, 140, 203, 0.3); color: #fff; box-shadow: inset 0 0 0 1px rgba(232, 140, 203, 0.7); }
+.zm-eq { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); margin: 0; padding: 8px 14px; border-radius: 10px; background: rgba(11, 10, 15, 0.86); border: 1px solid var(--color-border); display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; font: 500 12px/1.5 var(--font-mono); color: var(--color-text-secondary); text-align: center; }
+.zm-eq__label { color: var(--color-primary); text-transform: uppercase; letter-spacing: 0.08em; }
+.zm-eq__sum { color: var(--color-text-primary); font-weight: 700; }
+.zoom__still { display: none; }
+@media (max-width: 999px), (max-height: 699px) {
+  .zoom { height: 520vh; }
+  .zoom__levels li:not(.is-on) { display: none; }
+  .zoom__stage { aspect-ratio: 1.1; max-height: 52vh; }
+  .zm-eq { bottom: 8px; font-size: 10px; }
+}
+/* still: no pin, no stage; the levels and the math written out */
+.zoom.is-still { height: auto; padding-block: var(--space-16); }
+.zoom.is-still .zoom__pin { position: static; height: auto; }
+.zoom.is-still .zoom__stage, .zoom.is-still .zoom__ticks { display: none; }
+.zoom.is-still .zoom__levels li { opacity: 1; display: block; }
+.zoom.is-still .zoom__still { display: block; margin-top: var(--space-6); }
+.zoom.is-still .zoom__still .zm-eq { position: static; justify-content: flex-start; text-align: left; }
+@media (prefers-reduced-motion: reduce) { .zoom { height: auto; } .zoom__pin { position: static; height: auto; } }
+@media (max-width: 720px) {
+  .zm-grid { display: none; }
+  .zm-eq { top: 50%; bottom: auto; transform: translate(-50%, -50%); font-size: 12px; max-width: calc(100% - 24px); }
+}
+
+/* Marquees without bars: no rules above or below, the text fading in and out at the edges, and
+   the sections on either side meeting the band with no line, so it flows straight from the
+   hero into How it works (and from the proof into What's next). */
+.marquee { border-block: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent); }
+.marquee--pink { -webkit-mask-image: none; mask-image: none; }
+.marquee--statement { padding-block: var(--space-4); margin-block: calc(-1 * var(--space-8)) calc(-1 * var(--space-4)); position: relative; z-index: 1; }
+.marquee + .sec, .marquee + section { border-top: 0; }
+.hero { padding-bottom: var(--space-12); }
+.marquee--story { padding-block: var(--space-6); }
+
+/* How it works follows the band directly: its pinned screen is anchored to the top (not centred
+   in the viewport), so there's no empty gap after the marquee on tall windows. */
+.zoom__pin { align-items: start; padding-top: var(--space-6); }
+@media (min-width: 1000px) { .zoom__in { align-items: start; } }
+.zoom__stage { max-height: calc(100vh - 64px - var(--space-12)); max-height: calc(100dvh - 64px - var(--space-12)); }
+/* the statement band swells a touch as it crosses the middle of the screen */
+.marquee--statement .marquee__track { transform-origin: center; }
+.marquee--statement { transform: scale(var(--band-scale, 1)); }
+.hero { transform-origin: 50% 100%; will-change: opacity, transform; }
+.zoom__pin { padding-top: var(--space-12); }
+
+/* The journey: the neuron, into its cell body, the chain pouring out, and on down to the
+   numbers. On wide screens the stage fills the pinned screen behind the text (zoom.js shifts the
+   subject into the right 60%), so it reads as one space, not a box. */
+.zoom { height: 680vh; }
+@media (min-width: 1000px) and (min-height: 700px) {
+  .zoom__pin { padding-top: 0; align-items: stretch; }
+  .zoom__in { position: static; align-items: center; height: 100%; }
+  .zoom__in > .zoom__text { position: relative; z-index: 2; max-width: 30em; align-self: center; }
+  .zoom__stage { position: absolute; inset: 0; max-height: none; aspect-ratio: auto; border: 0; border-radius: 0; z-index: 1;
+    background: radial-gradient(48% 62% at 70% 50%, rgba(153, 69, 255, 0.07), transparent 72%); }
+  .zoom__stage::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(90deg, rgba(11, 10, 15, 0.92) 0%, rgba(11, 10, 15, 0.7) 26%, rgba(11, 10, 15, 0) 42%); }
+  .zoom__pin { position: sticky; }
+  .zoom__hud { left: calc(40% + 18px); top: 18px; }
+  .zoom__hint { right: 24px; bottom: 18px; }
+  .zoom__math { z-index: 1; }
+}
+
+/* ----- The journey: the landing and How it works in one pinned stage ----- */
+.journey { position: relative; height: 720vh; padding: 0; border-top: 0; }
+.journey__heromark { position: absolute; left: 0; top: 0; width: 1px; height: 100vh; pointer-events: none; }
+.journey__anchor { position: absolute; left: 0; top: 4%; }
+.journey .zoom__pin { position: sticky; top: 64px; height: calc(100vh - 64px); height: calc(100dvh - 64px); padding: 0; display: block; }
+.journey__text { position: relative; height: 100%; pointer-events: none; }
+.journey__hero, .journey__steps { pointer-events: auto; will-change: opacity, transform; }
+.journey__hero { position: absolute; top: 50%; translate: 0 -50%; display: grid; gap: var(--space-5); max-width: 34rem; }
+.journey__hero h1 { font-size: clamp(42px, 5.6vw, 80px); line-height: 1.0; letter-spacing: -0.035em; }
+.journey__cta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-6); margin-top: var(--space-2); }
+.journey__down { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); font: 500 12px/1 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); text-decoration: none; }
+.journey__down:hover { color: var(--color-text-primary); }
+.journey__steps { position: absolute; top: 50%; translate: 0 -50%; max-width: 30rem; opacity: 0; visibility: hidden; }
+.journey__poster { display: none; }
+.zoom__canvas { touch-action: pan-y; cursor: grab; }
+.zoom__canvas.is-dragging { cursor: grabbing; }
+/* wide: the stage fills the pinned screen behind the words, the subject in the right 60% */
+@media (min-width: 1000px) and (min-height: 700px) {
+  .journey .zoom__stage { position: absolute; inset: 0; max-height: none; aspect-ratio: auto; border: 0; border-radius: 0;
+    background: radial-gradient(48% 62% at 70% 50%, rgba(153, 69, 255, 0.07), transparent 72%); }
+  .journey .zoom__stage::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(90deg, rgba(11, 10, 15, 0.9) 0%, rgba(11, 10, 15, 0.6) 26%, rgba(11, 10, 15, 0) 42%); }
+  .journey .zoom__hud { left: calc(40% + 18px); top: 18px; }
+  .journey .zoom__hint { right: 24px; bottom: 18px; }
+}
+/* narrow or short: words on top, the stage in a box under them */
+@media (max-width: 999px), (max-height: 699px) {
+  .journey { height: 640vh; }
+  .journey .zoom__pin { display: flex; flex-direction: column; }
+  .journey__text { height: auto; min-height: 15.5rem; padding-top: var(--space-5); }
+  .journey__hero, .journey__steps { position: absolute; top: var(--space-5); translate: none; left: max(var(--space-4), env(safe-area-inset-left, 0px)); right: max(var(--space-4), env(safe-area-inset-right, 0px)); max-width: none; }
+  .journey__hero { gap: var(--space-3); }
+  .journey__hero h1 { font-size: clamp(34px, 9vw, 48px); }
+  .journey__hero .hero__sub { font-size: 16px; }
+  .journey .zoom__stage { order: 2; margin: auto var(--space-4) var(--space-4); width: auto; flex: 1; aspect-ratio: auto; max-height: none; }
+  .journey .zoom__levels li > p:last-child { font-size: 15px; }
+  .journey__steps h2 { display: none; }
+}
+@media (max-width: 999px), (max-height: 699px) { .journey .zoom__text h2 { margin: var(--space-2) 0 var(--space-3); } }
+/* still (reduced motion, no WebGL2): no pin; the claim, the poster, the steps and the math */
+.journey.is-still { height: auto; }
+.journey.is-still .zoom__pin { position: static; height: auto; display: grid; gap: var(--space-8); padding-block: var(--space-12); }
+.journey.is-still .zoom__stage { position: relative; display: block; inset: auto; width: min(80vw, 520px); aspect-ratio: 1; margin: 0 auto; border: 0; background: none; }
+.journey.is-still .zoom__stage::after, .journey.is-still .zoom__canvas, .journey.is-still .zoom__hud, .journey.is-still .zoom__hint, .journey.is-still .zoom__math { display: none; }
+.journey.is-still .journey__poster { display: block; width: 100%; height: auto; }
+.journey.is-still .journey__text { height: auto; display: grid; gap: var(--space-12); }
+.journey.is-still .journey__hero, .journey.is-still .journey__steps { position: static; translate: none; opacity: 1; visibility: visible; }
+/* after Enter, the landing's words rise in */
+.intro-leaving .journey__hero > * { animation: rise 900ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.intro-leaving .journey__hero > :nth-child(2) { animation-delay: 80ms; }
+.intro-leaving .journey__hero > :nth-child(3) { animation-delay: 160ms; }
+.intro-leaving .journey__hero > :nth-child(4) { animation-delay: 240ms; }
+/* the live story's section, after the journey */
+.live-sec { border-top: 0; padding-top: var(--space-12); }
+.journey__text { z-index: 2; }
+@media (max-width: 999px), (max-height: 699px) {
+  .journey__text { width: 100%; max-width: none; min-height: 17.5rem; flex: none; }
+  .journey .zoom__stage { display: block; min-height: 40vh; }
+}
+@media (max-width: 999px), (max-height: 699px) { .journey .zoom__pin { align-items: stretch; } .journey .zoom__stage { align-self: stretch; } }
+@media (max-width: 999px), (max-height: 699px) { .journey__down { display: none; } }
+#hero-title:focus { outline: none; }

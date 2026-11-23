@@ -22,6 +22,7 @@
 // (0 soma, 1 dendrite, 2 axon, 3 myelin, 4 nucleus, 5 spine, 6 bouton; 7 is the dust, made here).
 (() => {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const html = document.documentElement;
   const DUST = 1600;
   let data = null;
   const load = () =>
@@ -62,7 +63,7 @@
   const VS = `#version 300 es
 in vec3 aPos; in vec3 aNrm; in vec3 aAtt;
 uniform mat3 uRot, uInst; uniform vec3 uOffset; uniform vec2 uView, uCenter;
-uniform float uScale, uInstScale, uDpr, uTime, uPulse, uSize, uMotion, uGain, uHdr;
+uniform float uScale, uInstScale, uDpr, uTime, uPulse, uSize, uMotion, uGain, uHdr, uAssemble;
 out vec3 vCol; out float vA; out float vSoft;
 const vec3 VIOLET = vec3(0.60, 0.27, 1.00), PINK = vec3(0.91, 0.55, 0.80), BONE = vec3(0.98, 0.97, 0.95);
 const vec3 KEY = vec3(-0.46, 0.58, 0.67);
@@ -74,6 +75,19 @@ void main() {
   if (part == 7) {   // dust drifts on slow loops
     float t = uTime * 0.05 + rnd * 40.0;
     p += vec3(sin(t), cos(t * 1.3), sin(t * 0.7 + 1.0)) * 0.07 * uMotion;
+  }
+  // the opening: every point flies in from a loose cloud, the cell body first, then out to the
+  // branch tips and down the axon (dust and sparks are always in place)
+  float k = 1.0;
+  if (part < 7 && uAssemble < 1.0) {
+    float id = float(gl_VertexID);
+    vec3 h = fract(sin(vec3(id * 12.9898, id * 78.233, id * 37.719)) * 43758.5453) - 0.5;
+    vec3 scatter = normalize(h + 1e-3) * (1.4 + 1.6 * fract(h.x * 91.7));
+    k = clamp(uAssemble * 1.8 - (abs(sig) * 0.55 + rnd * 0.25), 0.0, 1.0);
+    k = 1.0 - pow(1.0 - k, 3.0);
+    float sw = (1.0 - k) * 2.4;   // the cloud swirls in as it gathers
+    scatter = vec3(scatter.x * cos(sw) - scatter.z * sin(sw), scatter.y, scatter.x * sin(sw) + scatter.z * cos(sw));
+    p = mix(scatter, p, k);
   }
   vec3 n = normalize(uRot * (uInst * aNrm) + vec3(1e-4));
   p = uRot * (uInst * p * uInstScale + uOffset);
@@ -97,6 +111,9 @@ void main() {
     c = mix(PINK, BONE, 0.7); a = 0.10; size = 1.25;
   } else if (part == 7) {                // dust
     c = mix(VIOLET, PINK, rnd); a = 0.05 + 0.05 * rnd; size = 0.8;
+  } else if (part == 8) {                // a spark crossing from one cell to the next
+    float tail = rnd;   // 0 at the head, 1 at the end of the tail
+    c = mix(BONE, PINK, tail); a = 0.32 * pow(1.0 - tail, 1.3); size = 2.6 * (1.0 - 0.6 * tail);
   } else {
     float toSoma = smoothstep(-1.0, 0.0, sig) * (1.0 - smoothstep(0.0, 1.0, sig) * 0.4);
     c = mix(VIOLET, PINK, toSoma);
@@ -108,14 +125,15 @@ void main() {
     if (part == 6) a = a * 0.6 + exp(-pow((uPulse - 1.0) / 0.06, 2.0)) * 0.55;   // boutons flash on arrival
   }
   c = mix(c, BONE, clamp(front, 0.0, 1.0) * 0.8);
-  a += ap * 0.1 * (part == 7 || part == 4 ? 0.0 : 1.0);
+  a += ap * 0.1 * (part == 7 || part == 4 || part == 8 ? 0.0 : 1.0);
+  a *= mix(0.25, 1.0, k);
 
   // depth of field: the main cell's middle depth is in focus; nothing gets too close
-  float coc = clamp(abs(p.z) - 0.12, 0.0, 1.6);
+  float coc = part == 8 ? 0.0 : clamp(abs(p.z) - 0.12, 0.0, 1.6);   // sparks stay sharp
   size *= 1.0 + coc * 2.0;
   a /= 1.0 + coc * 2.8;
   a *= smoothstep(1.95, 1.45, p.z);
-  vSoft = min(coc, 1.0);
+  vSoft = part == 8 ? 1.0 : min(coc, 1.0);   // sparks: soft discs that blur into one streak
   vA = a * uGain * mix(1.0, 1.6, uHdr);   // the tone mapper compresses: give it more light
   vCol = c;
   gl_PointSize = uSize * persp * uDpr * size * (1.0 + front * 0.4);
@@ -149,6 +167,7 @@ vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59
 void main() {
   vec3 hdr = texture(uScene, vUv).rgb + (texture(uB1, vUv).rgb * 0.55 + texture(uB2, vUv).rgb * 0.75 + texture(uB3, vUv).rgb * 1.0) * uBloom;
   vec3 c = aces(hdr * uExposure);
+  c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;   // no banding
   // soft edges, so nothing is ever cut by the canvas
   vec2 e = smoothstep(vec2(0.0), uFade, vUv) * smoothstep(vec2(0.0), uFade, 1.0 - vUv);
   float a = clamp(max(c.r, max(c.g, c.b)) * 1.2, 0.0, 1.0) * e.x * e.y;
@@ -170,7 +189,7 @@ void main() {
 
   function mount(canvas) {
     const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
-    if (!gl) return null;
+    if (!gl) { canvas.parentElement.classList.add("no-gl"); return null; }
     const opts = {
       scale: Number(canvas.dataset.neuronScale || 2.75),
       cy: Number(canvas.dataset.neuronCenterY || 0),
@@ -236,9 +255,10 @@ void main() {
       quad(blur, b, [a.t], (u) => { gl.uniform1i(u.uTex, 0); gl.uniform2f(u.uDir, 0, step / a.h); });
     };
 
-    let cell = 0, draw = 0, gain = 1, ready = false, anchors = null;
+    let cell = 0, draw = 0, gain = 1, ready = false, anchors = null, sparkVao = null, sparkBuf = null;
+    const SPARKS = 170, sparkData = new DataView(new ArrayBuffer(SPARKS * 12));
     const vao = gl.createVertexArray();
-    load().then(({ n, buf, anchors: a }) => {
+    load().catch(() => { canvas.parentElement.classList.add("no-gl"); return new Promise(() => {}); }).then(({ n, buf, anchors: a }) => {
       // phones draw half the cell (the file is shuffled, so any prefix is even) at double gain
       const phone = matchMedia("(max-width: 720px)").matches;
       cell = phone ? Math.floor(n / 2) : n;
@@ -258,6 +278,15 @@ void main() {
       at("aNrm", 3, gl.BYTE, true, 6);
       at("aAtt", 3, gl.UNSIGNED_BYTE, false, 9);
       draw = n;
+      // a small dynamic buffer for the sparks that cross between cells
+      sparkVao = gl.createVertexArray();
+      gl.bindVertexArray(sparkVao);
+      sparkBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, sparkBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, SPARKS * 12, gl.DYNAMIC_DRAW);
+      at("aPos", 3, gl.SHORT, false, 0);
+      at("aNrm", 3, gl.BYTE, true, 6);
+      at("aAtt", 3, gl.UNSIGNED_BYTE, false, 9);
       ready = true;
       canvas.classList.add("is-ready");
       if (opts.callouts) buildCallouts();
@@ -285,8 +314,16 @@ void main() {
       };
       labels = [make("in", "In · the story so far"), make("math", "The math · on chain"), make("out", "Out · the next word")];
       canvas.parentElement.append(box);
-      setTimeout(() => box.classList.add("is-on"), 1400);
+      calloutBox = box;   // shown once the cell has assembled
     }
+    let calloutBox = null;
+    const setOut = (w) => {
+      const L = labels && labels.find((x) => x.key === "out");
+      if (!L) return;
+      L.el.textContent = w ? `Out · \u201c${w}\u201d` : "Out · the next word";
+      L.el.classList.toggle("is-word", !!w);
+    };
+    let incoming = false, inFlash = false, inFlashUntil = 0;
     function placeCallouts(R) {
       if (!labels) return;
       const w = canvas.clientWidth, h = canvas.clientHeight, a = w / h;
@@ -316,7 +353,10 @@ void main() {
         L.dot.setAttribute("cx", p[0]); L.dot.setAttribute("cy", p[1]);
         const left = ux < -0.15;
         L.el.style.transform = `translate(${lx + (left ? -8 : 8)}px, ${ly}px) translate(${left ? "-100%" : "0"}, -50%)`;
-        L.el.style.opacity = String(0.35 + 0.65 * Math.min(1, Math.max(0, (p[2] + 0.6) / 0.9)));   // dim when it turns away
+        let op = 0.35 + 0.65 * Math.min(1, Math.max(0, (p[2] + 0.6) / 0.9));   // dim when it turns away
+        if (L.key === "in" && incoming) op *= 0.2;   // step aside while a signal arrives
+        L.el.style.opacity = String(op);
+        if (L.key === "in") L.el.classList.toggle("is-word", inFlash);
       }
     }
 
@@ -359,12 +399,51 @@ void main() {
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
 
-    function fire(force) {
+    // Firing. Alone, the cell fires at once. In the network, a neighbour fires first; when its
+    // pulse reaches its terminals, sparks cross to this cell's branch tips, and then it fires.
+    // The live story's word, if one came with the signal, shows at "Out" when the pulse arrives.
+    let trans = null, mainAt = 0, word = null, wordUntil = 0, nbTurn = 0;
+    function fire(force, w) {
       const now = performance.now();
-      if (!force && now - pulseStart < 1600) return;
-      pulseStart = now;
+      if (w) word = w;
+      if (force) { pulseStart = now; lastFire = now; kick(); return; }
+      if (trans || mainAt || now - pulseStart < 1600) return;
       lastFire = now;
+      if (opts.network && anchors && !reduce) {
+        const nb = NEIGHBOURS[nbTurn++ % NEIGHBOURS.length];
+        nb.fireAt = now;
+        trans = { nb, depart: now + 1950 };
+        mainAt = now + 1950 + 950;
+      } else {
+        pulseStart = now;
+      }
       kick();
+    }
+    const behindIntro = () => html.classList.contains("intro-on") && !canvas.closest(".intro");
+    let assembleStart = 0;
+    const mulv = (M, v) => [M[0] * v[0] + M[3] * v[1] + M[6] * v[2], M[1] * v[0] + M[4] * v[1] + M[7] * v[2], M[2] * v[0] + M[5] * v[1] + M[8] * v[2]];
+    function sparks(now) {
+      if (!trans || now < trans.depart) return 0;
+      const nb = trans.nb;
+      const from = mulv(nb.rot, anchors.out).map((x, i) => x * nb.s + nb.off[i]);
+      const to = anchors.in;
+      const ctrl = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2 + 0.45, (from[2] + to[2]) / 2 + 0.35];
+      let k = 0;
+      for (let i = 0; i < SPARKS; i++) {
+        const t = (now - trans.depart - i * 2.1) / 900;
+        if (t <= 0 || t >= 1) continue;
+        const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+        const spread = 0.012 * (1 - Math.abs(2 * e - 1)) * (i / SPARKS);
+        const o = k * 12;
+        for (let c = 0; c < 3; c++) {
+          const v = (1 - e) * (1 - e) * from[c] + 2 * (1 - e) * e * ctrl[c] + e * e * to[c] + Math.sin(i * 12.7 + c * 4.1) * spread;
+          sparkData.setInt16(o + c * 2, Math.round(Math.max(-1, Math.min(1, v / 3)) * 32767), true);
+        }
+        sparkData.setInt8(o + 6, 0); sparkData.setInt8(o + 7, 0); sparkData.setInt8(o + 8, 127);
+        sparkData.setUint8(o + 9, 0); sparkData.setUint8(o + 10, Math.round((i / (SPARKS - 1)) * 255)); sparkData.setUint8(o + 11, 8);
+        k++;
+      }
+      return k;
     }
 
     const resize = () => {
@@ -382,7 +461,9 @@ void main() {
 
     function frame(now) {
       raf = 0;
-      if (!ready || !active) return;
+      if (!ready || !active || behindIntro()) return;
+      if (!assembleStart) assembleStart = now;
+      const asm = reduce ? 1 : Math.min(1, (now - assembleStart) / 2600);
       const dt = prev ? Math.min(now - prev, 50) / 1000 : 0;
       prev = now;
       if (!dragging) {
@@ -395,8 +476,14 @@ void main() {
       }
       leanX += (tLeanX - leanX) * Math.min(1, dt * 3);
       leanY += (tLeanY - leanY) * Math.min(1, dt * 3);
-      if (!reduce && now - lastFire > 6000) { pulseStart = now; lastFire = now; }
+      if (!reduce && asm >= 1 && now - lastFire > 6500) fire(false);
+      if (mainAt && now >= mainAt) { pulseStart = mainAt; mainAt = 0; trans = null; inFlashUntil = now + 1400; }
+      incoming = !!(trans && now >= trans.depart - 150);
+      inFlash = now < inFlashUntil;
       const pulse = pulseAt(now, pulseStart);
+      if (labels && word && pulse > 0.92) { setOut(word); word = null; wordUntil = now + 2800; }
+      if (wordUntil && now > wordUntil) { setOut(null); wordUntil = 0; }
+      if (calloutBox && asm >= 1) calloutBox.classList.add("is-on");
 
       const dpr = resize();
       const Y = yaw + leanX, X = pitch + leanY;
@@ -424,6 +511,7 @@ void main() {
       gl.uniform1f(u.uTime, now / 1000);
       gl.uniform1f(u.uMotion, reduce ? 0 : 1);
       gl.uniform1f(u.uHdr, hdr ? 1 : 0);
+      gl.uniform1f(u.uAssemble, asm);
       const passes = hdr ? [0] : [0, 1];   // the bloom replaces the halo pass
       for (const halo of passes) {
         gl.uniform1f(u.uHalo, halo);
@@ -434,11 +522,13 @@ void main() {
             gl.uniformMatrix3fv(u.uInst, false, nb.rot);
             gl.uniform3f(u.uOffset, nb.off[0], nb.off[1], nb.off[2]);
             gl.uniform1f(u.uInstScale, nb.s);
-            gl.uniform1f(u.uGain, gain * nb.dim * 2.5);
-            gl.uniform1f(u.uPulse, reduce ? -9 : pulseAt((now + nb.phase * 1000) % 7000, 0));
+            gl.uniform1f(u.uGain, gain * nb.dim * 2.5 * asm * asm);
+            gl.uniform1f(u.uAssemble, 1);
+            gl.uniform1f(u.uPulse, reduce ? -9 : nb.fireAt && now - nb.fireAt < 2600 ? pulseAt(now, nb.fireAt) : pulseAt((now + nb.phase * 1000) % 9000, 0));
             gl.drawArrays(gl.POINTS, 0, Math.floor(cell * 0.4));
           }
         }
+        gl.uniform1f(u.uAssemble, asm);
         gl.uniformMatrix3fv(u.uInst, false, ID);
         gl.uniform3f(u.uOffset, 0, 0, 0);
         gl.uniform1f(u.uInstScale, 1);
@@ -446,6 +536,16 @@ void main() {
         gl.uniform1f(u.uPulse, pulse);
         gl.drawArrays(gl.POINTS, 0, cell);
         gl.drawArrays(gl.POINTS, draw, DUST);
+        const ns = sparks(now);
+        if (ns) {
+          gl.bindVertexArray(sparkVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, sparkBuf);
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(sparkData.buffer, 0, ns * 12));
+          gl.uniform1f(u.uInstScale, 3);
+          gl.uniform1f(u.uPulse, -9);
+          gl.drawArrays(gl.POINTS, 0, ns);
+          gl.bindVertexArray(vao);
+        }
       }
       gl.disable(gl.BLEND);
 
@@ -462,19 +562,20 @@ void main() {
         });
       }
       if (opts.callouts) placeCallouts(R);
-      if (!reduce || dragging || Math.abs(vYaw) > 0.002 || Math.abs(vPitch) > 0.002 || pulse > -9 || Math.abs(tLeanX - leanX) > 0.001) kick();
+      if (!reduce || asm < 1 || trans || mainAt || wordUntil || dragging || Math.abs(vYaw) > 0.002 || Math.abs(vPitch) > 0.002 || pulse > -9 || Math.abs(tLeanX - leanX) > 0.001) kick();
     }
     function kick() {
       if (!raf && active && !document.hidden) raf = requestAnimationFrame(frame);
     }
     document.addEventListener("visibilitychange", () => { prev = 0; kick(); });
     if ("IntersectionObserver" in window) new IntersectionObserver(([e]) => { prev = 0; active = e.isIntersecting; kick(); }).observe(canvas);
-    document.addEventListener("neuron:fire", () => fire(false));
+    document.addEventListener("neuron:fire", (e) => fire(false, e.detail && e.detail.word));
+    document.addEventListener("intro:leave", () => { prev = 0; kick(); });
     return { fire };
   }
 
   window.NeuronViewer = { mount };
   for (const c of document.querySelectorAll("[data-neuron-canvas]")) {
-    try { mount(c); } catch (e) { console.warn("neuron:", e); /* the poster stays */ }
+    try { mount(c); } catch (e) { c.parentElement.classList.add("no-gl"); console.warn("neuron:", e); }
   }
 })();

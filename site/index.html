@@ -29,7 +29,7 @@
   <link rel="stylesheet" href="home.css">
   <!-- The entry screen shows once per browser session, decided before the first paint so the
        page never flashes underneath it. Without JavaScript there's no entry screen at all. -->
-  <script>try{if(!sessionStorage.getItem("nn-entered"))document.documentElement.classList.add("intro-on")}catch(e){}</script>
+  <script>document.documentElement.classList.add("js");try{if(!sessionStorage.getItem("nn-entered"))document.documentElement.classList.add("intro-on")}catch(e){}</script>
 </head>
 <body>
   <!-- Entry screen: the neuron, the name, one button. Enter (or the Enter key, Escape, or a
@@ -78,26 +78,62 @@
     <!-- Hero: the claim, then the live story itself, big enough to read. The story is the proof
          that it works, so it gets the screen. Written for someone new to crypto and AI; the
          technical version lives in the docs. -->
-    <section class="hero" id="top">
-      <div class="wrap">
-        <div class="hero__head">
-          <div class="hero__copy">
+    <!-- The landing and How it works are one journey (zoom.js). It opens as the hero: the
+         claim on the left, the neuron on the right (the model drawn as one cell, 73,000 points
+         from Blender; drag to spin, it fires on each line of the live story). Scroll, and the
+         camera flies into its cell body: the 140 real blocks of the first story stream out of
+         the nucleus into a cube, then one block, one of the model's transactions, its numbers,
+         and the math itself. Still page with reduced motion or without WebGL2. -->
+    <section class="journey zoom" id="top" aria-labelledby="hero-title" data-zoom>
+      <div class="journey__heromark" data-hero aria-hidden="true"></div>
+      <span class="journey__anchor" id="how" aria-hidden="true"></span>
+      <div class="zoom__pin">
+        <div class="zoom__stage" data-zoom-stage>
+          <img class="journey__poster" src="brand/neuron-poster.webp" width="1400" height="1400" alt="" decoding="async">
+          <canvas class="zoom__canvas" data-zoom-canvas role="img" aria-label="A neuron made of glowing points. Scroll to fly into it; drag to spin it."></canvas>
+          <div class="zoom__math" data-zoom-math aria-hidden="true"></div>
+          <p class="zoom__hud" data-zoom-hud>The model on Solana</p>
+          <p class="zoom__hint" aria-hidden="true" data-zoom-hint>Scroll to zoom in</p>
+        </div>
+        <div class="wrap journey__text">
+          <div class="journey__hero" data-journey-hero>
             <p class="hud"><span class="dot" aria-hidden="true"></span>Live on Solana's test network · main network next</p>
-            <h1>A LLM that runs entirely on Solana.</h1>
+            <h1 id="hero-title">A LLM that runs entirely on Solana.</h1>
             <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
-          </div>
-          <!-- The neuron, live: 70,000 points that Blender scattered over a neuron grown in the
-               mark's shape (neuron.js draws them in WebGL; the mark itself stays flat in the
-               header). Drag to spin it; it fires each time the live story writes a line. -->
-          <div class="hero__neuron">
-            <div class="neuron-stage" role="img" aria-label="A neuron made of glowing points. Drag to spin it.">
-              <img class="neuron-poster" src="brand/neuron-poster.webp" width="1400" height="1400" alt="" decoding="async">
-              <canvas class="neuron-canvas" data-neuron-canvas></canvas>
+            <div class="journey__cta">
+              <a class="btn btn--primary" href="#live">Watch it write, live</a>
+              <a class="journey__down" href="#how">Scroll to fly inside <span aria-hidden="true">↓</span></a>
             </div>
-            <p class="hud neuron-hint" aria-hidden="true">Drag to spin</p>
+          </div>
+          <div class="zoom__text journey__steps" data-journey-steps>
+            <p class="hud">01 — How it works</p>
+            <h2 id="how-title">How it works</h2>
+            <ol class="zoom__levels">
+              <li data-level class="is-on"><p class="zoom__n">1 · The model</p><p>A language model is a network of artificial neurons, built from about 260,000 numbers. Ours does all its work on Solana, so look inside and you find the blocks it was written in.</p></li>
+              <li data-level><p class="zoom__n">2 · The chain</p><p>The first story was written on Solana's test network, across 140 blocks. Each block is confirmed by the network, and after that it can't be changed.</p></li>
+              <li data-level><p class="zoom__n">3 · A block</p><p>Inside one block, two of the model's transactions sit among everyone else's. Each one moves the story a step forward.</p></li>
+              <li data-level><p class="zoom__n">4 · A step</p><p>Each step runs part of the model: a big table of numbers, stored on Solana and locked.</p></li>
+              <li data-level><p class="zoom__n">5 · The math</p><p>Whole numbers, multiplied and added up. The same numbers always give the same answer on any computer, so anyone can check every word.</p></li>
+            </ol>
+            <div class="zoom__ticks" aria-hidden="true"><i data-zoom-tick></i><i data-zoom-tick></i><i data-zoom-tick></i><i data-zoom-tick></i><i data-zoom-tick></i></div>
+            <div class="zoom__still" data-zoom-still></div>
           </div>
         </div>
+      </div>
+    </section>
 
+    <div class="marquee marquee--statement" data-marquee data-speed="52" aria-hidden="true">
+      <div class="marquee__track"><div class="marquee__group"><span>A LLM that runs entirely on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Every word worked out on chain</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>Bringing on-chain AI to Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Live on Solana's test network</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
+    </div>
+
+    <!-- The live story, right after the journey: what all that math is writing, right now. -->
+    <section class="sec live-sec" id="live-sec" aria-labelledby="live-title">
+      <div class="wrap">
+        <header class="sec__head">
+          <p class="hud">02 — Live</p>
+          <h2 id="live-title">And here it is, writing</h2>
+          <p class="sec__lede">Every word below was worked out on chain a moment ago. The story never stops.</p>
+        </header>
         <!-- The live story (home.js reads /feed, the same feed as the terminal). Until it
              connects, or if it can't, these real lines from the live story stand in, labelled
              as recent rather than live. -->
@@ -118,68 +154,10 @@
           <figcaption class="stage__foot">
             <div class="stage__cta">
               <a class="btn btn--primary" href="terminal/">Watch the whole story</a>
-              <a class="btn btn--secondary" href="#how">How it works</a>
             </div>
             <p class="stage__note"><span data-live-note>The model on chain writes every word they say, day and night.</span> <a class="stage__where" href="#neuron">On Neuron Network</a></p>
           </figcaption>
         </figure>
-      </div>
-    </section>
-
-    <div class="marquee marquee--statement" data-marquee data-speed="70" aria-hidden="true">
-      <div class="marquee__track"><div class="marquee__group"><span>A LLM that runs entirely on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Every word worked out on chain</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>Bringing on-chain AI to Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Live on Solana's test network</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
-    </div>
-
-    <!-- How it works, as a chapter you scroll through. FIG. 01 (the real model: every dot is one
-         of its numbers, read from the same file stored on Solana) stays pinned while the three
-         steps play out on it: Store (the blocks arrive and lock), Write (the light runs through
-         the model and the first story writes itself), Check (an ordinary computer writes the
-         same story, word for word). With reduced motion it's a still page. -->
-    <section class="sec chapter" id="how" aria-labelledby="how-title" data-chapter>
-      <div class="chapter__pin">
-        <div class="wrap chapter__in">
-          <div class="chapter__text">
-            <p class="hud">01 — The model on Solana</p>
-            <h2 id="how-title">How it works</h2>
-            <ol class="chapter__steps">
-              <li data-step>
-                <p class="steps__n">Step 1</p>
-                <h3>Store</h3>
-                <p>The model is a big table of numbers, about 260,000 of them. We stored all of it on Solana and locked it, so nobody can swap it.</p>
-              </li>
-              <li data-step>
-                <p class="steps__n">Step 2</p>
-                <h3>Write</h3>
-                <p>A program on Solana does the math that picks each next word. Nothing runs on an outside server.</p>
-              </li>
-              <li data-step>
-                <p class="steps__n">Step 3</p>
-                <h3>Check</h3>
-                <p>The same model always writes the same story, because its math uses only whole numbers. So anyone who runs it again can check the result, word for word.</p>
-              </li>
-            </ol>
-            <div class="chapter__bar" aria-hidden="true"><i data-chapter-bar></i></div>
-          </div>
-
-          <figure class="model" data-model>
-            <div class="model__hud" aria-hidden="true">
-              <span>Fig. 01 — The model on Solana</span>
-              <span data-model-readout>Fingerprint 9a1efbc0…e439c</span>
-            </div>
-            <canvas data-model-canvas width="2436" height="544" role="img" aria-label="The model's numbers drawn as dots, in blocks, with a light moving through them."></canvas>
-            <div class="model__runs">
-              <div class="run" data-run="solana">
-                <p class="run__where">Written on Solana</p>
-                <p class="run__text" data-run-text></p>
-              </div>
-              <div class="run" data-run="pc">
-                <p class="run__where">Run again on an ordinary computer <span class="run__ok" data-run-ok>Same story, word for word</span></p>
-                <p class="run__text" data-run-text></p>
-              </div>
-            </div>
-            <figcaption class="model__cap">Each dot is one of the model's numbers, drawn from the file stored on Solana. Brighter dots are bigger numbers. The story is the first one it wrote there.</figcaption>
-          </figure>
-        </div>
       </div>
     </section>
 
@@ -204,7 +182,7 @@
     <section class="sec sec--pink" id="proof" aria-labelledby="proof-title">
       <div class="wrap">
         <header class="sec__head" data-reveal>
-          <p class="hud">02 — Proof</p>
+          <p class="hud">03 — Proof</p>
           <h2 id="proof-title">Check it yourself</h2>
           <p class="sec__lede">Everything here is public on Solana's test network. Each link opens Solana's explorer, where anyone can look it up without a wallet or an account.</p>
         </header>
@@ -253,7 +231,7 @@
     <!-- Follow: the page ends on one clear next step, and where things stand -->
     <section class="sec" id="follow" aria-labelledby="follow-title">
       <div class="wrap follow">
-        <p class="hud" data-reveal>03 — What's next</p>
+        <p class="hud" data-reveal>04 — What's next</p>
         <h2 id="follow-title" data-reveal>Be there for the first story on Solana's main network</h2>
         <p class="follow__lede" data-follow="closed" data-reveal>Sign-ups aren't open yet. Follow along on X, where each step is posted as it ships.</p>
         <div class="follow__cta" data-follow="closed" data-reveal>
@@ -347,6 +325,7 @@
 
   <script src="shader.js" defer></script>
   <script src="neuron.js" defer></script>
+  <script src="zoom.js" defer></script>
   <script src="home.js" defer></script>
 </body>
 </html>

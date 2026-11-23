@@ -120,7 +120,7 @@ void main() {
   const uWide = gl.getUniformLocation(prog, "uWide");
   const uScale = gl.getUniformLocation(prog, "uScale");
   const uHero = gl.getUniformLocation(prog, "uHero");
-  const heroEl = document.querySelector(".hero");
+  const heroEl = document.querySelector("[data-hero]") || document.querySelector(".hero");
   // 1 while the hero fills the viewport, 0 once its bottom edge is in the top 40% of the screen.
   const heroAmount = () => {
     if (!heroEl) return 0;

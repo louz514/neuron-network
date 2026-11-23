@@ -20,7 +20,8 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 |---|---|
 | `index.html`, `home.css`, `home.js` | The landing page: the entry screen, the claim and the live 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
 | `neuron.js`, `brand/neuron-points.bin`, `brand/neuron-poster.webp` | The live 3D neuron (drag to spin) and its poster |
-| `brand/model-260k.png` | FIG. 01's numbers; sources for both in `docs/brand/art/` |
+| `brand/model-260k.png` | The model's numbers as an image (one pixel each), used inside the zoom; source in `docs/brand/art/` |
+| `zoom.js`, `brand/zoom-data.json`, `brand/blocks-points.bin` | The landing and How it works as one pinned, scroll-driven journey: it opens as the hero (the claim beside the neuron; drag to spin, it assembles after Enter and fires on each live line), then flies into the neuron's cell body, where the chain streams out of the nucleus and forms a cube of the first story's real blocks on Solana (made of points, from `docs/brand/art/blocks.py`), a block and its transactions, a transaction's face (the model's numbers), and the math itself. Still page with reduced motion or without WebGL2 |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
 | `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. The shared header, the story at a reading size, and how each line was made behind one switch. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
@@ -33,13 +34,13 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 ## The hero neuron
 
-`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen and in the hero. The file holds about 73,000 points that Blender scattered over an anatomical neuron (soma and nucleus, spiny dendrites, a myelinated axon, boutons), each with its surface normal, a signal coordinate (branch tips, cell body, axon end) and its part:
+`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen (with its network and callouts). In the landing itself the same neuron is drawn by `zoom.js`, as the first frame of the journey. The file holds about 73,000 points that Blender scattered over an anatomical neuron (soma and nucleus, spiny dendrites, a myelinated axon, boutons), each with its surface normal, a signal coordinate (branch tips, cell body, axon end) and its part:
 
 ```bash
 blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin 76000
 ```
 
-Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). It renders in a half-float buffer with a three-level bloom and ACES tone mapping (falling back to direct drawing without `EXT_color_buffer_float`). Per canvas: `data-neuron-network` adds the dim neighbour cells, `data-neuron-callouts` the three labels (not on phones), `data-neuron-scale` and `data-neuron-center-y` frame it. Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
+Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). It renders in a half-float buffer with a three-level bloom and ACES tone mapping (falling back to direct drawing without `EXT_color_buffer_float`). It assembles from a swirling cloud when it first draws (the hero waits for `intro:leave`, so it assembles after Enter). With the network on, each `neuron:fire` (its `detail.word` is the line's last word) fires a neighbour, sends a comet of sparks to this cell's branch tips, and fires this cell; the word shows at the "Out" callout when the pulse arrives. The poster shows only where WebGL2 can't draw (`.no-gl`) or without JavaScript. Per canvas: `data-neuron-network` adds the dim neighbour cells, `data-neuron-callouts` the three labels (not on phones), `data-neuron-scale` and `data-neuron-center-y` frame it. Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
 
 ## Preview
 

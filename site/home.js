@@ -1,5 +1,5 @@
-// Neuron Network landing page: mobile menu and the section in view, the live story panel, the
-// model figure, the follow form. No dependencies.
+// Neuron Network landing page: mobile menu and the section in view, the entry screen, the live
+// story panel and bands, the follow form. The neuron is neuron.js, How it works is zoom.js.
 (() => {
   const $ = (sel, root = document) => root.querySelector(sel);
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -61,10 +61,11 @@
       rest.forEach((el) => (el.inert = false));
       html.classList.add("intro-leaving");
       html.classList.remove("intro-on");
+      document.dispatchEvent(new Event("intro:leave"));   // the hero's neuron starts (and assembles) now
       setTimeout(() => {
         html.classList.remove("intro-leaving");
         intro.remove();
-        const h1 = $(".hero h1");
+        const h1 = $("#hero-title");
         if (h1) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); }
       }, reduce ? 600 : 1000);
     };
@@ -135,20 +136,26 @@
     const seen = new IntersectionObserver((entries) => { for (const e of entries) e.target._on = e.isIntersecting; });
     bands.forEach((m) => seen.observe(m.el));
     addEventListener("resize", () => bands.forEach((m) => { if (m.group) m.w = m.group.offsetWidth; }));
-    let lastY = scrollY, vel = 0, way = 1, last = 0;
+    // The bands are part of the scroll: a static band's position follows the page (eased, so it
+    // glides), sweeping one way as you scroll down and back as you scroll up, plus a slow drift
+    // of its own when the page is still. The live band moves on its own and speeds up gently
+    // with the scroll.
+    let sy = scrollY, lastY = scrollY, scrollV = 0, last = 0;
     const tick = (now) => {
       requestAnimationFrame(tick);
-      const dt = last ? Math.min(now - last, 64) / 1000 : 0;
+      const dt = last ? Math.min(now - last, 50) / 1000 : 0;
       last = now;
+      if (!dt) return;
+      sy += (scrollY - sy) * (1 - Math.exp(-dt * 9));
       const dy = scrollY - lastY;
       lastY = scrollY;
-      if (dy) way = dy > 0 ? 1 : -1;
-      vel += (Math.abs(dy) / Math.max(dt, 0.008) - vel) * 0.12; // px per second, smoothed
-      const boost = 1 + Math.min(7, vel / 220);
+      scrollV += (dy / dt - scrollV) * (1 - Math.exp(-dt * 6));
       for (const m of bands) {
         if (!m.el._on || document.hidden) continue;
         if (m.live) {
-          m.x -= m.speed * boost * dt;
+          const target = 1 + Math.min(4, Math.abs(scrollV) / 320);
+          m.mul = (m.mul ?? 1) + (target - (m.mul ?? 1)) * (1 - Math.exp(-dt * 2.4));
+          m.x -= m.speed * m.mul * dt;
           const first = m.track.firstElementChild;
           if (first && -m.x >= first.offsetWidth) {
             m.x += first.offsetWidth;
@@ -157,9 +164,9 @@
             m.track.append(next || first);
           }
         } else {
-          m.x += m.dir * way * m.speed * boost * dt;
-          if (m.x <= -m.w) m.x += m.w;
-          if (m.x > 0) m.x -= m.w;
+          m.drift = (m.drift || 0) + m.dir * m.speed * 0.35 * dt;
+          const v = m.drift + m.dir * sy * (m.k || 0.6);
+          m.x = (((v % m.w) + m.w) % m.w) - m.w;
         }
         m.track.style.transform = `translate3d(${m.x.toFixed(2)}px, 0, 0)`;
       }
@@ -259,7 +266,11 @@
           }
           turns.delete(ev.n);
           if (note && settled) note.textContent = `Line ${fmt(ev.n)}, written in blocks ${fmt(ev.slots[0])} to ${fmt(ev.slots[1])}.`;
-          if (settled) document.dispatchEvent(new CustomEvent("neuron:fire"));
+          if (settled) {
+            // the neuron fires for each line, carrying the line's last word to its output
+            const words = ev.line.match(/[A-Za-z][A-Za-z'\u2019-]*/g);
+            document.dispatchEvent(new CustomEvent("neuron:fire", { detail: { word: words ? words[words.length - 1].toLowerCase() : null } }));
+          }
           const introLine = $("[data-intro-line]");
           if (introLine) introLine.textContent = `The story · line ${fmt(ev.n)}, written live`;
           break;
@@ -278,180 +289,6 @@
       else { pill.classList.remove("is-live"); label.textContent = "Reconnecting"; }
     };
     es.onopen = () => { if (started) { pill.classList.add("is-live"); label.textContent = "Live"; } };
-  }
-
-  // ----- How it works: the scroll chapter around FIG. 01 -----
-  // brand/model-260k.png holds the model's int8 numbers as brightness (|w|·2), one pixel each:
-  // the word table and five layers (docs/brand/art/model-atlas.py, from stories260K.nllm).
-  // BLOCKS is where each block sits in it. Progress through the chapter (scroll when it's
-  // pinned, otherwise time while it's on screen) plays three steps on the figure:
-  //   Store: the blocks arrive one by one and the byte count runs to the file's real size;
-  //   Write: the light runs through the blocks in the order the program does the math (word
-  //          table; per layer q, k, v, output, then w1 and w3, then w2; word table again), and
-  //          the first story writes itself;
-  //   Check: an ordinary computer writes the same story under it, word for word.
-  const chapter = $("[data-chapter]");
-  if (chapter) {
-    const BLOCKS = { emb:[0,0,128,268],l0_wq:[142,0,64,64],l0_wk:[210,0,32,64],l0_wv:[246,0,32,64],l0_wo:[282,0,64,64],l0_w1:[142,72,176,64],l0_w3:[142,140,176,64],l0_w2:[142,208,176,64],l1_wq:[360,0,64,64],l1_wk:[428,0,32,64],l1_wv:[464,0,32,64],l1_wo:[500,0,64,64],l1_w1:[360,72,176,64],l1_w3:[360,140,176,64],l1_w2:[360,208,176,64],l2_wq:[578,0,64,64],l2_wk:[646,0,32,64],l2_wv:[682,0,32,64],l2_wo:[718,0,64,64],l2_w1:[578,72,176,64],l2_w3:[578,140,176,64],l2_w2:[578,208,176,64],l3_wq:[796,0,64,64],l3_wk:[864,0,32,64],l3_wv:[900,0,32,64],l3_wo:[936,0,64,64],l3_w1:[796,72,176,64],l3_w3:[796,140,176,64],l3_w2:[796,208,176,64],l4_wq:[1014,0,64,64],l4_wk:[1082,0,32,64],l4_wv:[1118,0,32,64],l4_wo:[1154,0,64,64],l4_w1:[1014,72,176,64],l4_w3:[1014,140,176,64],l4_w2:[1014,208,176,64] };
-    const ORDER = ["emb", "l0_wq", "l0_wk", "l0_wv", "l0_wo", "l0_w1", "l0_w3", "l0_w2", "l1_wq", "l1_wk", "l1_wv", "l1_wo", "l1_w1", "l1_w3", "l1_w2", "l2_wq", "l2_wk", "l2_wv", "l2_wo", "l2_w1", "l2_w3", "l2_w2", "l3_wq", "l3_wk", "l3_wv", "l3_wo", "l3_w1", "l3_w3", "l3_w2", "l4_wq", "l4_wk", "l4_wv", "l4_wo", "l4_w1", "l4_w3", "l4_w2"];
-    const L = (i, names) => names.map((n) => `l${i}_${n}`);
-    const SWEEP = [["emb"]];
-    for (let i = 0; i < 5; i++) SWEEP.push(L(i, ["wq", "wk", "wv"]), L(i, ["wo"]), L(i, ["w1", "w3"]), L(i, ["w2"]));
-    SWEEP.push(["emb"]);
-    const BYTES = 313751; // stories260K.nllm, the account's contents on Solana
-    const FIRST = 'Once upon a time, there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high. Lily\'s mom said, "Lily, let\'s go to the park." Lily was sad and didn\'t know what to do. She said, "I want to play with my ball." Her mom said, "I';
-    const PROMPT = 4;
-    const W = 1218, H = 272, K = 2;
-    const canvas = $("[data-model-canvas]", chapter);
-    const ctx = canvas.getContext("2d");
-    const readout = $("[data-model-readout]", chapter);
-    const bar = $("[data-chapter-bar]", chapter);
-    const pin = $(".chapter__pin", chapter);
-    const steps = [...chapter.querySelectorAll("[data-step]")];
-    const pcRun = $('[data-run="pc"]', chapter);
-    const ok = $("[data-run-ok]", chapter);
-    const texts = [...chapter.querySelectorAll("[data-run-text]")].map((el) => {
-      const words = [];
-      FIRST.split(" ").forEach((w, i) => {
-        const sp = document.createElement("span");
-        sp.className = "w" + (i < PROMPT ? " p on" : "");
-        sp.textContent = w;
-        el.append(sp, " ");
-        words.push(sp);
-      });
-      return words;
-    });
-    const TOTAL = texts[0].length - PROMPT; // 65 words written by the model
-    const reveal = (words, n) => words.forEach((w, i) => {
-      w.classList.toggle("on", i < PROMPT + n);
-      w.classList.toggle("cur", i === PROMPT + n - 1 && n > 0 && n < TOTAL);
-    });
-
-    const lut = (v) => {
-      const stops = [[0, [0, 0, 0]], [0.12, [11, 10, 15]], [0.4, [86, 44, 160]], [0.7, [232, 140, 203]], [1, [250, 247, 242]]];
-      const t = Math.min(1, v / 255);
-      for (let i = 0; i < stops.length - 1; i++) {
-        const [a, ca] = stops[i], [b, cb] = stops[i + 1];
-        if (t <= b) { const u = (t - a) / (b - a); return ca.map((c, j) => c + (cb[j] - c) * u); }
-      }
-      return stops.at(-1)[1];
-    };
-    let dim = null, lit = null;
-    const img = new Image();
-    img.decoding = "async";
-    img.src = "brand/model-260k.png";
-    img.onload = () => {
-      const src = document.createElement("canvas");
-      src.width = W; src.height = H;
-      const sx = src.getContext("2d");
-      sx.drawImage(img, 0, 0);
-      const data = sx.getImageData(0, 0, W, H).data;
-      const make = (f) => {
-        const out = sx.createImageData(W, H);
-        for (let i = 0; i < W * H; i++) {
-          const v = data[i * 4];
-          const [r, g, b] = v ? lut(f(v)) : [11, 10, 15];
-          out.data[i * 4] = r; out.data[i * 4 + 1] = g; out.data[i * 4 + 2] = b; out.data[i * 4 + 3] = 255;
-        }
-        const t = document.createElement("canvas");
-        t.width = W; t.height = H;
-        t.getContext("2d").putImageData(out, 0, 0);
-        const c = document.createElement("canvas");
-        c.width = W * K; c.height = H * K;
-        const cx = c.getContext("2d");
-        cx.imageSmoothingEnabled = false;
-        cx.drawImage(t, 0, 0, W * K, H * K);
-        return c;
-      };
-      dim = make((v) => 30 + v * 0.62);
-      lit = make((v) => Math.min(255, 60 + v * 1.25));
-      render(lastP, performance.now());
-    };
-
-    const block = (src, n, a) => {
-      const [x, y, w, h] = BLOCKS[n];
-      ctx.globalAlpha = a;
-      ctx.drawImage(src, x * K, y * K, w * K, h * K, x * K, y * K, w * K, h * K);
-    };
-    const sweep = (now) => {
-      const STEP = 55, WORD = SWEEP.length * STEP + 300, TRAIL = 340, t = now % WORD;
-      SWEEP.forEach((names, i) => {
-        const age = t - i * STEP;
-        if (age < 0 || age > TRAIL + STEP) return;
-        const a = age < STEP ? 1 : 1 - (age - STEP) / TRAIL;
-        for (const n of names) block(lit, n, Math.max(0, a));
-      });
-    };
-    let lastP = 0;
-    const render = (p, now) => {
-      lastP = p;
-      const phase = p < 1 / 3 ? 0 : p < 2 / 3 ? 1 : 2;
-      const local = Math.min(1, (p - phase / 3) * 3);
-      steps.forEach((el, i) => el.classList.toggle("is-on", reduce || i === phase));
-      bar.style.width = `${(p * 100).toFixed(1)}%`;
-      // the stories
-      reveal(texts[0], phase === 0 ? 0 : phase === 1 ? Math.round(local * TOTAL) : TOTAL);
-      reveal(texts[1], phase < 2 ? 0 : Math.round(Math.min(1, local * 1.1) * TOTAL));
-      pcRun.classList.toggle("is-on", phase === 2);
-      const done = phase === 2 && local * 1.1 >= 1;
-      ok.classList.toggle("is-on", done);
-      // the readout
-      if (phase === 0) {
-        const f = Math.min(1, local * 1.12);
-        readout.textContent = f < 1 ? `${fmt(Math.round(BYTES * f))} bytes stored on Solana` : `${fmt(BYTES)} bytes on Solana · locked`;
-      } else if (phase === 1) {
-        readout.textContent = `Word ${Math.round(local * TOTAL)} of ${TOTAL} · written on Solana`;
-      } else {
-        readout.textContent = done ? "Same story, word for word" : "Running it again";
-      }
-      // the figure
-      if (!dim) return;
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = "#0b0a0f";
-      ctx.fillRect(0, 0, W * K, H * K);
-      if (phase === 0) {
-        const n = ORDER.length, f = local * 1.12 * n;
-        ORDER.forEach((name, i) => {
-          const a = Math.max(0, Math.min(1, f - i));
-          block(dim, name, 0.14 + 0.86 * a); // a faint ghost until the block arrives
-          if (a > 0 && a < 1) block(lit, name, 1 - a);
-        });
-      } else {
-        for (const name of ORDER) block(dim, name, 1);
-        if (phase === 1 && local > 0 && local < 1) sweep(now);
-        if (phase === 2 && !done) sweep(now);
-      }
-      ctx.globalAlpha = 1;
-    };
-
-    // Pinned and driven by scroll on tall, wide screens; otherwise by time while on screen.
-    const pinned = () => getComputedStyle(pin).position === "sticky";
-    const scrollP = () => {
-      const r = chapter.getBoundingClientRect();
-      const run = chapter.offsetHeight - pin.offsetHeight;
-      return Math.max(0, Math.min(1, (64 - r.top) / Math.max(1, run)));
-    };
-    if (reduce) {
-      render(1, 0);
-    } else {
-      let raf = 0, visible = false, t0 = 0;
-      const CYCLE = 21000;
-      const frame = (now) => {
-        raf = requestAnimationFrame(frame);
-        if (pinned()) render(scrollP(), now);
-        else { if (!t0) t0 = now; render(((now - t0) % (CYCLE + 3000)) / CYCLE > 1 ? 1 : ((now - t0) % (CYCLE + 3000)) / CYCLE, now); }
-      };
-      new IntersectionObserver(([e]) => {
-        visible = e.isIntersecting;
-        if (visible && !raf) raf = requestAnimationFrame(frame);
-        if (!visible && raf) { cancelAnimationFrame(raf); raf = 0; t0 = 0; }
-      }).observe(chapter);
-      document.addEventListener("visibilitychange", () => {
-        if (document.hidden && raf) { cancelAnimationFrame(raf); raf = 0; }
-        else if (!document.hidden && visible && !raf) raf = requestAnimationFrame(frame);
-      });
-      render(0, 0);
-    }
   }
 
   // ----- Follow form -----
