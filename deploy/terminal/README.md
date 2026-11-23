@@ -46,6 +46,13 @@ first block, already locked, so nothing is uploaded. Converting takes about 3 GB
 in the build. It's Apache-2.0: the image carries `NOTICE` and `LICENSES/` next to the weights
 (see the repo's `NOTICE`).
 
+**Speed.** The image builds the node twice: as is, and for CPUs with AVX2 (`x86-64-v3`), where
+the model's int8 math vectorizes. `start.sh` runs the AVX2 build when the machine has it and logs
+which one it chose. On Railway's Xeons that halves a Step, from about 36 ms to 19 ms (a benchmark
+of three story turns on the service's hardware). The math is whole numbers only, so both builds
+compute exactly the same tokens. Sending Steps without waiting (`llm/story.cjs`) adds about 10%
+there, and much more on a machine whose state root is slow to hash.
+
 **Memory.** The node holds the model's accounts (366 MB) and the story session (46 MB) in memory,
 and each Step loads up to 60 MB of them, so the service needs about 1.5 GB; give it 2 GB.
 

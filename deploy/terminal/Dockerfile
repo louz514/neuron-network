@@ -13,8 +13,17 @@ COPY llm/cli llm/cli
 COPY rollup/Cargo.toml rollup/Cargo.lock rollup/
 COPY rollup/sequencer rollup/sequencer
 COPY rollup/node rollup/node
+# The node twice on x86-64: as is, and for CPUs with AVX2 (x86-64-v3), where the model's int8
+# math vectorizes. On Railway's Xeons a Step takes 19 ms instead of 36. The math is whole
+# numbers only, so both compute exactly the same; start.sh picks the AVX2 build when the
+# machine has it.
 RUN cargo build --release --locked --manifest-path rollup/Cargo.toml -p neuron-node \
- && cargo build --release --locked --manifest-path llm/Cargo.toml -p neuron-llm
+ && cargo build --release --locked --manifest-path llm/Cargo.toml -p neuron-llm \
+ && mkdir -p /out && cp rollup/target/release/neuron-node /out/ \
+ && if [ "$(uname -m)" = x86_64 ]; then \
+      RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release --locked --manifest-path rollup/Cargo.toml -p neuron-node --target-dir rollup/target-avx2 \
+      && cp rollup/target-avx2/release/neuron-node /out/neuron-node-avx2; \
+    fi
 # The models and tokenizers (pinned by sha256 in fetch.sh), SmolLM2-360M-Instruct included;
 # the scorecard's evaluation stories aren't needed here. SmolLM2 is converted to the on-chain
 # format here (it takes about 3 GB of memory, once), with a context of 2,048 positions; only
@@ -29,7 +38,7 @@ FROM node:22-bookworm-slim
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-COPY --from=build /src/rollup/target/release/neuron-node rollup/target/release/neuron-node
+COPY --from=build /out/ rollup/target/release/
 COPY --from=build /src/llm/target/release/neuron-llm llm/target/release/neuron-llm
 # neuron-llm reads its weights from where it was built (llm/cli/../weights = /src/llm/weights)
 # and writes the converted model there, so they keep that path. The path goes through
@@ -50,6 +59,7 @@ COPY llm/chain.cjs llm/story.cjs llm/terminal.cjs llm/characters.cjs llm/cast.js
 # The model the characters run on: SmolLM2-360M-Instruct, placed in each chain's first block.
 ENV NODE_ENV=production PORT=8080 NEURON_MODEL=smollm2-360m-instruct
 EXPOSE 8080
+COPY deploy/terminal/start.sh deploy/terminal/start.sh
 # Listen on the private network (IPv6 and IPv4), pace turns for reading, and start a fresh
 # rollup chain every 2,000 turns so memory and disk stay bounded. The story carries on.
-CMD ["node", "llm/terminal.cjs", "--host", "::", "--pause-ms", "2500", "--season-turns", "2000"]
+CMD ["sh", "deploy/terminal/start.sh", "--host", "::", "--pause-ms", "2500", "--season-turns", "2000"]
