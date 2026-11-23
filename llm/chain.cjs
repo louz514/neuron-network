@@ -257,11 +257,12 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
   });
   process.on("exit", stop);
   // Ctrl-C or a kill stops the node too (exit handlers only run on a normal exit). Hooked
-  // once per process, so drivers that restart their node don't pile up listeners.
+  // once per process, so drivers that restart their node don't pile up listeners, and not for
+  // a signal the driver already handles (it exits itself, after its own work).
   if (!signalsHooked) {
     signalsHooked = true;
-    process.once("SIGINT", () => process.exit(130));
-    process.once("SIGTERM", () => process.exit(143));
+    if (!process.listenerCount("SIGINT")) process.once("SIGINT", () => process.exit(130));
+    if (!process.listenerCount("SIGTERM")) process.once("SIGTERM", () => process.exit(143));
   }
   const url = `http://127.0.0.1:${port}`;
   const connection = new Connection(url, "confirmed");

@@ -19,7 +19,8 @@
 // proxies it at neuronnetwork.dev/feed), `--pause-ms` paces turns for reading, and
 // `--season-turns N` restarts the rollup chain every N turns so memory and disk stay bounded
 // while the story carries on. Events carry ids, so a viewer who reconnects resumes where
-// they left off. A failed turn restarts the chain instead of the process.
+// they left off. A failed turn restarts the chain instead of the process. With a chat model and
+// TERMINAL_STATE set (a file on a volume), the story survives restarts too: see loadState.
 
 const fs = require("fs");
 const http = require("http");
@@ -65,6 +66,38 @@ const NARRATOR = CAST_FILE.narrator;
 // `run` names this process's story: a reconnecting viewer with the same run resumes it.
 const feed = { clients: new Set(), backlog: [], started: Date.now(), seq: 0, run: Date.now().toString(36) };
 const recorded = [];
+
+// ---- carrying the story across restarts -----------------------------------------------------
+// With TERMINAL_STATE naming a file (on a volume, in deploy/terminal), the chat terminal saves
+// where the story is after every turn and when it's stopped: the run, the feed's recent events,
+// the turn number, the chapter, and everyone's likes and lines. The next process picks it up,
+// so open pages carry on as after a dropped connection. Its chain is new (the old one went with
+// the process), so it starts a new chapter, and links to the old chain's transactions stop
+// working.
+const STATE_FILE = process.env.TERMINAL_STATE || null;
+const STATE_VERSION = 1;
+
+function loadState() {
+  if (!STATE_FILE) return null;
+  try {
+    const s = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    return s.version === STATE_VERSION && s.model === MODEL ? s : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveState(state) {
+  if (!STATE_FILE || !state) return;
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state));
+    fs.renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
+  } catch (e) {
+    console.error(`couldn't save the story to ${STATE_FILE}: ${e.message}`);
+  }
+}
+
 function emit(ev) {
   ev.t = Date.now() - feed.started;
   ev.seq = ++feed.seq;
@@ -170,9 +203,11 @@ function serveFeed(hello, status, rpc) {
           "X-Accel-Buffering": "no",
         });
         res.write("retry: 3000\n\n");
-        // A reconnecting browser sends the last id it saw: send only what it missed, if the
-        // backlog still has it; otherwise the whole backlog (hello.resume tells it which).
-        const last = Number(req.headers["last-event-id"] || 0);
+        // A reconnecting browser sends the last id it saw (a header, or ?last= from a page that
+        // reconnects itself): send only what it missed, if the backlog still has it; otherwise
+        // the whole backlog (hello.resume tells it which).
+        const query = new URLSearchParams((req.url || "").split("?")[1] || "");
+        const last = Number(req.headers["last-event-id"] || query.get("last") || 0);
         const oldest = feed.backlog.length ? feed.backlog[0].seq : feed.seq + 1;
         const resume = last > 0 && last >= oldest - 1 && last <= feed.seq;
         res.write(`data: ${JSON.stringify({ ...hello(), resume })}\n\n`);
@@ -508,10 +543,24 @@ function tokensFor(story, tokens, chars) {
 }
 
 async function runChat() {
+  const saved = loadState();
+  const SEED_RUN = saved ? saved.seed : SEED;
+  if (saved) Object.assign(feed, { run: saved.run, started: saved.started, seq: saved.seq, backlog: saved.backlog });
+  // Stopped (a deploy): tell viewers, end the turn being written, save, and go. Registered
+  // before the node starts, so it runs before chain.cjs's own handler.
+  let snapshot = null;
+  let now = null; // the turn being written, for the explorer: { n, who, kind }
+  process.once("SIGTERM", () => {
+    if (now) emit({ type: "skip", n: now.n, who: now.who });
+    emit({ type: "pause", reason: "update" });
+    if (snapshot) saveState(snapshot(now ? now.n : null));
+    console.error("stopping: the story is saved");
+    setTimeout(() => process.exit(143), 300);
+  });
   const info = chatInfo(MODEL);
   const enc = new Encoder(MODEL);
   let chain = await bootChatChain(info);
-  let chainNo = 1;
+  let chainNo = saved ? saved.chainNo + 1 : 1;
   let turnsOnChain = 0;
   let turnNow = 0;
   const cast = CAST.map((c) => ({ ...c, likes: [], lines: [], tokens: 0 }));
@@ -521,7 +570,6 @@ async function runChat() {
   const askIds = (q) => enc.encode(`<|im_end|>\n<|im_start|>user\n${q}<|im_end|>\n<|im_start|>assistant\n`);
   let story = null; // the story session on the current chain (made on its first turn)
   const sessionOf = () => (story ? story.session.toBase58() : null);
-  let now = null; // the turn being written, for the explorer: { n, who, kind }
 
   const modelInfo = () => ({
     name: info.name,
@@ -584,7 +632,7 @@ async function runChat() {
   const newChapter = () => {
     chapter += 1;
     chapterTurn = 0;
-    opening = chapterOpening(CAST_FILE.openings, chapter, SEED);
+    opening = chapterOpening(CAST_FILE.openings, chapter, SEED_RUN);
     emit({ type: "chapter", chapter, opening });
   };
   const growLikes = (n) => {
@@ -593,18 +641,51 @@ async function runChat() {
     if (changed.length) emit({ type: "cast", changed, cast: hello().cast });
   };
   let failures = 0;
-  let narrations = SEED; // which narrator question comes next
-  for (let n = 1; n <= TURNS; n++) {
+  let narrations = SEED_RUN; // which narrator question comes next
+  let next = 1; // the turn to write next
+  snapshot = (turn) => ({
+    version: STATE_VERSION,
+    model: MODEL,
+    seed: SEED_RUN,
+    savedAt: new Date().toISOString(),
+    run: feed.run,
+    started: feed.started,
+    seq: feed.seq,
+    backlog: feed.backlog,
+    n: turn ?? next,
+    chapter,
+    narrations,
+    chainNo,
+    last: last ? last.id : null,
+    voices: voices.map((v) => ({ id: v.id, likes: v.likes, lines: v.lines, spoken: v.spoken || 0, tokens: v.tokens, spokeAt: v.spokeAt ?? null })),
+    lines: lines.slice(-200),
+  });
+  if (saved) {
+    for (const s of saved.voices) {
+      const v = voices.find((x) => x.id === s.id);
+      if (v) Object.assign(v, { likes: s.likes, lines: s.lines, spoken: s.spoken, tokens: s.tokens, spokeAt: s.spokeAt ?? undefined });
+    }
+    lines.push(...saved.lines);
+    chapter = saved.chapter;
+    narrations = saved.narrations;
+    last = voices.find((v) => v.id === saved.last) || null;
+    next = saved.n;
+    // A new chain, so a new chapter; open pages see both, as after a season's fresh chain.
+    emit({ type: "chain", chain: chainNo, reason: "update", model: modelInfo(), cast: hello().cast });
+    newChapter();
+    console.error(`picked up the story at turn ${next}, chapter ${chapter} (saved ${saved.savedAt})`);
+  }
+  for (let n = next; n <= TURNS; n++) {
     turnNow = n;
     const starts = chapterTurn === 0 || !story;
     // The narrator opens each chapter and comes in every third turn of it.
     const narrate = starts || chapterTurn % 3 === 0;
-    const pool = cast.filter((c) => c !== last).sort((a, b) => (a.spokeAt ?? -1) - (b.spokeAt ?? -1) || ((n + SEED) % 2 ? 1 : -1));
+    const pool = cast.filter((c) => c !== last).sort((a, b) => (a.spokeAt ?? -1) - (b.spokeAt ?? -1) || ((n + SEED_RUN) % 2 ? 1 : -1));
     const who = narrate ? voices[voices.length - 1] : pool[0];
     const to = last && last !== who ? last : cast.find((c) => c !== who);
     const kind = narrate ? "narration" : "speech";
     const question = starts ? chapterAsk(cast, opening) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
-    const seed = (SEED * 1000003 + n * 7919) >>> 0;
+    const seed = (SEED_RUN * 1000003 + n * 7919) >>> 0;
 
     let r;
     let steps = 0;
@@ -685,6 +766,8 @@ async function runChat() {
       emit({ type: "pass", n, who: who.id, stepTxs: steps, slots, session: sessionOf(), promptTx });
       console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} (no line after 3 tries)`);
       growLikes(n);
+      next = n + 1;
+      saveState(snapshot());
       if (PAUSE_MS) await sleep(PAUSE_MS);
       continue;
     }
@@ -710,6 +793,8 @@ async function runChat() {
     if (lines.length > 400) lines.splice(0, lines.length - 200);
     for (const c of voices) if (c.lines.length > 50) c.lines.splice(0, c.lines.length - 50);
     if (turnsOnChain >= SEASON_TURNS) await rotate("scheduled fresh chain");
+    next = n + 1;
+    saveState(snapshot());
     if (PAUSE_MS) await sleep(PAUSE_MS);
   }
   if (RECORD) {

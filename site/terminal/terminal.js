@@ -86,6 +86,8 @@
   // Lines written after the first burst (the recent story arrives all at once) rise in.
   let firstAt = 0;
   const fresh = () => performance.now() - firstAt > 1500;
+  // Set by a live "pause" (the driver is being updated) until the feed comes back.
+  let updating = false;
 
   function handle(ev) {
     if (!firstAt) firstAt = performance.now();
@@ -204,9 +206,22 @@
         // The opening ("One snowy morning,") goes into the prompt; the model writes the rest.
         sys(ev.opening ? `Chapter ${fmt(ev.chapter)} · ${ev.opening.replace(/,$/, "")}` : `Chapter ${fmt(ev.chapter)}`, "chapter");
         break;
+      case "pause":
+        // The driver is being updated: it saved the story, and the next one picks it up.
+        sys("The characters are being updated. The story picks up again in about a minute.", "note");
+        if (fresh()) {
+          updating = true;
+          setMode(null, "Updating");
+        }
+        break;
       case "chain": {
         // The driver starts a fresh rollup chain now and then; the story carries on.
         refreshCast(ev);
+        if (ev.reason === "update") {
+          sys("The characters are back, and the story picks up where it left off.", "note");
+          sys(`Neuron Network started fresh (#${ev.chain}), with the model in its first block (${ev.model.sha256.slice(0, 16)}…).`, "note note--tech");
+          break;
+        }
         sys(ev.model.genesis ? `Neuron Network started fresh (#${ev.chain}). The model is in the new chain from its first block (${ev.model.sha256.slice(0, 16)}…), and the story carries on.` : `Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on.`, "note note--tech");
         break;
       }
@@ -257,7 +272,25 @@
     totals = { lines: 0, tokens: 0, slots: new Set() };
   }
 
+  // While the recording plays, the live feed is checked now and then; once it answers, the
+  // page switches to it.
+  let replaying = false;
+  function watchForLive() {
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch(`${FEED}/health`, { cache: "no-store" });
+        if (r.ok && (await r.json()).status === "ok") {
+          clearInterval(timer);
+          replaying = false;
+          connect();
+        }
+      } catch (_) {}
+    }, LOCAL ? 5000 : 20000);
+  }
+
   async function replay() {
+    replaying = true;
+    watchForLive();
     let data;
     try {
       data = await (await fetch("recorded.json", { cache: "no-cache" })).json();
@@ -282,20 +315,24 @@
           // Original pacing, with long idle gaps (startup, model upload) shortened.
           await new Promise((r) => setTimeout(r, Math.min(ev.t - prev, 2500)));
         }
+        if (!replaying) return;
         prev = ev.t;
         handle(ev);
       }
       if (reduce) return;
       sys("End of the recording. It starts again in 10 seconds.");
       await new Promise((r) => setTimeout(r, 10000));
+      if (!replaying) return;
     }
   }
 
+  // The story being shown, and the last event seen of it, across reconnects.
+  let opened = false;
+  let run = null;
+  let lastId = 0;
   function connect() {
     if (typeof EventSource === "undefined") return replay();
-    let opened = false;
-    let run = null;
-    const es = new EventSource(FEED);
+    const es = new EventSource(lastId ? `${FEED}?last=${lastId}` : FEED);
     const giveUp = setTimeout(() => {
       if (!opened) {
         es.close();
@@ -303,13 +340,17 @@
       }
     }, LOCAL ? 1500 : 8000);
     es.onmessage = (m) => {
+      if (Number(m.lastEventId)) lastId = Number(m.lastEventId);
       const ev = JSON.parse(m.data);
       if (!opened) {
         opened = true;
         clearTimeout(giveUp);
         reset();
       }
-      setMode("live", LIVE_LABEL);
+      if (ev.type !== "pause") {
+        updating = false;
+        setMode("live", LIVE_LABEL);
+      }
       if (ev.type === "hello") {
         // A reconnect to the same story only sends what we missed: pick up where we were.
         if (ev.resume && ev.run === run) return refreshCast(ev);
@@ -324,7 +365,10 @@
         es.close();
         replay();
       } else {
-        setMode(null, "Reconnecting");
+        setMode(null, updating ? "Updating" : "Reconnecting");
+        // The browser retries a dropped connection by itself, but not after an error reply,
+        // which is what the site answers while the terminal restarts: try again from here.
+        if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
       }
     };
   }

@@ -19,7 +19,9 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - Turns are paced 2.5 s apart, so a story is readable.
 - Every 2,000 turns (several hours) the driver starts a fresh rollup chain, with the model in its first block again and a new story session. The story continues, and viewers see one line about it. Memory and disk stay bounded.
 - A failed turn starts a fresh chain instead of crashing. After five failures in a row the process exits and Railway restarts it.
-- Every event has an id, so a viewer who reconnects gets only what they missed.
+- Every event has an id, so a viewer who reconnects gets only what they missed. The terminal page reconnects by itself, even after the site's proxy answers with an error while the terminal restarts, and a page that fell back to the recording switches to the live story once it's back.
+
+**A deploy doesn't restart the story.** The driver saves where the story is (`TERMINAL_STATE`, on the service's volume at `/data`) after every turn and when Railway stops it: the run, the feed's recent events, the turn number, the chapter, and everyone's likes and lines. On a stop it first tells viewers the characters are being updated and marks the unfinished turn. The next process picks the story up on a fresh chain, opens a new chapter and writes that turn again; open pages carry on without reloading. What a restart does lose is the old chain: links to its transactions stop working. Deploy the terminal at a quiet moment, and not often.
 
 **What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. A line keeps about one vCPU busy for a few seconds (each block's state root briefly uses several), so with the pause between lines it uses most of one vCPU.
 
@@ -62,4 +64,6 @@ and each Step loads up to 60 MB of them, so the service needs about 1.5 GB; give
 railway up --ci --service terminal    # from the repo root, Homebrew's Railway CLI v5
 ```
 
-The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile` and `PORT=8080`.
+The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile` and `PORT=8080`,
+and a volume is mounted at `/data` (`railway volume add --service terminal --mount-path /data`).
+To start a new story instead of continuing, delete `/data/terminal-state.json` before deploying.

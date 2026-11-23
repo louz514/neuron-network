@@ -57,7 +57,8 @@ COPY LICENSES LICENSES
 COPY deploy/terminal/neuron_llm_rollup.so rollup/target/deploy/neuron_llm_rollup.so
 COPY llm/chain.cjs llm/story.cjs llm/terminal.cjs llm/characters.cjs llm/cast.json llm/
 # The model the characters run on: SmolLM2-360M-Instruct, placed in each chain's first block.
-ENV NODE_ENV=production PORT=8080 NEURON_MODEL=smollm2-360m-instruct
+# Where the story is saved between deploys: a Railway volume mounted at /data.
+ENV NODE_ENV=production PORT=8080 NEURON_MODEL=smollm2-360m-instruct TERMINAL_STATE=/data/terminal-state.json
 EXPOSE 8080
 COPY deploy/terminal/start.sh deploy/terminal/start.sh
 # Listen on the private network (IPv6 and IPv4), pace turns for reading, and start a fresh
