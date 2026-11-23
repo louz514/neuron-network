@@ -15,7 +15,10 @@ use {
     common::*,
     neuron_llm_core::{
         host::{
-            convert::{convert, part_lens},
+            bpe::Bpe,
+            convert::{convert, part_lens, part_lens_by_region},
+            hf,
+            tokenizer::TextTokenizer,
             generate_int,
             llama2c::Checkpoint,
             tokenizer::Tokenizer,
@@ -1116,4 +1119,155 @@ fn judge_in_plain_bytecode_matches_the_host() {
 #[test]
 fn judge_on_the_rollup_matches_the_host() {
     judge_on_chain("rollup/target/deploy/neuron_llm_rollup.so", "rollup, sol_infer");
+}
+
+// ---- a big model: SmolLM2-360M-Instruct -------------------------------------------------
+
+/// Puts a finalized model straight into the chain's state, the way a model is set at genesis:
+/// the model account (header, part table, the first part) and one account per later part.
+/// Returns the part accounts' keys.
+fn place_model(e: &mut Env, blob: &[u8], lens: &[usize]) -> Vec<Pubkey> {
+    let n = lens.len();
+    let parts: Vec<Pubkey> = (1..n).map(|i| Pubkey::new_from_array([0x50, i as u8, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7])).collect();
+    let mut data = vec![0u8; MODEL_HEADER + 32 * (n - 1)];
+    data[0..4].copy_from_slice(b"NMDL");
+    data[4..8].copy_from_slice(&1u32.to_le_bytes());
+    data[8..12].copy_from_slice(&(blob.len() as u32).to_le_bytes());
+    data[12..16].copy_from_slice(&(n as u32).to_le_bytes());
+    data[16..48].copy_from_slice(e.payer.pubkey().as_ref());
+    data[48..80].copy_from_slice(&chained_fingerprint(blob));
+    for (i, k) in parts.iter().enumerate() {
+        data[MODEL_HEADER + 32 * i..MODEL_HEADER + 32 * (i + 1)].copy_from_slice(k.as_ref());
+    }
+    data.extend_from_slice(&blob[..lens[0]]);
+    let put = |e: &mut Env, key: Pubkey, d: Vec<u8>| {
+        let mut a = solana_account::AccountSharedData::new(Rent::default().minimum_balance(d.len()), d.len(), &e.program);
+        solana_account::WritableAccount::data_as_mut_slice(&mut a).copy_from_slice(&d);
+        e.rollup.set_account(key, a);
+    };
+    put(e, e.model.pubkey(), data);
+    let mut start = lens[0];
+    for (i, (&len, key)) in lens[1..].iter().zip(&parts).enumerate() {
+        let mut d = vec![0u8; PART_HEADER];
+        d[0..4].copy_from_slice(b"NMPT");
+        d[4..8].copy_from_slice(&((i + 1) as u32).to_le_bytes());
+        d[8..12].copy_from_slice(&(start as u32).to_le_bytes());
+        d[12..16].copy_from_slice(&(len as u32).to_le_bytes());
+        d[16..48].copy_from_slice(e.model.pubkey().as_ref());
+        d.extend_from_slice(&blob[start..start + len]);
+        put(e, *key, d);
+        start += len;
+    }
+    parts
+}
+
+/// SmolLM2-360M-Instruct (362M parameters, 366 MB in 39 accounts) answers a character prompt
+/// on the rollup, and every token matches the host. Each Step brings the parts its next units
+/// need and no more: a transaction holds at most 64 MiB of accounts. Needs
+/// llm/weights/smollm2-360m-instruct (config.json, model.safetensors, tokenizer.json).
+#[test]
+#[ignore]
+fn llm_smollm2_360m_on_the_rollup() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../llm/weights/smollm2-360m-instruct");
+    let m = hf::load(&dir, 512).expect("smollm2-360m-instruct in llm/weights");
+    let tok = Bpe::parse(&std::fs::read(dir.join("tokenizer.json")).unwrap(), m.ck.bos).unwrap();
+    let blob = convert(&m.ck, &tok);
+    let lens = part_lens_by_region(&blob, MAX_ACCOUNT - PART_HEADER).unwrap();
+    let model = Model::parse(&blob).unwrap();
+    let (cfg, lay) = (model.cfg, model.lay);
+    println!("\n[smollm2-360m-instruct] {} bytes in {} accounts; classifier in {} blocks of {} columns", blob.len(), lens.len(), lay.n_emb, lay.emb_cols);
+
+    let mut rollup = Rollup::new(GENESIS);
+    let payer = keypair(9);
+    rollup.airdrop(&payer.pubkey(), 100_000 * SOL);
+    let program = Pubkey::new_from_array([77; 32]);
+    rollup.deploy_program(program, &read_program("rollup/target/deploy/neuron_llm_rollup.so"));
+    let mut e = Env { rollup, payer, program, model: keypair(10) };
+    let parts = place_model(&mut e, &blob, &lens);
+
+    // The largest session that fits one account.
+    let max_seq = (1..=cfg.seq_len).rev().find(|&ms| SESSION_PREFIX + SessionLayout::new(&cfg, ms).unwrap().len <= MAX_ACCOUNT).unwrap();
+    let session_len = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let chat = "system\nYou are Lily, a curious girl who loves the stars. You are playing with your friends Ben, a brave boy who likes to build things, and Max, a funny dog. Answer with one short line of what Lily says next, nothing else.<|im_end|>\n<|im_start|>user\nOne snowy morning, Ben said, \"Let's build a snowman as tall as a tree!\" What does Lily say?<|im_end|>\n<|im_start|>assistant\n";
+    let prompt: Vec<u16> = tok.encode(chat, true).into_iter().map(|t| t as u16).collect();
+    let sampling = Sampling { temp_q16: 45875, min_p_q16: 6554, seed: 3 };
+    println!("  session: {max_seq} positions, {session_len} bytes; prompt {} tokens", prompt.len());
+
+    let session = keypair(11);
+    let start = [
+        create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(session_len), session_len as u64, &e.program),
+        ix(e.program, 3, &start_body(max_seq as u16, sampling, &prompt), vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)]),
+    ];
+    assert_ok(&one(&start, &[&session], &mut e), 0);
+
+    // Which part holds a region.
+    let mut starts = vec![0usize];
+    for l in &lens[..lens.len() - 1] {
+        starts.push(starts.last().unwrap() + l);
+    }
+    let part_of = |at: usize| starts.iter().rposition(|&st| st <= at).unwrap();
+    let budget = 60 << 20; // under the 64 MiB a transaction may load
+    let (mut step_txs, mut total_cu, mut loaded) = (0usize, 0u64, 0usize);
+    loop {
+        let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+        let body = &acct.data()[SESSION_PREFIX..];
+        let rd = |o: usize| u32::from_le_bytes(body[o..o + 4].try_into().unwrap()) as usize;
+        let (mut pos, mut layer, n_prompt, done) = (rd(8), rd(12), rd(20), rd(24));
+        if done != 0 {
+            break;
+        }
+        let lay_s = SessionLayout::new(&cfg, max_seq).unwrap();
+        let token_at = |p: usize| u16::from_le_bytes([body[lay_s.tokens + 2 * p], body[lay_s.tokens + 2 * p + 1]]) as usize;
+        // Plan this transaction's units and bring their parts.
+        let mut want: Vec<usize> = vec![];
+        let size = |w: &[usize]| session_len + w.iter().map(|&i| lens[i]).sum::<usize>();
+        for _ in 0..8 {
+            let need = lay.unit_regions(&cfg, layer, pos + 1 >= n_prompt, token_at(pos) as u32).into_iter().map(|(at, _)| part_of(at));
+            let mut next = want.clone();
+            for i in need {
+                if i != 0 && !next.contains(&i) {
+                    next.push(i);
+                }
+            }
+            if size(&next) > budget {
+                break;
+            }
+            want = next;
+            if layer < cfg.n_layers {
+                layer += 1;
+            } else if pos + 1 < n_prompt {
+                pos += 1;
+                layer = 0;
+            } else {
+                break; // the next position's token isn't known until this one is picked
+            }
+        }
+        let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)];
+        accts.extend(want.iter().filter(|&&i| i != 0).map(|&i| AccountMeta::new_readonly(parts[i - 1], false)));
+        let ixs = [
+            ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT),
+            ComputeBudgetInstruction::request_heap_frame(256 * 1024),
+            ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes(), &(step_txs as u32).to_le_bytes()].concat(), accts),
+        ];
+        let b = one(&ixs, &[], &mut e);
+        assert_ok(&b, 0);
+        step_txs += 1;
+        total_cu += b.transactions[0].compute_units;
+        loaded += size(&want);
+        if step_txs % 100 == 0 {
+            eprintln!("  … {step_txs} Step transactions, at position {}", rd(8));
+        }
+        assert!(step_txs < 20_000, "runaway");
+    }
+    let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+    let body = &acct.data()[SESSION_PREFIX..];
+    let lay_s = SessionLayout::new(&cfg, max_seq).unwrap();
+    let n_tokens = u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize;
+    let got: Vec<u32> = (prompt.len()..n_tokens).map(|i| u16::from_le_bytes([body[lay_s.tokens + 2 * i], body[lay_s.tokens + 2 * i + 1]]) as u32).collect();
+    let want = generate_int(&blob, &prompt, max_seq, sampling, &mut Reference);
+    let text: String = got.iter().map(|&t| String::from_utf8_lossy(&tok.decoded_piece(t)).into_owned()).collect();
+    let positions = n_tokens;
+    println!("  Lily: {}", text.trim());
+    println!("  {} tokens after a {}-token prompt in {step_txs} Step transactions: {:.0} CU and {:.1} transactions per position, {:.0} MB loaded per transaction", got.len(), prompt.len(), total_cu as f64 / positions as f64, step_txs as f64 / positions as f64, loaded as f64 / step_txs as f64 / 1e6);
+    assert_eq!(got, want.tokens);
 }

@@ -3,7 +3,7 @@
 #![cfg(feature = "host")]
 
 use neuron_llm_core::{
-    host::{convert::{convert, convert_with, part_lens}, generate_int, generate_int_parts, llama2c::Checkpoint, tokenizer::Tokenizer},
+    host::{convert::{convert, convert_with, part_lens, part_lens_by_region}, generate_int, generate_int_parts, llama2c::Checkpoint, tokenizer::Tokenizer},
     layout::{Error, Model, Sampling},
     matmul::{Packed, Reference},
 };
@@ -69,4 +69,37 @@ fn a_classifier_in_blocks_computes_the_same() {
     let parts: Vec<&[u8]> = lens.iter().map(|&l| { let p = &blocked[at..at + l]; at += l; p }).collect();
     let split = generate_int_parts(&parts, &[1], 256, Sampling::GREEDY, &mut Reference);
     assert_eq!(split.tokens, generate_int(&whole, &[1], 256, Sampling::GREEDY, &mut Packed).tokens);
+}
+
+/// The big-model splitter cuts only between whole units: a classifier block keeps its weights
+/// and both scale tables together, so a token's embedding comes from one part, and every
+/// unit's regions (`unit_regions`) are each inside one part.
+#[test]
+fn units_are_never_split_across_parts() {
+    let Some(blocked) = blob_with(Some(256)) else { return eprintln!("no weights; skipped") };
+    let m = Model::parse(&blocked).unwrap();
+    assert_eq!(m.lay.n_emb, 2);
+    // One layer is ~41 KB and a block ~17 KB: at a cap of 60,000 both are big (a quarter of
+    // the cap or more), so each gets its own part.
+    let lens = part_lens_by_region(&blocked, 60_000).unwrap();
+    let mut starts = vec![0usize];
+    for l in &lens {
+        starts.push(starts.last().unwrap() + l);
+    }
+    let part_of = |at: usize, len: usize| -> Option<usize> { (0..lens.len()).find(|&i| at >= starts[i] && at + len <= starts[i + 1]) };
+    assert_eq!(lens[0], neuron_llm_core::layout::MODEL_HEADER, "the header goes alone");
+    for b in 0..m.lay.n_emb {
+        let e = m.lay.emb_block(b);
+        let whole = part_of(e.w, e.s + e.n * 4 - e.w).unwrap_or_else(|| panic!("block {b} split: {lens:?}"));
+        assert!((0..m.cfg.n_layers).all(|l| part_of(m.lay.layer_base(l), 1) != Some(whole)));
+    }
+    let layer_parts: Vec<usize> = (0..m.cfg.n_layers).map(|l| part_of(m.lay.layer_base(l), m.lay.layer_stride).unwrap()).collect();
+    assert!(layer_parts.windows(2).all(|w| w[0] != w[1]), "each layer alone: {layer_parts:?}");
+    for layer in 0..=m.cfg.n_layers {
+        for tok in [0u32, 255, 256, 511] {
+            for r in m.lay.unit_regions(&m.cfg, layer, true, tok) {
+                assert!(part_of(r.0, r.1).is_some(), "unit {layer} region {r:?} crosses a cut");
+            }
+        }
+    }
 }

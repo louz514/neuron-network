@@ -1,6 +1,7 @@
 //! Account state and the callbacks the SVM uses to read it.
 
 use {
+    crate::state_root,
     solana_account::{Account, AccountSharedData, ReadableAccount},
     solana_clock::Slot,
     solana_program_runtime::loaded_programs::{BlockRelation, ForkGraph},
@@ -38,26 +39,47 @@ pub trait AccountStore: TransactionProcessingCallback {
 /// root, is deterministic.
 #[derive(Clone, Default)]
 pub struct AccountsDb {
-    inner: Arc<RwLock<BTreeMap<Pubkey, AccountSharedData>>>,
+    inner: Arc<RwLock<Accounts>>,
+}
+
+#[derive(Default)]
+struct Accounts {
+    map: BTreeMap<Pubkey, AccountSharedData>,
+    /// Each account's state-root leaf, kept until the account is stored again. A block
+    /// rehashes only the accounts it wrote, not the whole state (a model's weights are
+    /// hundreds of megabytes that never change).
+    hashes: HashMap<Pubkey, [u8; 32]>,
 }
 
 impl AccountsDb {
     pub fn get(&self, pubkey: &Pubkey) -> Option<AccountSharedData> {
-        self.inner.read().unwrap().get(pubkey).cloned()
+        self.inner.read().unwrap().map.get(pubkey).cloned()
     }
 
     /// Zero-lamport accounts are deleted, as on Solana.
     pub fn store(&self, pubkey: Pubkey, account: AccountSharedData) {
-        let mut map = self.inner.write().unwrap();
+        let mut db = self.inner.write().unwrap();
+        db.hashes.remove(&pubkey);
         if account.lamports() == 0 {
-            map.remove(&pubkey);
+            db.map.remove(&pubkey);
         } else {
-            map.insert(pubkey, account);
+            db.map.insert(pubkey, account);
         }
     }
 
     pub fn with_all<R>(&self, f: impl FnOnce(&BTreeMap<Pubkey, AccountSharedData>) -> R) -> R {
-        f(&self.inner.read().unwrap())
+        f(&self.inner.read().unwrap().map)
+    }
+
+    /// The state root's leaves in tree order, the same as `state_root::state_leaves` over
+    /// every account, hashing only the accounts stored since the last call.
+    pub fn state_leaves(&self) -> Vec<(Pubkey, [u8; 32])> {
+        let mut db = self.inner.write().unwrap();
+        let Accounts { map, hashes } = &mut *db;
+        map.iter()
+            .filter(|(_, a)| a.lamports() > 0)
+            .map(|(k, a)| (*k, *hashes.entry(*k).or_insert_with(|| state_root::account_hash(k, a))))
+            .collect()
     }
 }
 
@@ -150,5 +172,26 @@ mod tests {
         // The base is untouched.
         assert_eq!(base.get(&a).unwrap().lamports(), 10);
         assert_eq!(base.get(&b).unwrap().lamports(), 20);
+    }
+
+    /// The cached leaves always equal a full rehash, through writes, rewrites and deletes.
+    #[test]
+    fn cached_leaves_match_a_full_rehash() {
+        let db = AccountsDb::default();
+        let keys: Vec<Pubkey> = (0..6).map(|_| Pubkey::new_unique()).collect();
+        let full = |db: &AccountsDb| db.with_all(state_root::state_leaves);
+        for (i, k) in keys.iter().enumerate() {
+            db.store(*k, AccountSharedData::new(1 + i as u64, i, &Pubkey::default()));
+        }
+        assert_eq!(db.state_leaves(), full(&db));
+        let mut changed = db.get(&keys[2]).unwrap();
+        changed.data_as_mut_slice()[0] = 7;
+        db.store(keys[2], changed);
+        db.store(keys[4], AccountSharedData::new(0, 0, &Pubkey::default())); // deleted
+        db.store(Pubkey::new_unique(), AccountSharedData::new(9, 3, &Pubkey::default()));
+        let leaves = db.state_leaves();
+        assert_eq!(leaves, full(&db));
+        assert_eq!(leaves.len(), 6);
+        assert_eq!(db.state_leaves(), leaves); // a second call, all cached
     }
 }

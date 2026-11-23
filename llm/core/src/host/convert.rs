@@ -178,3 +178,55 @@ pub fn part_lens(blob: &[u8], first: usize, rest: usize) -> Result<Vec<usize>, s
     }
     Ok(lens)
 }
+
+/// Parts for a big model whose Steps bring only what they need (a transaction holds at most
+/// 64 MiB of accounts). The blob is cut only between units: the header, each layer, the final
+/// norm, each classifier block (its weights and both scale tables: embedding a token needs
+/// them together), the RoPE table and the vocabulary. The header goes alone in the model
+/// account; each big unit (a quarter of `cap` or more) gets its own part; a small unit just before a big one
+/// joins it (the final norm with the first classifier block), and the small units after the
+/// big ones (the RoPE table and the vocabulary, which every layer reads) go together. At most
+/// `cap` bytes each. Returns each part's length.
+pub fn part_lens_by_region(blob: &[u8], cap: usize) -> Result<Vec<usize>, std::string::String> {
+    let m = Model::parse(blob).map_err(|e| std::format!("bad blob: {e:?}"))?;
+    let (c, lay, total) = (m.cfg, m.lay, blob.len());
+    let mut units: Vec<(usize, usize)> = std::vec![(0, MODEL_HEADER)];
+    units.extend((0..c.n_layers).map(|l| (lay.layer_base(l), lay.layer_stride)));
+    units.push((lay.rms_final, c.dim * 4));
+    units.extend((0..lay.n_emb).map(|b| {
+        let e = lay.emb_block(b);
+        (e.w, e.s + e.n * 4 - e.w)
+    }));
+    units.push((lay.rope, c.seq_len * (c.head_size() / 2) * 8));
+    units.push((lay.vocab_off, (c.vocab + 1) * 4));
+    units.push((lay.vocab_bytes, total.saturating_sub(lay.vocab_bytes)));
+    units.sort_unstable();
+    // Each unit runs to the next one's start (alignment padding included).
+    let spans: Vec<(usize, usize, bool)> = units
+        .iter()
+        .enumerate()
+        .map(|(i, &(at, len))| (at, units.get(i + 1).map_or(total, |n| n.0), len * 4 >= cap))
+        .collect();
+    if units.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) {
+        return Err("units overlap".into());
+    }
+    let mut lens = std::vec![spans[0].1];
+    let (mut cur_start, mut cur_big) = (spans[1].0, spans[1].2);
+    for &(at, end, big) in &spans[2..] {
+        // A small unit joins a part of small units, or a big unit right after it.
+        if !cur_big && end - cur_start <= cap {
+            cur_big = big;
+        } else {
+            lens.push(at - cur_start);
+            (cur_start, cur_big) = (at, big);
+        }
+        if end - cur_start > cap {
+            return Err(std::format!("the unit at byte {at} doesn't fit in a part of {cap} bytes"));
+        }
+    }
+    lens.push(total - cur_start);
+    if lens.len() > MAX_PARTS {
+        return Err(std::format!("{} parts; at most {MAX_PARTS}", lens.len()));
+    }
+    Ok(lens)
+}

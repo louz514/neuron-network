@@ -367,7 +367,7 @@ impl Rollup {
     }
 
     fn compute_state_root(&self) -> [u8; 32] {
-        self.accounts.with_all(state_root::state_root)
+        state_root::merkle_root(self.accounts.state_leaves().into_iter().map(|(_, leaf)| leaf).collect())
     }
 
     /// After a genesis/admin write: recompute the state root and, before the first
@@ -390,7 +390,7 @@ impl Rollup {
     }
     /// The current state root's leaves in tree order (for account proofs).
     pub fn state_leaves(&self) -> Vec<(Pubkey, [u8; 32])> {
-        self.accounts.with_all(state_root::state_leaves)
+        self.accounts.state_leaves()
     }
     pub fn latest_blockhash(&self) -> Hash {
         self.blockhash

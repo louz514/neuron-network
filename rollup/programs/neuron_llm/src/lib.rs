@@ -616,11 +616,7 @@ fn unit_ready(m: &Model, ss: &Session, pos: usize, layer: usize) -> bool {
     if ss.done() != 0 {
         return true;
     }
-    if layer < m.cfg.n_layers {
-        m.has_layer(layer) && (layer != 0 || m.has_embedding(ss.token(pos)))
-    } else {
-        pos + 1 < ss.n_prompt() || m.has_classifier()
-    }
+    m.has_unit(layer, pos + 1 >= ss.n_prompt(), ss.token(pos))
 }
 
 /// The config of a finalized model (its header is at the start of the first part).

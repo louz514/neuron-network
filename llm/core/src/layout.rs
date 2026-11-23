@@ -258,6 +258,46 @@ impl Layout {
     pub fn layer_base(&self, l: usize) -> usize {
         self.layers_at + l * self.layer_stride
     }
+
+    /// The regions a session's next unit reads, so a transaction can bring just the parts
+    /// that hold them. Layer `layer` (below `n_layers`) needs the layer and the RoPE table,
+    /// and a position's first layer also the classifier block that embeds its token `tok`.
+    /// The unit after the last layer, when `generating` (the position's next token isn't
+    /// given), needs the final norm, every classifier block and the vocabulary; for a prompt
+    /// position it reads nothing.
+    pub fn unit_regions(&self, c: &Config, layer: usize, generating: bool, tok: u32) -> Vec<(usize, usize)> {
+        let mut r = Vec::new();
+        self.each_unit_region(c, layer, generating, tok, |at, len| {
+            r.push((at, len));
+            true
+        });
+        r
+    }
+
+    /// [`Layout::unit_regions`] without allocating (a program's heap is never freed): calls
+    /// `f(at, len)` for each region until it returns false. Returns whether it never did.
+    pub fn each_unit_region(&self, c: &Config, layer: usize, generating: bool, tok: u32, mut f: impl FnMut(usize, usize) -> bool) -> bool {
+        if layer < c.n_layers {
+            let first = |f: &mut dyn FnMut(usize, usize) -> bool| {
+                let b = tok as usize / self.emb_cols;
+                b < self.n_emb && {
+                    let e = self.emb_block(b);
+                    f(e.w, e.k * e.n) && f(e.m, e.n * 4)
+                }
+            };
+            f(self.layer_base(layer), self.layer_stride) && f(self.rope, c.seq_len * (c.head_size() / 2) * 8) && (layer != 0 || first(&mut f))
+        } else if generating {
+            f(self.rms_final, c.dim * 4)
+                && (0..self.n_emb).all(|b| {
+                    let e = self.emb_block(b);
+                    f(e.w, e.k * e.n) && f(e.m, e.n * 4) && f(e.s, e.n * 4)
+                })
+                && f(self.vocab_off, (c.vocab + 1) * 4)
+                && f(self.vocab_bytes, 0)
+        } else {
+            true
+        }
+    }
 }
 
 /// A borrowed `k × n` matrix: weights, multipliers (LE i32), column sums (LE i32).
@@ -356,7 +396,7 @@ impl<'a> Model<'a> {
 
     /// Some of a finalized model's parts, each with where it starts in the whole blob (the
     /// part holding the header, at 0, is required). Reads outside them panic, so check
-    /// [`Model::has`] (or [`Model::has_layer`], [`Model::has_classifier`]) first.
+    /// [`Model::has`] (or [`Model::has_unit`]) first.
     pub fn parse_present(mut parts: Vec<(usize, &'a [u8])>, total: usize) -> Result<Model<'a>, Error> {
         if parts.len() > MAX_PARTS {
             return Err(Error::BadParts);
@@ -380,29 +420,10 @@ impl<'a> Model<'a> {
         self.parts.iter().any(|&(start, p)| at >= start && at + len <= start + p.len())
     }
 
-    /// Whether layer `l` can run: its region and the RoPE table are present.
-    pub fn has_layer(&self, l: usize) -> bool {
-        let c = self.cfg;
-        self.has(self.lay.layer_base(l), self.lay.layer_stride) && self.has(self.lay.rope, c.seq_len * (c.head_size() / 2) * 8)
-    }
-
-    /// Whether the first layer of a position can embed `tok`: its classifier block is present.
-    pub fn has_embedding(&self, tok: u32) -> bool {
-        let m = self.lay.emb_block(tok as usize / self.lay.emb_cols);
-        self.has(m.w, m.k * m.n) && self.has(m.m, m.n * 4)
-    }
-
-    /// Whether the classifier can run and its token be logged: the final norm, every block and
-    /// the vocabulary are present.
-    pub fn has_classifier(&self) -> bool {
-        let c = self.cfg;
-        self.has(self.lay.rms_final, c.dim * 4)
-            && (0..self.lay.n_emb).all(|b| {
-                let m = self.lay.emb_block(b);
-                self.has(m.w, m.k * m.n) && self.has(m.m, m.n * 4) && self.has(m.s, m.n * 4)
-            })
-            && self.has(self.lay.vocab_off, (c.vocab + 1) * 4)
-            && self.has(self.lay.vocab_bytes, 0)
+    /// Whether the next unit can run with the parts that are present (see
+    /// [`Layout::unit_regions`]).
+    pub fn has_unit(&self, layer: usize, generating: bool, tok: u32) -> bool {
+        self.lay.each_unit_region(&self.cfg, layer, generating, tok, |at, len| self.has(at, len))
     }
 
     /// Whether `len` bytes at `at` lie inside one part.
