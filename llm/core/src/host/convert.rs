@@ -42,6 +42,16 @@ pub fn padded_hidden(hidden: usize) -> usize {
     (hidden + 7) / 8 * 8
 }
 
+/// Columns per classifier block: one block (0) unless the classifier is over 10 MB, when blocks
+/// of at most 8 MiB let it span several accounts (a Solana account holds 10 MiB).
+pub fn emb_block_cols(dim: usize, vocab: usize) -> u32 {
+    if dim * vocab <= 10_000_000 {
+        0
+    } else {
+        ((8 * 1024 * 1024 / dim) / 8 * 8) as u32
+    }
+}
+
 pub fn config_of(ck: &Checkpoint) -> Config {
     let s = ck.shape;
     let hs = s.head_size() as f64;
@@ -57,11 +67,21 @@ pub fn config_of(ck: &Checkpoint) -> Config {
         bos: ck.bos,
         // 0 means "the start token ends a text too" (llama2.c's models, SmolLM2's base).
         eos: if ck.eos == ck.bos { 0 } else { ck.eos },
+        emb_block_cols: emb_block_cols(s.dim, s.vocab),
     }
 }
 
 pub fn convert(ck: &Checkpoint, tok: &dyn TextTokenizer) -> Vec<u8> {
-    let cfg = config_of(ck);
+    convert_with(ck, tok, None)
+}
+
+/// [`convert`] with the classifier in blocks of `emb_block_cols` columns (`Some(0)`: one
+/// block), instead of the automatic choice ([`emb_block_cols`]).
+pub fn convert_with(ck: &Checkpoint, tok: &dyn TextTokenizer, emb_block_cols: Option<u32>) -> Vec<u8> {
+    let mut cfg = config_of(ck);
+    if let Some(cols) = emb_block_cols {
+        cfg.emb_block_cols = cols;
+    }
     cfg.validate().expect("checkpoint shape fits the on-chain format");
     assert!(ck.wcls == ck.token_embedding, "only checkpoints whose classifier shares the token embedding are supported");
     let lay = Layout::new(&cfg);
@@ -102,7 +122,12 @@ pub fn convert(ck: &Checkpoint, tok: &dyn TextTokenizer) -> Vec<u8> {
     for i in 0..d {
         wr_i32(&mut blob[lay.rms_final..], i, q16(ck.rms_final[i]));
     }
-    put_mat(&mut blob, 0, lay.emb, &ck.token_embedding);
+    // The classifier (the token embedding), one block of columns (tokens) at a time.
+    for b in 0..lay.n_emb {
+        let m = lay.emb_block(b);
+        let first = b * lay.emb_cols;
+        put_mat(&mut blob, 0, m, &ck.token_embedding[first * d..(first + m.n) * d]);
+    }
 
     // RoPE (cos, sin) per position and frequency, as run.c computes the angle.
     let hs = cfg.head_size();

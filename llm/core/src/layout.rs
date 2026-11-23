@@ -10,6 +10,7 @@
 //! `m[j] = round(amax_j / 127² · 2³²)` and column sums `s[j] = Σ_t w[t][j]`.
 
 use crate::fixed::{rd_i32, rd_u32, wr_u32};
+use alloc::vec::Vec;
 
 pub const MODEL_MAGIC: [u8; 4] = *b"NLM1";
 pub const SESSION_MAGIC: [u8; 4] = *b"NSS1";
@@ -44,7 +45,14 @@ pub struct Config {
     /// A second token that ends a text (an instruction-tuned model's end of turn), or 0 for
     /// none: the start token alone ends it. Blobs written before this field have 0 here.
     pub eos: u32,
+    /// The classifier (the token embedding) stored in blocks of this many columns, each its own
+    /// region, so a big vocabulary can span several accounts; 0 for one block (and in blobs
+    /// written before this field).
+    pub emb_block_cols: u32,
 }
+
+/// The most blocks a classifier can be stored in.
+pub const MAX_EMB_BLOCKS: usize = 64;
 
 impl Config {
     /// Whether `tok` ends a text: the start token, or the end token if the model has one.
@@ -54,6 +62,13 @@ impl Config {
 
     pub fn head_size(&self) -> usize {
         self.dim / self.n_heads
+    }
+    /// Columns per classifier block (the whole vocabulary for one block).
+    pub fn emb_cols(&self) -> usize {
+        if self.emb_block_cols == 0 { self.vocab } else { self.emb_block_cols as usize }
+    }
+    pub fn emb_blocks(&self) -> usize {
+        self.vocab.div_ceil(self.emb_cols())
     }
     pub fn kv_dim(&self) -> usize {
         self.n_kv_heads * self.head_size()
@@ -82,6 +97,8 @@ impl Config {
             && self.seq_len <= 4096
             && (self.bos as usize) < self.vocab
             && (self.eos as usize) < self.vocab
+            && (self.emb_block_cols == 0
+                || (self.emb_block_cols % 8 == 0 && (self.emb_block_cols as usize) < self.vocab && self.vocab.div_ceil(self.emb_block_cols as usize) <= MAX_EMB_BLOCKS))
             && self.attn_mult > 0;
         if ok {
             Ok(())
@@ -109,6 +126,7 @@ impl Config {
             attn_mult: rd_u32(b, 32) as i32,
             bos: rd_u32(b, 36),
             eos: rd_u32(b, 40),
+            emb_block_cols: rd_u32(b, 44),
         };
         cfg.validate()?;
         Ok(cfg)
@@ -130,6 +148,7 @@ impl Config {
         wr_u32(b, 32, self.attn_mult as u32);
         wr_u32(b, 36, self.bos);
         wr_u32(b, 40, self.eos);
+        wr_u32(b, 44, self.emb_block_cols);
     }
 }
 
@@ -163,7 +182,14 @@ pub struct Layout {
     /// Offsets relative to the start of a layer.
     pub layer: LayerLayout,
     pub rms_final: usize,
+    /// The classifier's first block (the whole classifier when it's one block); see
+    /// [`Layout::emb_block`].
     pub emb: Mat,
+    /// Bytes from one classifier block's start to the next, columns per block, how many.
+    pub emb_stride: usize,
+    pub emb_cols: usize,
+    pub n_emb: usize,
+    pub vocab: usize,
     /// seq_len × head_size/2 pairs of (cos, sin), Q30.
     pub rope: usize,
     /// (vocab + 1) u32 offsets into the piece bytes, which follow.
@@ -207,10 +233,26 @@ impl Layout {
         let mut g = Cursor(MODEL_HEADER);
         let layers_at = g.take(layer_stride * c.n_layers);
         let rms_final = g.take(c.dim * 4);
-        let emb = g.mat(c.dim, c.vocab);
+        let (emb_cols, n_emb) = (c.emb_cols(), c.emb_blocks());
+        let emb = g.mat(c.dim, emb_cols.min(c.vocab));
+        let emb_stride = g.0 - emb.w;
+        for b in 1..n_emb {
+            g.mat(c.dim, (c.vocab - b * emb_cols).min(emb_cols));
+        }
         let rope = g.take(c.seq_len * (c.head_size() / 2) * 8);
         let vocab_off = g.take((c.vocab + 1) * 4);
-        Layout { layers_at, layer_stride, layer, rms_final, emb, rope, vocab_off, vocab_bytes: g.0 }
+        Layout { layers_at, layer_stride, layer, rms_final, emb, emb_stride, emb_cols, n_emb, vocab: c.vocab, rope, vocab_off, vocab_bytes: g.0 }
+    }
+
+    /// Classifier block `b`: columns `b·emb_cols ..` (the last block may be narrower).
+    pub fn emb_block(&self, b: usize) -> Mat {
+        if b == 0 {
+            return self.emb;
+        }
+        let (k, n) = (self.emb.k, (self.vocab - b * self.emb_cols).min(self.emb_cols));
+        let w = self.emb.w + b * self.emb_stride;
+        let m = align8(w + k * n);
+        Mat { w, m, s: align8(m + n * 4), k, n }
     }
 
     pub fn layer_base(&self, l: usize) -> usize {
@@ -229,59 +271,63 @@ pub struct MatView<'a> {
 
 /// The most parts a model can be stored in. A Solana account holds at most 10 MiB, so a
 /// model bigger than that is split across several accounts.
-pub const MAX_PARTS: usize = 8;
+pub const MAX_PARTS: usize = 64;
 
-/// The blob's regions as (offset, length): the header, each whole layer, the final norm, the
-/// classifier's weights, multipliers and sums, the RoPE table, the vocabulary offsets and the
-/// piece bytes. Every read of a model stays inside one region, so a blob may be split into
+/// The blob's regions as (offset, length): the header, each whole layer, the final norm, each
+/// classifier block's weights, multipliers and sums, the RoPE table, the vocabulary offsets and
+/// the piece bytes. Every read of a model stays inside one region, so a blob may be split into
 /// parts at any region's start (see `host::convert::part_lens`) and [`Model`] never reads
 /// across parts. `total` is the blob's full length.
 pub fn regions(c: &Config, lay: &Layout, total: usize) -> impl Iterator<Item = (usize, usize)> {
     let (c, lay) = (*c, *lay);
-    let fixed = [
-        (0, MODEL_HEADER),
-        (lay.rms_final, c.dim * 4),
-        (lay.emb.w, lay.emb.k * lay.emb.n),
-        (lay.emb.m, lay.emb.n * 4),
-        (lay.emb.s, lay.emb.n * 4),
+    let tail = [
         (lay.rope, c.seq_len * (c.head_size() / 2) * 8),
         (lay.vocab_off, (c.vocab + 1) * 4),
         (lay.vocab_bytes, total.saturating_sub(lay.vocab_bytes)),
     ];
     let layers = (0..c.n_layers).map(move |l| (lay.layer_base(l), lay.layer_stride));
-    fixed.into_iter().take(1).chain(layers).chain(fixed.into_iter().skip(1))
+    let blocks = (0..lay.n_emb).flat_map(move |b| {
+        let m = lay.emb_block(b);
+        [(m.w, m.k * m.n), (m.m, m.n * 4), (m.s, m.n * 4)]
+    });
+    core::iter::once((0, MODEL_HEADER)).chain(layers).chain(core::iter::once((lay.rms_final, c.dim * 4))).chain(blocks).chain(tail)
 }
 
-/// A parsed, length-checked model blob, in one part or several. Offsets are always into the
-/// whole blob; [`Model::span`] finds the part that holds them.
+/// A parsed, length-checked model blob, in one part or several: all of them, or only the
+/// ones a transaction brought (see [`Model::parse_present`]). Offsets are always into the whole
+/// blob; [`Model::span`] finds the part that holds them.
 pub struct Model<'a> {
     pub cfg: Config,
     pub lay: Layout,
-    parts: [&'a [u8]; MAX_PARTS],
-    /// Where each part ends in the whole blob.
-    ends: [usize; MAX_PARTS],
-    n: usize,
+    /// (where it starts in the whole blob, its bytes), in order of start.
+    parts: Vec<(usize, &'a [u8])>,
+    total: usize,
 }
 
 impl<'a> Model<'a> {
-    /// The parts, without checking more than the header and total length.
+    /// Consecutive parts making up the whole blob, checking only the header and total length.
     fn assemble(parts: &[&'a [u8]]) -> Result<Model<'a>, Error> {
         if parts.is_empty() || parts.len() > MAX_PARTS {
             return Err(Error::BadParts);
         }
-        // The config header is the first region, so it's always in the first part.
-        let cfg = Config::read(parts[0])?;
-        let lay = Layout::new(&cfg);
-        let (mut ps, mut ends, mut end) = ([&[][..]; MAX_PARTS], [0usize; MAX_PARTS], 0usize);
-        for (i, p) in parts.iter().enumerate() {
-            ps[i] = p;
-            end += p.len();
-            ends[i] = end;
+        let mut at = 0;
+        let mut list = Vec::with_capacity(parts.len());
+        for p in parts {
+            list.push((at, *p));
+            at += p.len();
         }
-        if end < lay.vocab_bytes {
+        Self::from_list(list, at)
+    }
+
+    fn from_list(parts: Vec<(usize, &'a [u8])>, total: usize) -> Result<Model<'a>, Error> {
+        // The config header is the first region, so it's in the part that starts at 0.
+        let head = parts.first().filter(|p| p.0 == 0).ok_or(Error::BadParts)?.1;
+        let cfg = Config::read(head)?;
+        let lay = Layout::new(&cfg);
+        if total < lay.vocab_bytes {
             return Err(Error::TooShort);
         }
-        Ok(Model { cfg, lay, parts: ps, ends, n: parts.len() })
+        Ok(Model { cfg, lay, parts, total })
     }
 
     pub fn parse(blob: &'a [u8]) -> Result<Model<'a>, Error> {
@@ -308,21 +354,60 @@ impl<'a> Model<'a> {
         Self::assemble(parts)
     }
 
+    /// Some of a finalized model's parts, each with where it starts in the whole blob (the
+    /// part holding the header, at 0, is required). Reads outside them panic, so check
+    /// [`Model::has`] (or [`Model::has_layer`], [`Model::has_classifier`]) first.
+    pub fn parse_present(mut parts: Vec<(usize, &'a [u8])>, total: usize) -> Result<Model<'a>, Error> {
+        if parts.len() > MAX_PARTS {
+            return Err(Error::BadParts);
+        }
+        parts.sort_unstable_by_key(|p| p.0);
+        for w in parts.windows(2) {
+            if w[0].0 + w[0].1.len() > w[1].0 {
+                return Err(Error::BadParts);
+            }
+        }
+        Self::from_list(parts, total)
+    }
+
     /// The whole blob's length (all parts).
     pub fn total_len(&self) -> usize {
-        self.ends[self.n - 1]
+        self.total
+    }
+
+    /// Whether `len` bytes at `at` are in one of the parts present.
+    pub fn has(&self, at: usize, len: usize) -> bool {
+        self.parts.iter().any(|&(start, p)| at >= start && at + len <= start + p.len())
+    }
+
+    /// Whether layer `l` can run: its region and the RoPE table are present.
+    pub fn has_layer(&self, l: usize) -> bool {
+        let c = self.cfg;
+        self.has(self.lay.layer_base(l), self.lay.layer_stride) && self.has(self.lay.rope, c.seq_len * (c.head_size() / 2) * 8)
+    }
+
+    /// Whether the first layer of a position can embed `tok`: its classifier block is present.
+    pub fn has_embedding(&self, tok: u32) -> bool {
+        let m = self.lay.emb_block(tok as usize / self.lay.emb_cols);
+        self.has(m.w, m.k * m.n) && self.has(m.m, m.n * 4)
+    }
+
+    /// Whether the classifier can run and its token be logged: the final norm, every block and
+    /// the vocabulary are present.
+    pub fn has_classifier(&self) -> bool {
+        let c = self.cfg;
+        self.has(self.lay.rms_final, c.dim * 4)
+            && (0..self.lay.n_emb).all(|b| {
+                let m = self.lay.emb_block(b);
+                self.has(m.w, m.k * m.n) && self.has(m.m, m.n * 4) && self.has(m.s, m.n * 4)
+            })
+            && self.has(self.lay.vocab_off, (c.vocab + 1) * 4)
+            && self.has(self.lay.vocab_bytes, 0)
     }
 
     /// Whether `len` bytes at `at` lie inside one part.
     fn in_one_part(&self, at: usize, len: usize) -> bool {
-        let mut start = 0;
-        for &end in &self.ends[..self.n] {
-            if at < end || (len == 0 && at == end) {
-                return at >= start && at + len <= end;
-            }
-            start = end;
-        }
-        false
+        self.parts.iter().any(|&(start, p)| at >= start && (at < start + p.len() || len == 0) && at + len <= start + p.len())
     }
 
     /// Every region inside one part (always true for a single part of the right length).
@@ -360,17 +445,15 @@ impl<'a> Model<'a> {
     /// past the end, which a checked model never does (every read stays in one region).
     #[inline]
     pub fn span(&self, at: usize, len: usize) -> &'a [u8] {
-        if self.n == 1 {
-            return &self.parts[0][at..at + len];
+        if self.parts.len() == 1 {
+            return &self.parts[0].1[at..at + len];
         }
-        let mut start = 0;
-        for i in 0..self.n {
-            if at < self.ends[i] {
-                return &self.parts[i][at - start..at - start + len];
+        for &(start, p) in &self.parts {
+            if at >= start && at < start + p.len().max(1) {
+                return &p[at - start..at - start + len];
             }
-            start = self.ends[i];
         }
-        panic!("read past the end of the model");
+        panic!("a region of the model isn't in this transaction's accounts");
     }
 
     /// Total blob length declared by the header and vocabulary.

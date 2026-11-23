@@ -123,10 +123,11 @@ pub fn step_probed<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut
     result
 }
 
-/// x = embedding row of `tok`, dequantized to Q16.
+/// x = embedding row of `tok` (a column of its classifier block), dequantized to Q16.
 fn embed(model: &Model, tok: u32, x: &mut [i32]) {
-    let e = model.mat(0, model.lay.emb);
-    let t = tok as usize;
+    let b = tok as usize / model.lay.emb_cols;
+    let e = model.mat(0, model.lay.emb_block(b));
+    let t = tok as usize - b * model.lay.emb_cols;
     let m = rd_i32(e.m, t) as i64;
     for (i, xi) in x.iter_mut().enumerate() {
         *xi = sat32((e.w[i * e.n + t] as i64 * m * 127) >> 16);
@@ -405,11 +406,12 @@ fn weighted_values_8(scores: &[i32], max: i64, vals: &[u8], vscale: &[u8], acc: 
 }
 
 /// What the final unit of a position reads: its residual (Q16, `dim` values), the final norm
-/// weights, the classifier (the token embedding, `dim × vocab`) and how to pick the token.
+/// weights, the classifier (the token embedding, `dim × vocab`, in one or more blocks of
+/// columns) and how to pick the token.
 pub struct ClassifyIn<'a> {
     pub x: &'a [i32],
     pub rms: &'a [u8],
-    pub emb: MatView<'a>,
+    pub emb: &'a [MatView<'a>],
     pub temp_q16: u32,
     pub min_p_q16: u32,
 }
@@ -418,20 +420,24 @@ pub struct ClassifyIn<'a> {
 /// Returns the top token and its logit (the first maximum wins ties, as in llama2.c).
 /// Scratch: `xb` and `qa` hold `dim` values, `acc` holds `vocab`.
 #[inline(always)]
-pub fn logits_slices<M: MatMul>(mm: &mut M, x: &[i32], rms: &[u8], e: &MatView, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> (usize, i32) {
-    let dim = e.k;
+pub fn logits_slices<M: MatMul>(mm: &mut M, x: &[i32], rms: &[u8], blocks: &[MatView], xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> (usize, i32) {
+    let dim = blocks[0].k;
     rmsnorm(&mut xb[..dim], &x[..dim], rms);
     let amax = quantize(&xb[..dim], &mut qa[..dim]);
-    mm.matmul(&qa[..dim], e.w, 1, e.k, e.n, &mut acc[..e.n], Some(e.s));
     let mut best = 0;
     let mut best_v = i32::MIN;
-    for j in 0..e.n {
-        let v = rescale(acc[j], rd_i32(e.m, j), amax);
-        acc[j] = v;
-        if v > best_v {
-            best_v = v;
-            best = j;
+    let mut off = 0;
+    for e in blocks {
+        mm.matmul(&qa[..dim], e.w, 1, e.k, e.n, &mut acc[off..off + e.n], Some(e.s));
+        for j in 0..e.n {
+            let v = rescale(acc[off + j], rd_i32(e.m, j), amax);
+            acc[off + j] = v;
+            if v > best_v {
+                best_v = v;
+                best = off + j;
+            }
         }
+        off += e.n;
     }
     (best, best_v)
 }
@@ -468,8 +474,9 @@ pub fn pick(acc: &mut [i32], best: usize, best_v: i32, temp: u32, min_p: u32, rn
 /// definition: the bytecode build runs it in the program, and the Neuron rollup's
 /// `sol_infer_classify_i8` syscall runs it natively, so both pick the same token.
 pub fn classify_slices<M: MatMul>(mm: &mut M, c: &ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32 {
-    let (best, best_v) = logits_slices(mm, c.x, c.rms, &c.emb, xb, qa, acc);
-    pick(&mut acc[..c.emb.n], best, best_v, c.temp_q16, c.min_p_q16, rng)
+    let (best, best_v) = logits_slices(mm, c.x, c.rms, c.emb, xb, qa, acc);
+    let n: usize = c.emb.iter().map(|e| e.n).sum();
+    pick(&mut acc[..n], best, best_v, c.temp_q16, c.min_p_q16, rng)
 }
 
 /// Final norm and classifier for the position whose residual is in `s.x`: the logits, in
@@ -477,9 +484,15 @@ pub fn classify_slices<M: MatMul>(mm: &mut M, c: &ClassifyIn, rng: &mut u64, xb:
 /// numbers the program computes before it picks a token.
 pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p: &mut P) -> (usize, i32) {
     let c = model.cfg;
-    let r = logits_slices(mm, s.x, model.bytes(model.lay.rms_final, c.dim * 4), &model.mat(0, model.lay.emb), s.xb, s.qa, s.acc);
+    let blocks = classifier_blocks(model);
+    let r = logits_slices(mm, s.x, model.bytes(model.lay.rms_final, c.dim * 4), &blocks, s.xb, s.qa, s.acc);
     p.mark("classifier");
     r
+}
+
+/// The classifier's blocks, in order of their columns.
+fn classifier_blocks<'a>(model: &Model<'a>) -> alloc::vec::Vec<MatView<'a>> {
+    (0..model.lay.n_emb).map(|b| model.mat(0, model.lay.emb_block(b))).collect()
 }
 
 /// Final norm and classifier, then picks the next token (see [`crate::layout::Sampling`]).
@@ -487,7 +500,8 @@ pub fn logits<M: MatMul, P: Probe>(model: &Model, s: &mut Scratch, mm: &mut M, p
 fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratch, mm: &mut M, p: &mut P) -> u32 {
     let c = model.cfg;
     let (temp_q16, min_p_q16) = ss.sampling();
-    let input = ClassifyIn { x: s.x, rms: model.bytes(model.lay.rms_final, c.dim * 4), emb: model.mat(0, model.lay.emb), temp_q16, min_p_q16 };
+    let blocks = classifier_blocks(model);
+    let input = ClassifyIn { x: s.x, rms: model.bytes(model.lay.rms_final, c.dim * 4), emb: &blocks, temp_q16, min_p_q16 };
     let mut rng = ss.rng();
     let t = mm.classify(&input, &mut rng, s.xb, s.qa, s.acc);
     ss.set_rng(rng);

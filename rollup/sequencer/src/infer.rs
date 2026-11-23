@@ -322,9 +322,12 @@ declare_builtin_function!(
 //
 //   x, rms, w, m, rng, out                six u64 VM addresses
 //   dim, vocab, temp_q16, min_p_q16       u32
-//   flags, reserved                       u32, both 0
+//   flags, n_blocks                       u32: flags 0; n_blocks 0 for one block
 //
 //   x    dim i32 (Q16)     rms  dim i32 (Q16)     w  dim × vocab int8     m  vocab i32
+//   With n_blocks > 0, the classifier is in blocks of columns (a big vocabulary spans several
+//   accounts): w points to n_blocks entries of (weights u64, multipliers u64, columns u32,
+//   0 u32), whose columns add up to vocab, and m is unused.
 //   rng  u64, the session's xorshift64* state (read, and written back advanced if it sampled)
 //   out  u32 (written: the token)
 
@@ -348,6 +351,7 @@ pub struct ClassifyArgs {
     pub temp_q16: u32,
     pub min_p_q16: u32,
     pub flags: u32,
+    /// Classifier blocks listed at `w` (0: `w` and `m` are the one block).
     pub reserved: u32,
 }
 
@@ -375,7 +379,7 @@ impl ClassifyArgs {
     /// so it's refused, as StartSession refuses it.
     pub fn check(&self) -> Result<(), InferError> {
         let ok = self.flags == 0
-            && self.reserved == 0
+            && self.reserved as usize <= neuron_llm_core::layout::MAX_EMB_BLOCKS
             && (1..=MAX_CLASSIFY_DIM).contains(&self.dim)
             && (2..=MAX_CLASSIFY_VOCAB).contains(&self.vocab)
             && self.dim as u64 * self.vocab as u64 <= MAX_MACS
@@ -418,15 +422,29 @@ declare_builtin_function!(
         let x: Vec<i32> = read_vm(memory_mapping, a.x, dim * 4)?.chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
         let rms = read_vm(memory_mapping, a.rms, dim * 4)?;
         let mut rng = u64::from_le_bytes(read_vm(memory_mapping, a.rng, 8)?.try_into().unwrap());
-        let w_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, a.w, dim * vocab))?;
-        let m_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, a.m, vocab * 4))?;
-        // SAFETY: `map` checked that both ranges are readable VM regions and returned their
-        // host addresses; the VM doesn't run while the syscall does, and nothing below writes
-        // VM memory until these borrows end.
-        let (w, m) = unsafe { (std::slice::from_raw_parts(w_host as *const i8, (dim * vocab) as usize), std::slice::from_raw_parts(m_host as *const u8, (vocab * 4) as usize)) };
+        // The blocks: one (w, m), or a table of them at w.
+        let blocks: Vec<(u64, u64, u64)> = if a.reserved == 0 {
+            vec![(a.w, a.m, vocab)]
+        } else {
+            let t = read_vm(memory_mapping, a.w, a.reserved as u64 * 24)?;
+            t.chunks_exact(24).map(|e| (u64::from_le_bytes(e[0..8].try_into().unwrap()), u64::from_le_bytes(e[8..16].try_into().unwrap()), u32::from_le_bytes(e[16..20].try_into().unwrap()) as u64)).collect()
+        };
+        if blocks.iter().map(|b| b.2).sum::<u64>() != vocab || blocks.iter().any(|b| b.2 == 0) {
+            return Err(InferError::BadClassify { dim: a.dim, vocab: a.vocab, min_p: a.min_p_q16, flags: a.reserved as u64 }.into());
+        }
+        let mut views = Vec::with_capacity(blocks.len());
+        for &(w_a, m_a, cols) in &blocks {
+            let w_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, w_a, dim * cols))?;
+            let m_host = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, m_a, cols * 4))?;
+            // SAFETY: `map` checked that both ranges are readable VM regions and returned their
+            // host addresses; the VM doesn't run while the syscall does, and nothing below
+            // writes VM memory until these borrows end.
+            let (w, m) = unsafe { (std::slice::from_raw_parts(w_host as *const i8, (dim * cols) as usize), std::slice::from_raw_parts(m_host as *const u8, (cols * 4) as usize)) };
+            views.push(MatView { w, m, s: &[], k: dim as usize, n: cols as usize });
+        }
 
         let (d, v) = (dim as usize, vocab as usize);
-        let input = ClassifyIn { x: &x, rms: &rms, emb: MatView { w, m, s: &[], k: d, n: v }, temp_q16: a.temp_q16, min_p_q16: a.min_p_q16 };
+        let input = ClassifyIn { x: &x, rms: &rms, emb: &views, temp_q16: a.temp_q16, min_p_q16: a.min_p_q16 };
         let (mut xb, mut qa, mut acc) = (vec![0i32; d], vec![0i8; d], vec![0i32; v]);
         let token = classify_slices(&mut Reference, &input, &mut rng, &mut xb, &mut qa, &mut acc);
         // SAFETY: `map` checked that [out, out+4) and [rng, rng+8) are writable VM regions;
@@ -517,6 +535,7 @@ impl LayerArgs {
             attn_mult: self.attn_mult,
             bos: 0,
             eos: 0,
+            emb_block_cols: 0,
         };
         let ok = self.flags == 0
             && self.reserved == 0
@@ -722,7 +741,7 @@ mod tests {
             // Above 1.0, no token could keep any weight: the pick would divide by zero.
             ClassifyArgs { min_p_q16: (1 << 16) + 1, ..ok },
             ClassifyArgs { flags: 1, ..ok },
-            ClassifyArgs { reserved: 1, ..ok },
+            ClassifyArgs { reserved: 65, ..ok },
         ] {
             assert!(bad.check().is_err(), "{bad:?}");
         }

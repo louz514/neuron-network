@@ -277,8 +277,12 @@ impl MatMul for Kernel {
     /// (`classify_slices`) natively: with a 32,000-token vocabulary, the per-token loops alone
     /// are more than a transaction's compute in bytecode.
     fn classify(&mut self, c: &ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32 {
-        let (k, n) = (c.emb.k, c.emb.n);
-        assert!(c.x.len() >= k && c.rms.len() >= k * 4 && c.emb.w.len() >= k * n && c.emb.m.len() >= n * 4);
+        let k = c.emb[0].k;
+        let n: usize = c.emb.iter().map(|e| e.n).sum();
+        assert!(c.x.len() >= k && c.rms.len() >= k * 4);
+        for e in c.emb {
+            assert!(e.k == k && e.w.len() >= k * e.n && e.m.len() >= e.n * 4);
+        }
         #[cfg(target_os = "solana")]
         {
             extern "C" {
@@ -286,15 +290,25 @@ impl MatMul for Kernel {
             }
             let _ = (xb, qa, acc);
             let mut token: u32 = 0;
+            // The classifier's blocks as a table: (weights, multipliers, columns) each.
+            let mut table: Vec<u8> = Vec::with_capacity(c.emb.len() * 24);
+            for e in c.emb {
+                table.extend_from_slice(&(e.w.as_ptr() as u64).to_le_bytes());
+                table.extend_from_slice(&(e.m.as_ptr() as u64).to_le_bytes());
+                table.extend_from_slice(&(e.n as u32).to_le_bytes());
+                table.extend_from_slice(&0u32.to_le_bytes());
+            }
             let mut args = [0u8; 72];
-            let ptrs = [c.x.as_ptr() as u64, c.rms.as_ptr() as u64, c.emb.w.as_ptr() as u64, c.emb.m.as_ptr() as u64, rng as *mut u64 as u64, &mut token as *mut u32 as u64];
+            let ptrs = [c.x.as_ptr() as u64, c.rms.as_ptr() as u64, table.as_ptr() as u64, 0, rng as *mut u64 as u64, &mut token as *mut u32 as u64];
             for (i, v) in ptrs.iter().enumerate() {
                 args[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            for (i, v) in [k as u32, n as u32, c.temp_q16, c.min_p_q16, 0, 0].iter().enumerate() {
+            for (i, v) in [k as u32, n as u32, c.temp_q16, c.min_p_q16, 0, c.emb.len() as u32].iter().enumerate() {
                 args[48 + i * 4..52 + i * 4].copy_from_slice(&v.to_le_bytes());
             }
-            // SAFETY: every pointer is a live slice of the length the syscall derives from k and
+            // SAFETY: the table lists live block slices of the lengths the syscall derives from
+            // k and each block's columns (asserted above); every other pointer is a live slice of
+            // the length the syscall derives from k and
             // n (asserted above), and `rng`/`token` are writable; the syscall checks each
             // against the VM memory map.
             let rc = unsafe { sol_infer_classify_i8(args.as_ptr()) };
@@ -563,14 +577,50 @@ fn borrow_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u8], n: u
     Ok(out)
 }
 
-/// The blob's parts as slices: the model account's, then each part account's.
-fn part_slices<'x>(first: &'x [u8], parts: &'x [core::cell::Ref<'_, &mut [u8]>]) -> ([&'x [u8]; MAX_PARTS], usize) {
-    let mut slices = [&[][..]; MAX_PARTS];
-    slices[0] = first;
-    for (i, p) in parts.iter().enumerate() {
-        slices[i + 1] = &p[PART_HEADER..];
+/// The blob's parts as slices: the model account's, then each part account's. (A Vec: with up
+/// to 64 parts, an array would crowd the program's 4 KB stack frames.)
+fn part_slices<'x>(first: &'x [u8], parts: &'x [core::cell::Ref<'_, &mut [u8]>]) -> (Vec<&'x [u8]>, usize) {
+    let mut slices = Vec::with_capacity(parts.len() + 1);
+    slices.push(first);
+    for p in parts {
+        slices.push(&p[PART_HEADER..]);
     }
-    (slices, parts.len() + 1)
+    let n = slices.len();
+    (slices, n)
+}
+
+/// The parts a Step brought, with where each starts in the blob: any of the model's parts, in
+/// any order, each checked against the model's part table and its own header. A Step brings
+/// only what its next units need: a big model doesn't fit one transaction (64 MiB of accounts).
+fn borrow_present_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u8], n: usize, accounts: &'b [AccountInfo<'_>]) -> Result<Vec<(usize, core::cell::Ref<'b, &'b mut [u8]>)>, ProgramError> {
+    let mut out = Vec::with_capacity(accounts.len());
+    for a in accounts {
+        if a.owner != program_id {
+            return Err(LlmError::WrongPart.into());
+        }
+        let d = a.try_borrow_data()?;
+        let ok = d.len() >= PART_HEADER && d[0..4] == PART_MAGIC && &d[ph::MODEL..ph::MODEL + 32] == model.as_ref();
+        let i = if ok { rd_u32(&d, ph::INDEX) as usize } else { 0 };
+        if !ok || i == 0 || i >= n || table_key(model_data, i) != a.key.as_ref() || d.len() != PART_HEADER + rd_u32(&d, ph::LEN) as usize {
+            return Err(LlmError::WrongPart.into());
+        }
+        out.push((rd_u32(&d, ph::START) as usize, d));
+    }
+    Ok(out)
+}
+
+/// Whether the next unit's regions are in the parts this transaction brought: the layer and
+/// the RoPE table (and, for a position's first layer, its token's classifier block), or for a
+/// generating position the whole classifier and the vocabulary.
+fn unit_ready(m: &Model, ss: &Session, pos: usize, layer: usize) -> bool {
+    if ss.done() != 0 {
+        return true;
+    }
+    if layer < m.cfg.n_layers {
+        m.has_layer(layer) && (layer != 0 || m.has_embedding(ss.token(pos)))
+    } else {
+        pos + 1 < ss.n_prompt() || m.has_classifier()
+    }
 }
 
 /// The config of a finalized model (its header is at the start of the first part).
@@ -844,19 +894,18 @@ fn seal_model(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Progra
             if done < n_chunks {
                 // h = SHA-256(h ‖ chunk), the chunk gathered from whichever parts hold it.
                 let (a, b) = (done * SEAL_HASH_CHUNK, ((done + 1) * SEAL_HASH_CHUNK).min(blob_len));
-                let mut pieces: [&[u8]; MAX_PARTS + 1] = [&[]; MAX_PARTS + 1];
-                pieces[0] = &h;
-                let (mut k, mut start) = (1, 0);
+                let mut pieces: Vec<&[u8]> = Vec::with_capacity(4);
+                pieces.push(&h);
+                let mut start = 0;
                 for sl in &slices[..n] {
                     let end = start + sl.len();
                     let (lo, hi) = (a.max(start), b.min(end));
                     if lo < hi {
-                        pieces[k] = &sl[lo - start..hi - start];
-                        k += 1;
+                        pieces.push(&sl[lo - start..hi - start]);
                     }
                     start = end;
                 }
-                h = solana_sha256_hasher::hashv(&pieces[..k]).to_bytes();
+                h = solana_sha256_hasher::hashv(&pieces).to_bytes();
             } else {
                 let j = done - n_chunks;
                 m.check_vocab(j * SEAL_VOCAB_BATCH, (j + 1) * SEAL_VOCAB_BATCH).map_err(|_| LlmError::BadModel)?;
@@ -933,9 +982,13 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     if state != STATE_FINAL {
         return Err(LlmError::NotFinal.into());
     }
-    let refs = borrow_parts(program_id, model.key, &model_data, n, parts)?;
-    let (slices, n) = part_slices(first_part(&model_data, blob_len, n)?, &refs);
-    let parsed = Model::parse_final_parts(&slices[..n]).map_err(|_| LlmError::BadModel)?;
+    let refs = borrow_present_parts(program_id, model.key, &model_data, n, parts)?;
+    let mut present: Vec<(usize, &[u8])> = Vec::with_capacity(refs.len() + 1);
+    present.push((0, first_part(&model_data, blob_len, n)?));
+    for (start, r) in &refs {
+        present.push((*start, &r[PART_HEADER..]));
+    }
+    let parsed = Model::parse_present(present, blob_len).map_err(|_| LlmError::BadModel)?;
     let mut data = session.try_borrow_mut_data()?;
     let body = data.get_mut(SESSION_PREFIX..).ok_or(LlmError::BadSession)?;
     if Session::tag(body) != Some(model.key.as_ref()) {
@@ -962,6 +1015,10 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
         let (pos, layer) = (ss.pos(), ss.layer());
         // The first unit always runs: a transaction has to make progress.
         if !budget.fits(pos, layer) && units > 0 {
+            break;
+        }
+        // A unit whose parts this transaction didn't bring waits for the next one.
+        if !unit_ready(&parsed, &ss, pos, layer) {
             break;
         }
         match step_probed(&parsed, &mut ss, &mut s, &mut kernel, &mut probe) {

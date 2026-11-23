@@ -7,6 +7,8 @@
 //! - [`forward`]: the forward pass, one layer (or the classifier) per call.
 #![no_std]
 
+// Models in many parts are tracked on the heap (the program brings an allocator).
+extern crate alloc;
 #[cfg(any(feature = "host", test))]
 extern crate std;
 

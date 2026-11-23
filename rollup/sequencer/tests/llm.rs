@@ -966,12 +966,21 @@ fn llm_parts_are_checked() {
         [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 4, &[&1u16.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), a)]
     };
     const WRONG_PART: u32 = 0x4c0c;
+    let pos = |e: &Env| u32::from_le_bytes(e.rollup.get_account(&session.pubkey()).unwrap().data()[SESSION_PREFIX + 8..SESSION_PREFIX + 12].try_into().unwrap());
+    let layer = |e: &Env| u32::from_le_bytes(e.rollup.get_account(&session.pubkey()).unwrap().data()[SESSION_PREFIX + 12..SESSION_PREFIX + 16].try_into().unwrap());
+    // A Step brings only the parts its next units need (a big model doesn't fit one
+    // transaction). With none, it runs what the model account alone holds, then stops: no
+    // error, and nothing past the first missing region.
+    let before = (pos(&p.env), layer(&p.env));
     let ixs = step(vec![]);
-    assert!(failed_with(&one(&ixs, &[], &mut p.env), WRONG_PART), "no parts");
+    assert_ok(&one(&ixs, &[], &mut p.env), 0);
+    assert_eq!((pos(&p.env), layer(&p.env)), before, "the first layer isn't in the model account, so nothing ran");
+    // Any order works: each part says where it starts.
     let mut swapped = keys.clone();
     swapped.reverse();
     let ixs = step(swapped);
-    assert!(failed_with(&one(&ixs, &[], &mut p.env), WRONG_PART), "parts out of order");
+    assert_ok(&one(&ixs, &[], &mut p.env), 0);
+    assert!((pos(&p.env), layer(&p.env)) != before, "with every part, the unit ran");
     // A copy of a part, owned by the program but not in the model's part table.
     let fake = keypair(60);
     let real = p.env.rollup.get_account(&keys[0]).unwrap();
