@@ -59,6 +59,10 @@
 //!   token, or at its limit), and the model writes again, up to `max_new` new tokens (0: no
 //!   limit). The cache stays: only the new tokens are computed. A turn that ended on its
 //!   end-of-turn token doesn't keep that token, so a chat format's turn starts with it.
+//! - `10` Rewind `[n_tokens u32]`: accounts `[session w, model, authority s]`. The session's
+//!   authority takes a session whose turn is over back to its first `n_tokens` tokens, keeping
+//!   their cache, so the next Append continues from there (a turn written again, or a new
+//!   chapter after a prompt that stays). The cache needs no change.
 //! - `5` CloseModel: accounts `[model w, authority s, recipient w, part 1 w, …]`. Loading or
 //!   sealing only: returns the deposits of an upload that won't be finished (every part too).
 //!   A finalized model stays locked for good.
@@ -748,6 +752,7 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
         7 => seal_model(program_id, accounts, rest),
         8 => append(program_id, accounts, rest),
         9 => start_session_with(program_id, accounts, rest),
+        10 => rewind(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -1051,15 +1056,14 @@ fn begin_session(program_id: &Pubkey, accounts: &[AccountInfo], shape: SessionSh
     Ok(())
 }
 
-fn append(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+/// Append and Rewind: `f` on the session's head, for its authority.
+fn with_own_session(program_id: &Pubkey, accounts: &[AccountInfo], f: impl FnOnce(&mut Session) -> Result<(), LlmError>) -> ProgramResult {
     let [session, model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(session, program_id)?;
     if model.owner != program_id {
         return Err(LlmError::WrongOwner.into());
     }
     signer(authority)?;
-    let max_new = u16_at(d, 0)? as usize;
-    let tokens = tokens_of(&d[2..])?;
     let model_data = model.try_borrow_data()?;
     let cfg = final_cfg(&model_data)?;
     let mut data = session.try_borrow_mut_data()?;
@@ -1071,8 +1075,19 @@ fn append(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramRes
         return Err(LlmError::WrongAuthority.into());
     }
     let mut ss = Session::open_parts(cfg, body, Vec::new()).map_err(|_| LlmError::BadSession)?;
-    ss.append(&tokens, max_new).map_err(|_| LlmError::NotAppendable)?;
+    f(&mut ss)?;
     Ok(())
+}
+
+fn append(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+    let max_new = u16_at(d, 0)? as usize;
+    let tokens = tokens_of(&d[2..])?;
+    with_own_session(program_id, accounts, |ss| ss.append(&tokens, max_new).map_err(|_| LlmError::NotAppendable))
+}
+
+fn rewind(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+    let n = u32_at(d, 0)? as usize;
+    with_own_session(program_id, accounts, |ss| ss.rewind(n).map_err(|_| LlmError::NotAppendable))
 }
 
 fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {

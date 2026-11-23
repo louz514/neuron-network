@@ -1135,6 +1135,139 @@ fn judge_on_the_rollup_matches_the_host() {
 
 // ---- a big model: SmolLM2-360M-Instruct -------------------------------------------------
 
+/// A story session: the head account and its cache parts at their seeded addresses, started
+/// with StartSessionWith.
+fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Config, max_seq: usize, part_layers: usize, max_new: usize, sampling: Sampling, prompt: &[u16]) -> Vec<Pubkey> {
+    let lay = SessionLayout::new(cfg, max_seq).unwrap();
+    let head = SESSION_PREFIX + lay.head_len(part_layers);
+    let keys: Vec<Pubkey> = (0..lay.n_kv_parts(cfg, part_layers)).map(|j| Pubkey::create_with_seed(&session.pubkey(), &format!("kv{j}"), &e.program).unwrap()).collect();
+    let mut ixs = vec![create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(head), head as u64, &e.program)];
+    for (j, k) in keys.iter().enumerate() {
+        let len = KV_PART_HEADER + lay.kv_part(cfg, part_layers, j).1;
+        ixs.push(solana_system_interface::instruction::create_account_with_seed(&e.payer.pubkey(), k, &session.pubkey(), &format!("kv{j}"), Rent::default().minimum_balance(len), len as u64, &e.program));
+    }
+    let mut body: Vec<u8> = [max_seq as u16, part_layers as u16, max_new as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
+    body.extend_from_slice(&sampling.temp_q16.to_le_bytes());
+    body.extend_from_slice(&sampling.min_p_q16.to_le_bytes());
+    body.extend_from_slice(&sampling.seed.to_le_bytes());
+    body.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
+    let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
+    accts.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
+    ixs.push(ix(e.program, 9, &body, accts));
+    assert_ok(&one(&ixs, &[session], e), 0);
+    keys
+}
+
+/// Steps a story session (bringing every cache part) until its turn is over; returns the
+/// tokens it holds after `from`.
+fn story_turn(e: &mut Env, session: &Pubkey, kv: &[Pubkey], cfg: &neuron_llm_core::layout::Config, from: usize) -> Vec<u32> {
+    let mut accts = vec![AccountMeta::new(*session, false), AccountMeta::new_readonly(e.model.pubkey(), false)];
+    accts.extend(kv.iter().map(|k| AccountMeta::new(*k, false)));
+    for i in 0u32.. {
+        let body = e.rollup.get_account(session).unwrap().data()[SESSION_PREFIX..SESSION_PREFIX + 96].to_vec();
+        if u32::from_le_bytes(body[24..28].try_into().unwrap()) != 0 {
+            break;
+        }
+        assert!(i < 500, "runaway");
+        let step = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes(), &i.to_le_bytes()].concat(), accts.clone())];
+        assert_ok(&one(&step, &[], e), 0);
+    }
+    let acct = e.rollup.get_account(session).unwrap();
+    let body = &acct.data()[SESSION_PREFIX..];
+    let lay = SessionLayout::new(cfg, u32::from_le_bytes(body[4..8].try_into().unwrap()) as usize).unwrap();
+    let n = u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize;
+    (from..n).map(|i| u16::from_le_bytes([body[lay.tokens + 2 * i], body[lay.tokens + 2 * i + 1]]) as u32).collect()
+}
+
+/// A story session on the rollup: the cache in parts at seeded addresses, a turn limit, turns
+/// appended and one rewound and written again, each matching the host doing the same. Only the
+/// session's authority may append or rewind, and a cache part must be the session's own.
+#[test]
+fn llm_story_session_append_and_rewind() {
+    use neuron_llm_core::{
+        forward::{step, Scratch, Step},
+        layout::{Session, SessionShape},
+    };
+    const WRONG_AUTHORITY: u32 = 0x4c03;
+    const WRONG_KV_PART: u32 = 0x4c0e;
+    const NOT_APPENDABLE: u32 = 0x4c0f;
+    let blob = model_blob();
+    let (mut e, _) = setup("rollup/target/deploy/neuron_llm_rollup.so", &blob);
+    let model = Model::parse(&blob).unwrap();
+    let cfg = model.cfg;
+    let (max_seq, part_layers, max_new) = (128usize, 2usize, 10usize);
+    let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 5 };
+    let prompt: Vec<u16> = vec![1, 403, 407, 261];
+    let session = keypair(11);
+    let kv = start_story(&mut e, &session, &cfg, max_seq, part_layers, max_new, sampling, &prompt);
+    assert_eq!(kv.len(), 3);
+
+    let lay = SessionLayout::new(&cfg, max_seq).unwrap();
+    let mut host = vec![0u8; lay.len];
+    let mut hs = Session::init_with(cfg, &mut host, SessionShape { max_seq, part_layers: 0, max_new }, &prompt, sampling, &e.model.pubkey().to_bytes()).unwrap();
+    let (ni, nb) = Scratch::sizes(&cfg, max_seq);
+    let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
+    let mut scratch = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);
+    let mut host_turn = |hs: &mut Session| -> Vec<u32> {
+        let mut out = vec![];
+        loop {
+            match step(&model, hs, &mut scratch, &mut Reference) {
+                Step::Done => return out,
+                Step::Token(t) => out.push(t),
+                _ => {}
+            }
+        }
+    };
+    let own = |e: &Env, tag: u8, body: Vec<u8>, who: &Pubkey| ix(e.program, tag, &body, vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(*who, true)]);
+    let append_body = |tokens: &[u16]| -> Vec<u8> { [&(max_new as u16).to_le_bytes()[..], &tokens.iter().flat_map(|t| t.to_le_bytes()).collect::<Vec<u8>>()].concat() };
+
+    // Turn one, up to the limit.
+    let t1 = story_turn(&mut e, &session.pubkey(), &kv, &cfg, prompt.len());
+    assert_eq!(t1, host_turn(&mut hs));
+    assert_eq!(t1.len(), max_new);
+    let mut n = prompt.len() + t1.len();
+
+    // Turn two, appended.
+    let more: Vec<u16> = vec![400, 261];
+    let stranger = keypair(40);
+    e.rollup.airdrop(&stranger.pubkey(), SOL);
+    let wrong = own(&e, 8, append_body(&more), &stranger.pubkey());
+    assert!(failed_with(&one(&[wrong], &[&stranger], &mut e), WRONG_AUTHORITY));
+    assert_ok(&one(&[own(&e, 8, append_body(&more), &e.payer.pubkey())], &[], &mut e), 0);
+    assert!(failed_with(&one(&[own(&e, 8, append_body(&more), &e.payer.pubkey())], &[], &mut e), NOT_APPENDABLE), "not while a turn runs");
+    hs.append(&more, max_new).unwrap();
+    n += more.len();
+    let t2 = story_turn(&mut e, &session.pubkey(), &kv, &cfg, n);
+    assert_eq!(t2, host_turn(&mut hs));
+
+    // Rewound to before turn two and written again: a different draw from the same place.
+    let back = (prompt.len() + t1.len()) as u32;
+    let wrong = own(&e, 10, back.to_le_bytes().to_vec(), &stranger.pubkey());
+    assert!(failed_with(&one(&[wrong], &[&stranger], &mut e), WRONG_AUTHORITY));
+    assert_ok(&one(&[own(&e, 10, back.to_le_bytes().to_vec(), &e.payer.pubkey())], &[], &mut e), 0);
+    assert_ok(&one(&[own(&e, 8, append_body(&more), &e.payer.pubkey())], &[], &mut e), 0);
+    hs.rewind(back as usize).unwrap();
+    hs.append(&more, max_new).unwrap();
+    let t2b = story_turn(&mut e, &session.pubkey(), &kv, &cfg, n);
+    assert_eq!(t2b, host_turn(&mut hs));
+    assert_ne!(t2b, t2, "the generator moved on");
+
+    // Another session's cache part can't stand in for this one's.
+    let other = keypair(12);
+    assert_ok(&one(&[own(&e, 10, (prompt.len() as u32).to_le_bytes().to_vec(), &e.payer.pubkey())], &[], &mut e), 0);
+    assert_ok(&one(&[own(&e, 8, append_body(&more), &e.payer.pubkey())], &[], &mut e), 0);
+    let other_kv = start_story(&mut e, &other, &cfg, max_seq, part_layers, max_new, sampling, &prompt);
+    let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)];
+    accts.extend([AccountMeta::new(other_kv[0], false), AccountMeta::new(kv[1], false), AccountMeta::new(kv[2], false)]);
+    let step = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), accts)];
+    assert!(failed_with(&one(&step, &[], &mut e), WRONG_KV_PART));
+
+    // Closing the session closes its cache parts too.
+    let close = ix(e.program, 6, &[], [vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true), AccountMeta::new(stranger.pubkey(), false)], kv.iter().map(|k| AccountMeta::new(*k, false)).collect()].concat());
+    assert_ok(&one(&[close], &[], &mut e), 0);
+    assert!(is_gone(&e, &session.pubkey()) && kv.iter().all(|k| is_gone(&e, k)));
+}
+
 /// Puts a finalized model straight into the chain's state, the way a model is set at genesis
 /// (`neuron_sequencer::models`). Returns the part accounts' keys.
 fn place_model(e: &mut Env, blob: &[u8], lens: &[usize]) -> Vec<Pubkey> {

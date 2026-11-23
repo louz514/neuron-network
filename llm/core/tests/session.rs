@@ -148,3 +148,30 @@ fn cache_parts_are_checked() {
     assert!(Session::open_parts(c, &mut head, vec![(0, &mut short[..])]).is_err(), "wrong size");
     assert!(Session::open(c, &mut vec![0u8; lay.len][..]).is_err(), "not a session");
 }
+
+/// Rewinding to an earlier token and appending again computes what a fresh session over that
+/// text would: a retried turn, or a new chapter after a prompt that is kept.
+#[test]
+fn a_rewound_session_continues_like_a_fresh_one() {
+    let Some(blob) = blob() else { return eprintln!("no weights; skipped") };
+    let model = Model::parse(&blob).unwrap();
+    let max_seq = 256;
+    let p1: Vec<u16> = vec![1, 403, 407, 261];
+    let (mut buf, t1, _) = fresh(&model, max_seq, &p1, 12);
+    let mut ss = Session::open(model.cfg, &mut buf).unwrap();
+    assert!(ss.rewind(p1.len() + t1.len() + 1).is_err(), "the last token isn't through the layers yet");
+    // Keep the prompt and the first three tokens of the turn, then a new turn.
+    ss.rewind(p1.len() + 3).unwrap();
+    assert!(ss.rewind(0).is_err());
+    let more: Vec<u16> = vec![400, 261];
+    ss.append(&more, 10).unwrap();
+    let t2 = run(&model, &mut ss);
+    let whole: Vec<u16> = p1.iter().copied().chain(t1[..3].iter().map(|&t| t as u16)).chain(more.iter().copied()).collect();
+    assert_eq!(t2, fresh(&model, max_seq, &whole, 10).1);
+    // Back to the prompt alone.
+    ss.rewind(p1.len()).unwrap();
+    ss.append(&more, 10).unwrap();
+    let t3 = run(&model, &mut ss);
+    let whole: Vec<u16> = p1.iter().copied().chain(more.iter().copied()).collect();
+    assert_eq!(t3, fresh(&model, max_seq, &whole, 10).1);
+}

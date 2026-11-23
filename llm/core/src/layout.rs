@@ -751,6 +751,31 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Takes a finished session back to its first `n` tokens, as if its turn had ended right
+    /// after them, so [`Session::append`] continues from there: a turn written again, or a
+    /// new chapter after a prompt that stays. The cache needs no change (a position's entries
+    /// are written before they are read), so `n` can be any count whose last token has been
+    /// through the layers. The sampling generator keeps its state: a rewritten turn draws
+    /// differently.
+    pub fn rewind(&mut self, n: usize) -> Result<(), Error> {
+        if self.done() == DONE_NO {
+            return Err(Error::BadSession);
+        }
+        // Positions whose cache entries are written.
+        let (pos, layer) = (self.pos(), self.layer());
+        let cached = if layer >= self.cfg.n_layers { pos + 1 } else { pos };
+        if n == 0 || n > cached {
+            return Err(Error::BadPrompt);
+        }
+        self.set_n_tokens(n);
+        self.set(h::N_PROMPT, n);
+        self.set_pos(n - 1);
+        self.set_layer(self.cfg.n_layers);
+        self.set(h::STOP_AT, 0);
+        self.set_done(DONE_EOS);
+        Ok(())
+    }
+
     /// The token count at which the session stops (0: none).
     pub fn stop_at(&self) -> usize {
         self.get(h::STOP_AT)
