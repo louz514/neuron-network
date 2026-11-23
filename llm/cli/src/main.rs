@@ -161,6 +161,42 @@ const EVAL_SEEDS: [u64; 3] = [1, 2, 3];
 const EVAL_TEMP: f64 = 0.8;
 const EVAL_MIN_P: f64 = 0.1;
 
+/// Bits per byte on held-out texts.
+struct Measured {
+    file: String,
+    texts: usize,
+    max_chars: usize,
+    bytes: usize,
+    tokens: usize,
+    int_bpb: f64,
+    float_bpb: Option<f64>,
+}
+
+/// Bits per byte on the first `n` texts of `file` (in llm/weights, separated by
+/// <|endoftext|>) that are at most `max_chars` long: the integer path, and float beside it.
+fn measure(file: &str, n: usize, max_chars: usize, blob: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer, no_float: bool) -> Measured {
+    let model = Model::parse(blob).unwrap();
+    let text = String::from_utf8_lossy(&read(&weights(file))).into_owned();
+    let texts: Vec<&str> = text.split("<|endoftext|>").map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= max_chars).take(n).collect();
+    assert_eq!(texts.len(), n, "not enough held-out texts in {file}");
+    let toks: Vec<Vec<u16>> = texts.iter().map(|s| tok.encode(s, true).into_iter().map(|t| t as u16).collect()).collect();
+    if let Some(t) = toks.iter().find(|t| t.len() >= model.cfg.seq_len) {
+        panic!("a text in {file} is {} tokens, past this model's context of {}; lower the character limit", t.len(), model.cfg.seq_len);
+    }
+    let bytes: usize = toks.iter().map(|t| decode(&model, t[0] as u32, &t[1..].iter().map(|&x| x as u32).collect::<Vec<_>>()).len()).sum();
+    let tokens: usize = toks.iter().map(|t| t.len() - 1).sum();
+    let t0 = Instant::now();
+    let int_total: f64 = par_map(&toks, |t| int_bits(blob, t, &mut Packed)).iter().sum();
+    eprintln!("{file}, integer path: {:.1} s", t0.elapsed().as_secs_f64());
+    let float_bpb = (!no_float).then(|| {
+        let t0 = Instant::now();
+        let f: f64 = par_map(&toks, |t| float_bits(ck, t)).iter().sum();
+        eprintln!("{file}, float reference: {:.1} s", t0.elapsed().as_secs_f64());
+        f / bytes as f64
+    });
+    Measured { file: file.into(), texts: n, max_chars, bytes, tokens, int_bpb: int_total / bytes as f64, float_bpb }
+}
+
 /// The scorecard: held-out bits per byte (integer path, and float beside it) and what the
 /// model's own stories look like. Writes llm/scorecard/<model>.json.
 fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer) {
@@ -171,38 +207,13 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
     let params = s.vocab * s.dim + s.n_layers * (2 * s.dim + 2 * s.dim * s.dim + 2 * s.dim * kv + 3 * s.dim * s.hidden) + s.dim;
 
     // Held-out text: the first N stories of TinyStories' official validation split that are at
-    // most --max-chars long, so the same stories fit every model's context.
-    let n_stories: usize = a.num("--stories", 300);
-    let max_chars: usize = a.num("--max-chars", 700);
-    let text = String::from_utf8_lossy(&read(&weights("TinyStories-valid.txt"))).into_owned();
-    let stories: Vec<&str> = text
-        .split("<|endoftext|>")
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= max_chars)
-        .take(n_stories)
-        .collect();
-    assert_eq!(stories.len(), n_stories, "not enough held-out stories");
-    let toks: Vec<Vec<u16>> = stories.iter().map(|s| tok.encode(s, true).into_iter().map(|t| t as u16).collect()).collect();
-    if let Some(t) = toks.iter().find(|t| t.len() >= cfg.seq_len) {
-        panic!("a held-out story is {} tokens, past this model's context of {}; lower --max-chars", t.len(), cfg.seq_len);
-    }
-    let bytes: usize = toks
-        .iter()
-        .map(|t| decode(&model, t[0] as u32, &t[1..].iter().map(|&x| x as u32).collect::<Vec<_>>()).len())
-        .sum();
-    let n_tokens: usize = toks.iter().map(|t| t.len() - 1).sum();
-    let t0 = Instant::now();
-    let int_total: f64 = par_map(&toks, |t| int_bits(&blob, t, &mut Packed)).iter().sum();
-    eprintln!("held-out, integer path: {:.1} s", t0.elapsed().as_secs_f64());
-    let float_total = if a.0.iter().any(|x| x == "--no-float") {
-        None
-    } else {
-        let t0 = Instant::now();
-        let f: f64 = par_map(&toks, |t| float_bits(ck, t)).iter().sum();
-        eprintln!("held-out, float reference: {:.1} s", t0.elapsed().as_secs_f64());
-        Some(f)
-    };
-
+    // most --max-chars long, so the same stories fit every model's context. With --general FILE
+    // (in llm/weights, texts separated by <|endoftext|>), the same measurement on general
+    // English too.
+    let no_float = a.0.iter().any(|x| x == "--no-float");
+    let held = measure("TinyStories-valid.txt", a.num("--stories", 300), a.num("--max-chars", 700), &blob, ck, tok, no_float);
+    let (n_stories, max_chars, bytes, n_tokens) = (held.texts, held.max_chars, held.bytes, held.tokens);
+    let general = a.get("--general").map(|f| measure(f, a.num("--general-n", 200), a.num("--general-max-chars", 600), &blob, ck, tok, no_float));
     // Stories it writes: every prompt with every seed, at the terminal's settings.
     let max_seq = cfg.seq_len.min(256);
     let runs: Vec<(usize, u64)> = (0..EVAL_PROMPTS.len()).flat_map(|p| EVAL_SEEDS.iter().map(move |&s| (p, s))).collect();
@@ -222,15 +233,26 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
     let repeated = stats.iter().map(|s| s.repeated_4grams).sum::<f64>() / n;
     let words = stats.iter().map(|s| s.words).sum::<usize>() as f64 / n;
 
-    let int_bpb = int_total / bytes as f64;
-    let float_bpb = float_total.map(|f| f / bytes as f64);
+    let (int_bpb, float_bpb) = (held.int_bpb, held.float_bpb);
+    let general_json = general.as_ref().map_or("null".to_string(), |g| {
+        format!(
+            "{{\"source\": {}, \"texts\": {}, \"max_chars\": {}, \"bytes\": {}, \"tokens\": {}, \"int_bits_per_byte\": {:.4}, \"float_bits_per_byte\": {}}}",
+            json_str(&g.file),
+            g.texts,
+            g.max_chars,
+            g.bytes,
+            g.tokens,
+            g.int_bpb,
+            g.float_bpb.map(|f| format!("{f:.4}")).unwrap_or_else(|| "null".into())
+        )
+    });
     let samples: Vec<String> = written
         .iter()
         .filter(|(_, seed, _, _)| *seed == EVAL_SEEDS[0])
         .map(|(p, seed, t, _)| format!("    {{\"prompt\": {}, \"seed\": {seed}, \"text\": {}}}", json_str(EVAL_PROMPTS[*p]), json_str(t.trim_end())))
         .collect();
     let json = format!(
-        "{{\n  \"model\": {},\n  \"checkpoint_sha256\": \"{}\",\n  \"blob_sha256\": \"{}\",\n  \"blob_bytes\": {},\n  \"params\": {params},\n  \"config\": {{\"dim\": {}, \"hidden\": {}, \"layers\": {}, \"heads\": {}, \"kv_heads\": {}, \"vocab\": {}, \"context\": {}}},\n  \"held_out\": {{\"source\": \"TinyStories-valid.txt, the dataset's official validation split\", \"stories\": {n_stories}, \"max_chars\": {max_chars}, \"bytes\": {bytes}, \"tokens\": {n_tokens}, \"int_bits_per_byte\": {int_bpb:.4}, \"float_bits_per_byte\": {}}},\n  \"stories\": {{\"prompts\": {}, \"seeds\": {}, \"temp\": {EVAL_TEMP}, \"min_p\": {EVAL_MIN_P}, \"max_tokens\": {max_seq}, \"ended_on_their_own\": {ended:.4}, \"repeated_4grams\": {repeated:.4}, \"avg_words\": {words:.1}}},\n  \"samples\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"model\": {},\n  \"checkpoint_sha256\": \"{}\",\n  \"blob_sha256\": \"{}\",\n  \"blob_bytes\": {},\n  \"params\": {params},\n  \"config\": {{\"dim\": {}, \"hidden\": {}, \"layers\": {}, \"heads\": {}, \"kv_heads\": {}, \"vocab\": {}, \"context\": {}}},\n  \"held_out\": {{\"source\": \"TinyStories-valid.txt, the dataset's official validation split\", \"stories\": {n_stories}, \"max_chars\": {max_chars}, \"bytes\": {bytes}, \"tokens\": {n_tokens}, \"int_bits_per_byte\": {int_bpb:.4}, \"float_bits_per_byte\": {}}},\n  \"general\": {general_json},\n  \"stories\": {{\"prompts\": {}, \"seeds\": {}, \"temp\": {EVAL_TEMP}, \"min_p\": {EVAL_MIN_P}, \"max_tokens\": {max_seq}, \"ended_on_their_own\": {ended:.4}, \"repeated_4grams\": {repeated:.4}, \"avg_words\": {words:.1}}},\n  \"samples\": [\n{}\n  ]\n}}\n",
         json_str(name),
         sha256_hex(ck_bytes),
         sha256_hex(&blob),
@@ -253,6 +275,9 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
     std::fs::write(&out, json).unwrap();
     println!("{name}: {params} parameters, {} bytes on chain", blob.len());
     println!("  held-out ({n_stories} stories, {bytes} bytes): {int_bpb:.3} bits per byte on the integer path{}", float_bpb.map(|f| format!(", {f:.3} in float")).unwrap_or_default());
+    if let Some(g) = &general {
+        println!("  general English ({}, {} texts, {} bytes): {:.3} bits per byte on the integer path{}", g.file, g.texts, g.bytes, g.int_bpb, g.float_bpb.map(|f| format!(", {f:.3} in float")).unwrap_or_default());
+    }
     // Rounded half away from zero, like the scorecard table (llm/scorecard.cjs).
     println!("  its own stories ({} written): {}% ended on their own, {:.1}% repeated 4-word runs, {} words on average", stats.len(), (ended * 100.0).round(), repeated * 100.0, words.round());
     println!("  wrote {}", out.display());

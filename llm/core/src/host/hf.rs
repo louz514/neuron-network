@@ -115,7 +115,7 @@ pub fn load(dir: &Path, context: usize) -> Result<HfModel, String> {
     let rope_theta = cfg.get("rope_theta").and_then(Value::as_f64).unwrap_or(10000.0);
     let wcls = token_embedding.clone();
     Ok(HfModel {
-        ck: Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls, rope_theta, bos },
+        ck: Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls, rope_theta, bos, eos },
         max_positions,
         eos,
     })

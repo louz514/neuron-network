@@ -17,6 +17,9 @@ pub struct Bpe {
     pieces: Vec<Vec<u8>>,
     byte_char: [char; 256],
     bos: u32,
+    /// Added tokens (`<|im_start|>` and the like) by their text, longest first: in text to
+    /// encode they're one token each, never split.
+    specials: Vec<(String, u32)>,
     /// Pieces already encoded (stories repeat their words).
     cache: Mutex<HashMap<String, Vec<u32>>>,
 }
@@ -72,6 +75,8 @@ impl Bpe {
             };
             ranks.insert((a, b), i);
         }
+        let mut specials: Vec<(String, u32)> = special.iter().map(|(&id, s)| (s.clone(), id)).collect();
+        specials.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.1.cmp(&b.1)));
         let n = vocab.values().copied().max().map_or(0, |m| m as usize + 1);
         let mut pieces = std::vec![Vec::new(); n];
         for (s, &id) in &vocab {
@@ -80,7 +85,7 @@ impl Bpe {
                 None => s.chars().map(|c| char_byte.get(&c).copied().unwrap_or(b'?')).collect(),
             };
         }
-        Ok(Bpe { vocab, ranks, pieces, byte_char, bos, cache: Mutex::new(HashMap::new()) })
+        Ok(Bpe { vocab, ranks, pieces, byte_char, bos, specials, cache: Mutex::new(HashMap::new()) })
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -189,8 +194,27 @@ fn gpt2_split<'a>(s: &'a str, out: &mut Vec<&'a str>) {
 impl TextTokenizer for Bpe {
     fn encode(&self, text: &str, bos: bool) -> Vec<u32> {
         let mut ids = if bos { std::vec![self.bos] } else { Vec::new() };
-        for piece in split(text) {
-            ids.extend(self.encode_piece(piece));
+        // Added tokens first (a chat template's <|im_start|>), then ordinary text between them.
+        let mut rest = text;
+        while !rest.is_empty() {
+            let next = self.specials.iter().filter_map(|(s, id)| rest.find(s.as_str()).map(|at| (at, s.len(), *id))).min_by_key(|&(at, len, _)| (at, std::cmp::Reverse(len)));
+            let (plain, after) = match next {
+                Some((at, len, id)) => {
+                    let (plain, tail) = rest.split_at(at);
+                    for piece in split(plain) {
+                        ids.extend(self.encode_piece(piece));
+                    }
+                    ids.push(id);
+                    (None, &tail[len..])
+                }
+                None => (Some(rest), ""),
+            };
+            if let Some(p) = plain {
+                for piece in split(p) {
+                    ids.extend(self.encode_piece(piece));
+                }
+            }
+            rest = after;
         }
         ids
     }

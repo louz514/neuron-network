@@ -105,7 +105,7 @@ pub fn step_probed<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut
         ss.load_x(s.x);
         p.mark("load x");
         let next = classify(model, ss, s, mm, p);
-        if next == cfg.bos {
+        if cfg.ends(next) {
             // BOS marks the end of a story.
             ss.set_done(DONE_EOS);
             return Step::Done;

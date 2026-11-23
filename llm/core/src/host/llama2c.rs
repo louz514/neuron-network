@@ -44,6 +44,8 @@ pub struct Checkpoint {
     pub rope_theta: f64,
     /// The token that starts a text and, generated, ends it.
     pub bos: u32,
+    /// The token that ends a text: `bos` again, or an instruction-tuned model's end of turn.
+    pub eos: u32,
 }
 
 impl Checkpoint {
@@ -97,6 +99,6 @@ impl Checkpoint {
         take(shape.seq_len * hs / 2)?; // freq_cis_real (unused: RoPE is recomputed)
         take(shape.seq_len * hs / 2)?; // freq_cis_imag
         let wcls = if shared { token_embedding.clone() } else { take(v * d)? };
-        Ok(Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls, rope_theta: 10000.0, bos: super::tokenizer::BOS })
+        Ok(Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls, rope_theta: 10000.0, bos: super::tokenizer::BOS, eos: super::tokenizer::BOS })
     }
 }

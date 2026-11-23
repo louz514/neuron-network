@@ -157,7 +157,7 @@ pub fn generate(ck: &Checkpoint, prompt: &[u32], steps: usize) -> Vec<u32> {
         let logits = m.forward(token, pos);
         let next = if pos < prompt.len() - 1 { prompt[pos + 1] } else { argmax(&logits) };
         pos += 1;
-        if next == ck.bos {
+        if next == ck.bos || next == ck.eos {
             break;
         }
         if pos >= prompt.len() {

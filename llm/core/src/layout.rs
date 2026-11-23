@@ -41,9 +41,17 @@ pub struct Config {
     /// round(2³² / (127² · √head_size)): turns an int8 q·k dot product into a Q16 score.
     pub attn_mult: i32,
     pub bos: u32,
+    /// A second token that ends a text (an instruction-tuned model's end of turn), or 0 for
+    /// none: the start token alone ends it. Blobs written before this field have 0 here.
+    pub eos: u32,
 }
 
 impl Config {
+    /// Whether `tok` ends a text: the start token, or the end token if the model has one.
+    pub fn ends(&self, tok: u32) -> bool {
+        tok == self.bos || (self.eos != 0 && tok == self.eos)
+    }
+
     pub fn head_size(&self) -> usize {
         self.dim / self.n_heads
     }
@@ -73,6 +81,7 @@ impl Config {
             && self.seq_len > 0
             && self.seq_len <= 4096
             && (self.bos as usize) < self.vocab
+            && (self.eos as usize) < self.vocab
             && self.attn_mult > 0;
         if ok {
             Ok(())
@@ -99,6 +108,7 @@ impl Config {
             seq_len: u(28),
             attn_mult: rd_u32(b, 32) as i32,
             bos: rd_u32(b, 36),
+            eos: rd_u32(b, 40),
         };
         cfg.validate()?;
         Ok(cfg)
@@ -119,6 +129,7 @@ impl Config {
         }
         wr_u32(b, 32, self.attn_mult as u32);
         wr_u32(b, 36, self.bos);
+        wr_u32(b, 40, self.eos);
     }
 }
 

@@ -55,6 +55,8 @@ pub fn config_of(ck: &Checkpoint) -> Config {
         seq_len: s.seq_len,
         attn_mult: (4294967296.0 / (Q8_SQ as f64 * hs.sqrt())).round() as i32,
         bos: ck.bos,
+        // 0 means "the start token ends a text too" (llama2.c's models, SmolLM2's base).
+        eos: if ck.eos == ck.bos { 0 } else { ck.eos },
     }
 }
 
