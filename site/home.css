@@ -552,3 +552,42 @@ main, .foot { position: relative; }
 @media (max-width: 999px), (max-height: 699px) { .journey .zoom__pin { align-items: stretch; } .journey .zoom__stage { align-self: stretch; } }
 @media (max-width: 999px), (max-height: 699px) { .journey__down { display: none; } }
 #hero-title:focus { outline: none; }
+.zoom__hud { transition: opacity 180ms ease; }
+.zoom__hud.is-swapping { opacity: 0; }
+@media (min-width: 1000px) and (min-height: 700px) { .journey__steps { max-width: 26.5rem; } }
+/* shortened with the zoom into the numbers (every other beat keeps its scroll distance) */
+.journey { height: calc(679.9vh - 15px); }
+@media (max-width: 999px), (max-height: 699px) { .journey { height: calc(615.4vh - 15px); } }
+
+/* ----- The pointer: the active step points at its part of the scene (zoom.js) ----- */
+.zoom__n { display: flex; align-items: center; gap: 10px; }
+.zoom__num { display: inline-grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1px solid currentColor; font: 600 11px/1 var(--font-mono); letter-spacing: 0; transition: background-color 300ms var(--ease), color 300ms var(--ease), border-color 300ms var(--ease); }
+.zoom__levels li.is-on .zoom__num { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-background); }
+.zoom__n::after { content: ""; flex: 1; height: 1px; margin-right: -6px; background: rgba(232, 140, 203, 0.55); transform: scaleX(0); transform-origin: left; transition: transform 450ms var(--ease); }
+.zoom.is-wide .zoom__levels li.is-on .zoom__n::after { transform: scaleX(1); }
+.zoom__pointer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; z-index: 3; opacity: 0; transition: opacity 300ms ease; }
+.zoom__pointer path { fill: none; stroke: rgba(232, 140, 203, 0.7); stroke-width: 1; stroke-dasharray: 1; stroke-dashoffset: 0; transition: stroke-dashoffset 650ms cubic-bezier(0.2, 0.7, 0.2, 1) 150ms; }
+.zp-ring { fill: rgba(11, 10, 15, 0.35); stroke: var(--color-primary); stroke-width: 1.5; }
+.zp-dot { fill: var(--color-text-primary); }
+.zp-pulse { fill: none; stroke: var(--color-primary); stroke-width: 1; transform-box: fill-box; transform-origin: center; animation: zp-pulse 1.8s ease-out infinite; }
+@keyframes zp-pulse { from { transform: scale(1); opacity: 0.7; } to { transform: scale(2.6); opacity: 0; } }
+.zp-badge circle { fill: var(--color-primary); }
+.zp-badge text { fill: var(--color-background); font: 700 11px var(--font-mono); text-anchor: middle; dominant-baseline: central; }
+.zoom.is-still .zoom__pointer { display: none; }
+@media (prefers-reduced-motion: reduce) { .zp-pulse { animation: none; opacity: 0; } .zoom__pointer path { transition: none; } }
+.zoom__pointer .zp-halo { stroke: rgba(11, 10, 15, 0.7); stroke-width: 4; }
+.zoom__n::after { content: none; }
+.zp-start { fill: var(--color-primary); }
+
+/* Only the step that's on screen shows: the steps share one place under the heading, and the
+   next fades in as the last fades out. The bar of ticks shows where you are in the five. */
+.zoom .zoom__levels { display: grid; }
+.zoom .zoom__levels > li { grid-area: 1 / 1; display: block; opacity: 0; visibility: hidden; transform: translateY(10px);
+  transition: opacity 400ms var(--ease), transform 400ms var(--ease), visibility 0s linear 400ms; }
+.zoom .zoom__levels > li.is-on { opacity: 1; visibility: visible; transform: none;
+  transition: opacity 500ms var(--ease) 150ms, transform 500ms var(--ease) 150ms, visibility 0s; }
+.zoom.is-still .zoom__levels { display: block; }
+.zoom.is-still .zoom__levels > li { opacity: 1; visibility: visible; transform: none; margin-bottom: var(--space-4); }
+.zoom__levels li > p:last-child { color: var(--color-text-primary); }
+.zoom .zoom__levels > li, .zoom .zoom__levels > li.is-on { transition: none; }
+.zoom__pointer, .zoom__pointer path { transition: none; }

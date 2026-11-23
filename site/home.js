@@ -213,16 +213,28 @@
       return li;
     };
 
+    // Connecting. While the terminal service restarts (a deploy), the site's proxy answers /feed
+    // with an error, and a browser's EventSource then gives up for good; so when it's closed we
+    // open a new one after a pause, passing the last event id (?last=), and the driver carries
+    // on from there. A hello for the same run with resume: true means "carry on": keep the
+    // panel. A new run, or a driver that can't resume, starts the panel fresh.
     const local = ["localhost", "127.0.0.1"].includes(location.hostname);
-    const es = new EventSource(local ? "http://127.0.0.1:4174/feed" : "/feed");
-    const giveUp = setTimeout(() => { if (!connected) es.close(); }, 10000);
-    let started = false;
-    es.onmessage = (m) => {
+    const FEED = local ? "http://127.0.0.1:4174/feed" : "/feed";
+    let es = null, run = null, lastId = "", started = false, retry = 0;
+    const giveUp = setTimeout(() => { if (!connected && es) es.close(); }, 10000);
+    const onMessage = (m) => {
+      if (m.lastEventId) lastId = m.lastEventId;
       const ev = JSON.parse(m.data);
+      retry = 0;
       if (!connected) {
         connected = true;
         clearTimeout(giveUp);
         setTimeout(() => (settled = true), 1500);
+      }
+      if (ev.type === "hello") {
+        if (run !== null && ev.run === run && ev.resume) { for (const c of ev.cast || []) cast.set(c.id, c); return; }
+        if (run !== null) { list.textContent = ""; turns.clear(); }   // a new story, or no resume: start fresh
+        run = ev.run;
       }
       // The starting lines stay, labelled "Recent lines", until the story itself arrives: a
       // story that has just restarted may take a while to write its first line.
@@ -284,11 +296,20 @@
         }
       }
     };
-    es.onerror = () => {
-      if (!connected) { clearTimeout(giveUp); es.close(); }
-      else { pill.classList.remove("is-live"); label.textContent = "Reconnecting"; }
+    const connect = () => {
+      es = new EventSource(lastId ? `${FEED}?last=${encodeURIComponent(lastId)}` : FEED);
+      es.onmessage = onMessage;
+      es.onopen = () => { if (started) { pill.classList.add("is-live"); label.textContent = "Live"; } };
+      es.onerror = () => {
+        if (!connected) { clearTimeout(giveUp); es.close(); return; }   // never connected: the starting lines stay
+        pill.classList.remove("is-live");
+        label.textContent = "Reconnecting";
+        if (es.readyState === EventSource.CLOSED) {   // the browser gave up: try again ourselves
+          setTimeout(connect, Math.min(30000, 3000 * 2 ** retry++));
+        }
+      };
     };
-    es.onopen = () => { if (started) { pill.classList.add("is-live"); label.textContent = "Live"; } };
+    connect();
   }
 
   // ----- Follow form -----
