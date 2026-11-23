@@ -78,7 +78,7 @@ impl<'a> FloatModel<'a> {
             let mut i = 0;
             while i < dim {
                 let head_dim = i % hs;
-                let freq = 1.0f32 / 10000.0f32.powf(head_dim as f32 / hs as f32);
+                let freq = 1.0f32 / (w.rope_theta as f32).powf(head_dim as f32 / hs as f32);
                 let val = pos as f32 * freq;
                 let (fcr, fci) = (val.cos(), val.sin());
                 let rotn = if i < kv_dim { 2 } else { 1 };
@@ -157,7 +157,7 @@ pub fn generate(ck: &Checkpoint, prompt: &[u32], steps: usize) -> Vec<u32> {
         let logits = m.forward(token, pos);
         let next = if pos < prompt.len() - 1 { prompt[pos + 1] } else { argmax(&logits) };
         pos += 1;
-        if next == 1 {
+        if next == ck.bos {
             break;
         }
         if pos >= prompt.len() {

@@ -25,6 +25,7 @@ impl Shape {
 }
 
 /// Weights as in run.c. Matrices are (out, in) row-major: `y[i] = Σ_j w[i·in + j] · x[j]`.
+/// Hugging Face checkpoints load into the same struct (`super::hf`).
 pub struct Checkpoint {
     pub shape: Shape,
     pub token_embedding: Vec<f32>,
@@ -39,6 +40,10 @@ pub struct Checkpoint {
     pub w3: Vec<f32>,
     pub rms_final: Vec<f32>,
     pub wcls: Vec<f32>,
+    /// RoPE base: 10,000 in llama2.c's models; Hugging Face configs give their own.
+    pub rope_theta: f64,
+    /// The token that starts a text and, generated, ends it.
+    pub bos: u32,
 }
 
 impl Checkpoint {
@@ -92,6 +97,6 @@ impl Checkpoint {
         take(shape.seq_len * hs / 2)?; // freq_cis_real (unused: RoPE is recomputed)
         take(shape.seq_len * hs / 2)?; // freq_cis_imag
         let wcls = if shared { token_embedding.clone() } else { take(v * d)? };
-        Ok(Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls })
+        Ok(Checkpoint { shape, token_embedding, rms_att, wq, wk, wv, wo, rms_ffn, w1, w2, w3, rms_final, wcls, rope_theta: 10000.0, bos: super::tokenizer::BOS })
     }
 }

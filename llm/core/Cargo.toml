@@ -10,7 +10,9 @@ publish = false
 
 [features]
 default = []
-# Host-only: llama2.c checkpoint loading, tokenizer, float reference, converter.
-host = []
+# Host-only: llama2.c and Hugging Face checkpoint loading, tokenizers, float reference,
+# converter, scorecard.
+host = ["dep:serde_json"]
 
 [dependencies]
+serde_json = { version = "1", optional = true }

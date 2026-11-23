@@ -1,9 +1,11 @@
 //! Host-only tools (feature `host`): load a llama2.c checkpoint and tokenizer, run the
 //! float reference, convert to the on-chain int8 format, and run the integer path.
 
+pub mod bpe;
 pub mod convert;
 pub mod eval;
 pub mod float_ref;
+pub mod hf;
 pub mod llama2c;
 pub mod tokenizer;
 

@@ -4,7 +4,7 @@
 //! `q[t][j] = round(w[j][t] / amax_j · 127)`, `m[j] = round(amax_j / 127² · 2³²)`,
 //! `s[j] = Σ_t q[t][j]`. Norm weights become Q16, RoPE tables Q30.
 
-use super::{llama2c::Checkpoint, tokenizer::Tokenizer};
+use super::{llama2c::Checkpoint, tokenizer::TextTokenizer};
 use crate::{
     fixed::{wr_i32, wr_u32, Q8_SQ},
     layout::{regions, Config, Layout, Mat, Model, MAX_PARTS, MODEL_HEADER},
@@ -54,11 +54,11 @@ pub fn config_of(ck: &Checkpoint) -> Config {
         vocab: s.vocab,
         seq_len: s.seq_len,
         attn_mult: (4294967296.0 / (Q8_SQ as f64 * hs.sqrt())).round() as i32,
-        bos: super::tokenizer::BOS,
+        bos: ck.bos,
     }
 }
 
-pub fn convert(ck: &Checkpoint, tok: &Tokenizer) -> Vec<u8> {
+pub fn convert(ck: &Checkpoint, tok: &dyn TextTokenizer) -> Vec<u8> {
     let cfg = config_of(ck);
     cfg.validate().expect("checkpoint shape fits the on-chain format");
     assert!(ck.wcls == ck.token_embedding, "only checkpoints whose classifier shares the token embedding are supported");
@@ -106,7 +106,7 @@ pub fn convert(ck: &Checkpoint, tok: &Tokenizer) -> Vec<u8> {
     let hs = cfg.head_size();
     for pos in 0..cfg.seq_len {
         for f in 0..hs / 2 {
-            let freq = 1.0f64 / 10000f64.powf((2 * f) as f64 / hs as f64);
+            let freq = 1.0f64 / ck.rope_theta.powf((2 * f) as f64 / hs as f64);
             let val = pos as f64 * freq;
             let i = (pos * (hs / 2) + f) * 2;
             wr_i32(&mut blob[lay.rope..], i, (val.cos() * 1073741824.0).round() as i32);

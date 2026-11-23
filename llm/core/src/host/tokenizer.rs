@@ -11,6 +11,24 @@ pub struct Tokenizer {
 
 pub const BOS: u32 = 1;
 
+/// What the converter and the host tools need from a tokenizer: llama2.c's ([`Tokenizer`]) or
+/// a Hugging Face byte-level BPE (`super::bpe::Bpe`).
+pub trait TextTokenizer: Sync {
+    /// Token ids for `text`, with the start token first if `bos`.
+    fn encode(&self, text: &str, bos: bool) -> Vec<u32>;
+    /// The bytes a token stands for.
+    fn decoded_piece(&self, tok: u32) -> Vec<u8>;
+}
+
+impl TextTokenizer for Tokenizer {
+    fn encode(&self, text: &str, bos: bool) -> Vec<u32> {
+        Tokenizer::encode(self, text, bos)
+    }
+    fn decoded_piece(&self, tok: u32) -> Vec<u8> {
+        Tokenizer::decoded_piece(self, tok)
+    }
+}
+
 impl Tokenizer {
     pub fn parse(bytes: &[u8], vocab: usize) -> Result<Tokenizer, String> {
         let mut at = 4; // max_token_length (unused)

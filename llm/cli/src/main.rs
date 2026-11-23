@@ -9,16 +9,19 @@
 //!                                                           the scorecard (llm/scorecard/<model>.json)
 //!
 //! Defaults read llm/weights/stories260K.bin and tok512.bin (see llm/fetch.sh); pick another
-//! model with `--ckpt stories15M.bin --tok tokenizer.bin`.
+//! model with `--ckpt stories15M.bin --tok tokenizer.bin`, or a Hugging Face Llama model with
+//! `--hf smollm2-135m` (a folder in llm/weights holding config.json, model.safetensors and
+//! tokenizer.json) and `--ctx N` for its context (default 2048).
 
 use neuron_llm_core::{
     host::{
         convert::{convert, part_lens},
         decode,
         eval::{float_bits, int_bits, story_stats},
-        float_ref, generate_int,
+        bpe::Bpe,
+        float_ref, generate_int, hf,
         llama2c::Checkpoint,
-        tokenizer::Tokenizer,
+        tokenizer::{TextTokenizer, Tokenizer},
     },
     layout::{Model, Sampling, DONE_EOS},
     matmul::{Packed, Reference},
@@ -160,7 +163,7 @@ const EVAL_MIN_P: f64 = 0.1;
 
 /// The scorecard: held-out bits per byte (integer path, and float beside it) and what the
 /// model's own stories look like. Writes llm/scorecard/<model>.json.
-fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &Tokenizer) {
+fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer) {
     let blob = convert(ck, tok);
     let model = Model::parse(&blob).unwrap();
     let cfg = model.cfg;
@@ -255,23 +258,47 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &Tokenizer)
     println!("  wrote {}", out.display());
 }
 
+/// The two kinds of tokenizer: llama2.c's, and a Hugging Face byte-level BPE.
+enum Tok {
+    Llama2c(Tokenizer),
+    Bpe(Bpe),
+}
+
+impl Tok {
+    fn as_dyn(&self) -> &dyn TextTokenizer {
+        match self {
+            Tok::Llama2c(t) => t,
+            Tok::Bpe(b) => b,
+        }
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let a = Args(argv);
-    let ck_name = a.get("--ckpt").unwrap_or("stories260K.bin").to_string();
-    let ck_bytes = read(&weights(&ck_name));
-    let ck = Checkpoint::parse(&ck_bytes).expect("checkpoint");
-    let tok = Tokenizer::parse(&read(&weights(a.get("--tok").unwrap_or("tok512.bin"))), ck.shape.vocab).expect("tokenizer");
-    let stem = ck_name.trim_end_matches(".bin").to_string();
+    // A Hugging Face model (--hf DIR in llm/weights) or a llama2.c checkpoint (--ckpt, --tok).
+    let (ck, tok, ck_bytes, stem) = if let Some(dir) = a.get("--hf") {
+        let path = weights(dir);
+        let m = hf::load(&path, a.num("--ctx", 2048)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+        let bpe = Bpe::parse(&read(&path.join("tokenizer.json")), m.ck.bos).expect("tokenizer.json");
+        (m.ck, Tok::Bpe(bpe), read(&path.join("model.safetensors")), dir.trim_end_matches('/').to_string())
+    } else {
+        let ck_name = a.get("--ckpt").unwrap_or("stories260K.bin").to_string();
+        let ck_bytes = read(&weights(&ck_name));
+        let ck = Checkpoint::parse(&ck_bytes).expect("checkpoint");
+        let t = Tokenizer::parse(&read(&weights(a.get("--tok").unwrap_or("tok512.bin"))), ck.shape.vocab).expect("tokenizer");
+        (ck, Tok::Llama2c(t), ck_bytes, ck_name.trim_end_matches(".bin").to_string())
+    };
+    let tok_dyn = tok.as_dyn();
     let prompt_text = a.get("--prompt").unwrap_or("");
-    let prompt = tok.encode(prompt_text, true);
+    let prompt = tok_dyn.encode(prompt_text, true);
     let steps: usize = a.num("--steps", 256);
 
     match cmd.as_str() {
         "float" => {
             let out = float_ref::generate(&ck, &prompt, steps);
-            let blob = convert(&ck, &tok);
+            let blob = convert(&ck, tok_dyn);
             let model = Model::parse(&blob).unwrap();
             let last = *prompt.last().unwrap();
             print!("{prompt_text}{}", String::from_utf8_lossy(&decode(&model, last, &out)));
@@ -279,13 +306,13 @@ fn main() {
         }
         "convert" => {
             let out = a.get("--out").map(PathBuf::from).unwrap_or_else(|| weights(&format!("{stem}.nllm")));
-            let blob = convert(&ck, &tok);
+            let blob = convert(&ck, tok_dyn);
             Model::parse(&blob).expect("converted blob parses");
             std::fs::write(&out, &blob).unwrap();
             println!("{} ({} bytes) sha256 {}", out.display(), blob.len(), sha256_hex(&blob));
         }
         "int" | "compare" => {
-            let blob = convert(&ck, &tok);
+            let blob = convert(&ck, tok_dyn);
             let model = Model::parse(&blob).unwrap();
             let p16: Vec<u16> = prompt.iter().map(|&t| t as u16).collect();
             let sampling = Sampling {
@@ -315,7 +342,7 @@ fn main() {
         }
         "pieces" => {
             // The generated tokens as a JSON array of strings (for the site's replay).
-            let blob = convert(&ck, &tok);
+            let blob = convert(&ck, tok_dyn);
             let model = Model::parse(&blob).unwrap();
             let p16: Vec<u16> = prompt.iter().map(|&t| t as u16).collect();
             let run = generate_int(&blob, &p16, steps, Sampling::GREEDY, &mut Packed);
@@ -334,7 +361,7 @@ fn main() {
         "client-info" => {
             // What a client needs to drive the program: the converted blob (written next to
             // the weights), session size and token offset, prompt tokens, and the vocabulary.
-            let blob = convert(&ck, &tok);
+            let blob = convert(&ck, tok_dyn);
             let model = Model::parse(&blob).unwrap();
             let out = weights(&format!("{stem}.nllm"));
             std::fs::write(&out, &blob).unwrap();
@@ -346,6 +373,7 @@ fn main() {
             let prompt_ids: Vec<String> = prompt.iter().map(|t| t.to_string()).collect();
             // The tokenizer's own pieces and merge scores (byte tokens still as "<0xAB>"), so a
             // client can encode text exactly like llama2.c.
+            let Tok::Llama2c(tok) = &tok else { panic!("client-info for a Hugging Face model comes with the terminal's BPE support") };
             let raw: Vec<String> = tok.pieces.iter().map(|p| format!("[{}]", p.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(","))).collect();
             let scores: Vec<String> = tok.scores.iter().map(|s| format!("{s:?}")).collect();
             // Bigger than one account: the parts (cut between regions) and the fingerprint the
@@ -368,7 +396,7 @@ fn main() {
                 vocab.join(",")
             );
         }
-        "eval" => eval(&a, &stem, &ck_bytes, &ck, &tok),
+        "eval" => eval(&a, &stem, &ck_bytes, &ck, tok_dyn),
         _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval [--ckpt FILE --tok FILE] [--prompt TEXT] [--steps N]"),
     }
 }
