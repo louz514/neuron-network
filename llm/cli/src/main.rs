@@ -12,7 +12,7 @@
 //!   neuron-llm chat    --hf DIR --script FILE.json [--kernel packed|ref]
 //!                                                           a chat model's turns, appended to one session
 //!                                                           the way a story session on chain runs
-//!   neuron-llm chat-info --hf DIR --blob FILE [--max-seq N] [--part-layers P]
+//!   neuron-llm chat-info --hf DIR [--blob FILE] [--max-seq N] [--part-layers P]
 //!                                                           JSON for a client driving a chat model on chain
 //!   neuron-llm encode  --hf DIR                             a tokenizer on stdin/stdout, one JSON line each
 //!   neuron-llm judge-prompts [--file judge/handwritten-dev.tsv]
@@ -368,14 +368,17 @@ impl Tok {
     }
 }
 
-/// `chat-info --hf DIR --blob FILE [--max-seq N] [--part-layers P]`: what a client needs to
+/// `chat-info --hf DIR [--blob FILE] [--max-seq N] [--part-layers P]`: what a client needs to
 /// drive a converted chat model on a chain where it was placed at genesis, read from the blob
 /// alone. Its parts (as genesis stores them), which parts each unit reads (so a Step brings
 /// only those), and the layout of a story session with its cache in parts.
 fn chat_info(a: &Args) {
     use neuron_llm_core::{host::convert::genesis_part_lens, layout::SessionLayout};
     let dir = a.get("--hf").expect("--hf DIR");
-    let path = PathBuf::from(a.get("--blob").expect("--blob FILE (neuron-llm convert --hf DIR --out FILE)"));
+    // By default the converted model beside the weights (`neuron-llm convert --hf DIR` writes it
+    // there), wherever this tool was built: a client then uses the path it reports.
+    let path = a.get("--blob").map(PathBuf::from).unwrap_or_else(|| weights(&format!("{}.nllm", dir.trim_end_matches('/'))));
+    let path = path.canonicalize().unwrap_or_else(|e| panic!("{}: {e} (neuron-llm convert --hf {dir} --ctx 2048)", path.display()));
     let blob = read(&path);
     let model = Model::parse(&blob).expect("a model blob");
     let (cfg, lay) = (model.cfg, model.lay);

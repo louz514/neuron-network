@@ -14,10 +14,9 @@
 // didn't, so a plan that runs ahead of the chain only wastes a transaction.
 
 const { spawn, execFileSync } = require("child_process");
-const path = require("path");
 const readline = require("readline");
 const { PublicKey, Keypair, SystemProgram, ComputeBudgetProgram } = require("@solana/web3.js");
-const { CLI, REPO, SESSION_PREFIX, sleep } = require("./chain.cjs");
+const { CLI, SESSION_PREFIX, sleep } = require("./chain.cjs");
 
 const MODEL_HEADER = 96;
 const PART_HEADER = 48;
@@ -44,10 +43,10 @@ const u64 = (v) => {
   return b;
 };
 
-/** `neuron-llm chat-info` for the converted model `llm/weights/<name>.nllm`. */
+/** `neuron-llm chat-info` for the converted model `<name>.nllm` beside the CLI's weights (it
+ *  reports the path, which the node's genesis then reads). */
 function chatInfo(name, { maxSeq = null, partLayers = 4 } = {}) {
-  const blob = path.join(REPO, "llm/weights", `${name}.nllm`);
-  const args = ["chat-info", "--hf", name, "--blob", blob, "--part-layers", String(partLayers)];
+  const args = ["chat-info", "--hf", name, "--part-layers", String(partLayers)];
   if (maxSeq) args.push("--max-seq", String(maxSeq));
   try {
     return JSON.parse(execFileSync(CLI, args, { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).toString());
