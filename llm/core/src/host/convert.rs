@@ -179,6 +179,17 @@ pub fn part_lens(blob: &[u8], first: usize, rest: usize) -> Result<Vec<usize>, s
     Ok(lens)
 }
 
+/// How a model is stored when it's placed at genesis: in the model account if it fits (a
+/// 96-byte header, at most 10 MiB in all), otherwise cut between whole units
+/// ([`part_lens_by_region`]) into parts of at most 10 MiB with their 48-byte headers.
+pub fn genesis_part_lens(blob: &[u8]) -> Result<Vec<usize>, std::string::String> {
+    const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
+    if 96 + blob.len() <= MAX_ACCOUNT {
+        return Ok(std::vec![blob.len()]);
+    }
+    part_lens_by_region(blob, MAX_ACCOUNT - 48)
+}
+
 /// Parts for a big model whose Steps bring only what they need (a transaction holds at most
 /// 64 MiB of accounts). The blob is cut only between units: the header, each layer, the final
 /// norm, each classifier block (its weights and both scale tables: embedding a token needs

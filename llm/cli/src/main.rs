@@ -9,6 +9,12 @@
 //!                                                           the scorecard (llm/scorecard/<model>.json)
 //!   neuron-llm judge   [--show-test|--show-hand-dev] [--no-write]
 //!                                                           the spend judge's scorecard (llm/judge/scorecard.json)
+//!   neuron-llm chat    --hf DIR --script FILE.json [--kernel packed|ref]
+//!                                                           a chat model's turns, appended to one session
+//!                                                           the way a story session on chain runs
+//!   neuron-llm chat-info --hf DIR --blob FILE [--max-seq N] [--part-layers P]
+//!                                                           JSON for a client driving a chat model on chain
+//!   neuron-llm encode  --hf DIR                             a tokenizer on stdin/stdout, one JSON line each
 //!   neuron-llm judge-prompts [--file judge/handwritten-dev.tsv]
 //!                                                           requests as prompts, for on-chain runs
 //!
@@ -295,6 +301,57 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
     println!("  wrote {}", out.display());
 }
 
+/// `chat --script FILE.json`: `{"system": "...", "turns": ["...", ...], "max_new": 48, "temp": 0.7,
+/// "min_p": 0.1, "seed": 1}`. The system message and first user turn start one session (in the
+/// ChatML format SmolLM2-Instruct uses); every later turn is appended to it, so only new tokens
+/// are computed, exactly as a story session runs on chain. Prints each reply and its timing.
+fn chat(a: &Args, ck: &Checkpoint, tok: &dyn TextTokenizer) {
+    use neuron_llm_core::{
+        forward::{step, Scratch, Step},
+        layout::{Session, SessionLayout, SessionShape},
+    };
+    let path = a.get("--script").expect("--script FILE.json");
+    let script: serde_json::Value = serde_json::from_slice(&read(&PathBuf::from(path))).expect("script JSON");
+    let text = |k: &str| script[k].as_str().unwrap_or_default().to_string();
+    let num = |k: &str, d: f64| script[k].as_f64().unwrap_or(d);
+    let turns: Vec<String> = script["turns"].as_array().expect("turns").iter().map(|t| t.as_str().unwrap_or_default().to_string()).collect();
+    let max_new = num("max_new", 48.0) as usize;
+    let sampling = Sampling { temp_q16: (num("temp", 0.7) * 65536.0).round() as u32, min_p_q16: (num("min_p", 0.1) * 65536.0).round() as u32, seed: num("seed", 1.0) as u64 };
+    let blob = convert(ck, tok);
+    let model = Model::parse(&blob).unwrap();
+    let cfg = model.cfg;
+    let max_seq = cfg.seq_len;
+    let lay = SessionLayout::new(&cfg, max_seq).unwrap();
+    let mut buf = vec![0u8; lay.len];
+    let ids = |s: &str, bos: bool| -> Vec<u16> { tok.encode(s, bos).into_iter().map(|t| t as u16).collect() };
+    let first = ids(&format!("system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n", text("system"), turns[0]), true);
+    let mut ss = Session::init_with(cfg, &mut buf, SessionShape { max_seq, part_layers: 0, max_new }, &first, sampling, &[0; 32]).expect("the first turn fits");
+    let (ni, nb) = Scratch::sizes(&cfg, max_seq);
+    let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
+    let mut s = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);
+    let packed = a.get("--kernel") != Some("ref");
+    println!("system: {}", text("system"));
+    for (i, turn) in turns.iter().enumerate() {
+        if i > 0 {
+            ss.append(&ids(&format!("<|im_end|>\n<|im_start|>user\n{turn}<|im_end|>\n<|im_start|>assistant\n"), false), max_new).expect("room for the turn");
+        }
+        let (t0, at) = (Instant::now(), ss.pos());
+        let mut out = vec![];
+        loop {
+            let r = if packed { step(&model, &mut ss, &mut s, &mut Packed) } else { step(&model, &mut ss, &mut s, &mut Reference) };
+            match r {
+                Step::Done => break,
+                Step::Token(t) => out.push(t),
+                _ => {}
+            }
+        }
+        let reply: String = out.iter().map(|&t| String::from_utf8_lossy(&tok.decoded_piece(t)).into_owned()).collect();
+        let why = if ss.done() == DONE_EOS { "" } else { " [cut at the limit]" };
+        println!("user: {turn}\nreply: {}{why}   ({} tokens in {:.1} s, {} positions in the session)", reply.trim(), out.len(), t0.elapsed().as_secs_f64(), ss.pos() + 1);
+        let _ = at;
+    }
+}
+
 /// The two kinds of tokenizer: llama2.c's, and a Hugging Face byte-level BPE.
 enum Tok {
     Llama2c(Tokenizer),
@@ -310,10 +367,92 @@ impl Tok {
     }
 }
 
+/// `chat-info --hf DIR --blob FILE [--max-seq N] [--part-layers P]`: what a client needs to
+/// drive a converted chat model on a chain where it was placed at genesis, read from the blob
+/// alone. Its parts (as genesis stores them), which parts each unit reads (so a Step brings
+/// only those), and the layout of a story session with its cache in parts.
+fn chat_info(a: &Args) {
+    use neuron_llm_core::{host::convert::genesis_part_lens, layout::SessionLayout};
+    let dir = a.get("--hf").expect("--hf DIR");
+    let path = PathBuf::from(a.get("--blob").expect("--blob FILE (neuron-llm convert --hf DIR --out FILE)"));
+    let blob = read(&path);
+    let model = Model::parse(&blob).expect("a model blob");
+    let (cfg, lay) = (model.cfg, model.lay);
+    let lens = genesis_part_lens(&blob).expect("the model fits in parts");
+    let mut starts = vec![0usize];
+    for l in &lens {
+        starts.push(starts.last().unwrap() + l);
+    }
+    let part_of = |at: usize| (0..lens.len()).rfind(|&i| starts[i] <= at).unwrap();
+    // Part 0 is the model account, which every Step brings: left out of the lists.
+    let parts_for = |regions: Vec<(usize, usize)>| -> Vec<usize> {
+        let mut v: Vec<usize> = regions.into_iter().map(|(at, _)| part_of(at)).filter(|&i| i != 0).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let list = |v: &[usize]| v.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let layer_parts: Vec<String> = (0..cfg.n_layers).map(|l| format!("[{}]", list(&parts_for(lay.unit_regions(&cfg, l, true, cfg.vocab as u32 - 1).into_iter().take(2).collect())))).collect();
+    let emb_parts: Vec<usize> = (0..lay.n_emb).map(|b| part_of(lay.emb_block(b).w)).collect();
+    let classifier = parts_for(lay.unit_regions(&cfg, cfg.n_layers, true, 0));
+    let max_seq: usize = a.num("--max-seq", cfg.seq_len);
+    let part_layers: usize = a.num("--part-layers", 4);
+    let sl = SessionLayout::new(&cfg, max_seq).expect("--max-seq fits the model's context");
+    let kv: Vec<usize> = (0..sl.n_kv_parts(&cfg, part_layers)).map(|j| sl.kv_part(&cfg, part_layers, j).1).collect();
+    // Each token's bytes (some are part of a multi-byte character), to decode a session.
+    let vocab: Vec<String> = (0..cfg.vocab as u32).map(|t| format!("[{}]", list(&model.piece(t).iter().map(|&b| b as usize).collect::<Vec<_>>()))).collect();
+    println!(
+        "{{\"name\":\"{}\",\"kind\":\"chat\",\"blob\":\"{}\",\"blob_len\":{},\"sha256\":\"{}\",\"parts\":[{}],\"fingerprint\":\"{}\",\"bos\":{},\"eos\":{},\"n_layers\":{},\"vocab\":{},\"seq_len\":{},\"emb_cols\":{},\"layer_parts\":[{}],\"emb_parts\":[{}],\"classifier_parts\":[{}],\"max_seq\":{max_seq},\"part_layers\":{part_layers},\"head_len\":{},\"kv_parts\":[{}],\"tokens_offset\":{},\"vocab\":[{}]}}",
+        dir.trim_end_matches('/'),
+        path.display(),
+        blob.len(),
+        sha256_hex(&blob),
+        list(&lens),
+        fingerprint_hex(&blob, lens.len()),
+        cfg.bos,
+        cfg.eos,
+        cfg.n_layers,
+        cfg.vocab,
+        cfg.seq_len,
+        lay.emb_cols,
+        layer_parts.join(","),
+        list(&emb_parts),
+        list(&classifier),
+        sl.head_len(part_layers),
+        list(&kv),
+        sl.tokens,
+        vocab.join(","),
+    );
+}
+
+/// `encode --hf DIR`: a tokenizer for a client. Each line on stdin is a JSON string; each line
+/// out is its token ids as a JSON array (no BOS). Reads only tokenizer.json and config.json.
+fn encode_lines(a: &Args) {
+    use std::io::{BufRead, Write};
+    let path = weights(a.get("--hf").expect("--hf DIR"));
+    let cfg: serde_json::Value = serde_json::from_slice(&read(&path.join("config.json"))).expect("config.json");
+    let bpe = Bpe::parse(&read(&path.join("tokenizer.json")), cfg["bos_token_id"].as_u64().unwrap_or(0) as u32).expect("tokenizer.json");
+    let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.expect("stdin");
+        let text: String = serde_json::from_str(&line).expect("a JSON string per line");
+        let ids: Vec<String> = bpe.encode(&text, false).iter().map(|t| t.to_string()).collect();
+        writeln!(out, "[{}]", ids.join(",")).unwrap();
+        out.flush().unwrap();
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let a = Args(argv);
+    // These read the converted blob or the tokenizer alone, never the checkpoint.
+    match cmd.as_str() {
+        "chat-info" => return chat_info(&a),
+        "encode" => return encode_lines(&a),
+        _ => {}
+    }
     let is_judge = cmd.starts_with("judge");
     // A Hugging Face model (--hf DIR in llm/weights) or a llama2.c checkpoint (--ckpt, --tok).
     let (ck, tok, ck_bytes, tok_bytes, stem) = if let Some(dir) = a.get("--hf") {
@@ -437,6 +576,7 @@ fn main() {
             );
         }
         "eval" => eval(&a, &stem, &ck_bytes, &ck, tok_dyn),
+        "chat" => chat(&a, &ck, tok_dyn),
         "judge" | "judge-prompts" => {
             let Tok::Llama2c(t) = &tok else { panic!("the spend judge uses a llama2.c tokenizer") };
             if cmd == "judge" {

@@ -8,7 +8,7 @@
 
 use {
     neuron_llm_core::{
-        host::convert::part_lens_by_region,
+        host::convert::genesis_part_lens,
         layout::{Model, MAX_PARTS},
     },
     sha2::{Digest, Sha256},
@@ -36,10 +36,7 @@ pub fn part_address(model: &Pubkey, i: usize, program: &Pubkey) -> Pubkey {
 /// How a blob is stored: in the model account if it fits, otherwise cut between whole units
 /// (`part_lens_by_region`), each big unit in its own account.
 pub fn part_lens(blob: &[u8]) -> Result<Vec<usize>, String> {
-    if MODEL_HEADER + blob.len() <= MAX_ACCOUNT {
-        return Ok(vec![blob.len()]);
-    }
-    part_lens_by_region(blob, MAX_ACCOUNT - PART_HEADER)
+    genesis_part_lens(blob)
 }
 
 /// A finalized model's fingerprint: the SHA-256 of the blob in one part; in several,

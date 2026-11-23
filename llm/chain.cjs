@@ -209,7 +209,7 @@ function writeKeypair(file, kp) {
 /** A throwaway neuron-node in `work` with `programSo` at genesis and a funded payer. */
 let signalsHooked = false;
 
-async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null }) {
+async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null, models = [] }) {
   for (const [f, how] of [
     [NODE_BIN, "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node"],
     [programSo, "npm run llm:build-programs"],
@@ -236,6 +236,8 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
       ],
       programs: [{ program_id: program.toBase58(), path: programSo }],
       faucet_keypair: path.join(work, "faucet.json"),
+      // Models placed in the first block, already locked (no upload): each `{ path, address }`.
+      models: models.map((m) => ({ path: m.path, address: m.address.toBase58(), program_id: program.toBase58(), authority: payer.publicKey.toBase58() })),
     },
   };
   const configPath = path.join(work, "config.json");
