@@ -18,9 +18,11 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 | Path | What it is |
 |---|---|
-| `index.html`, `home.css`, `home.js` | The landing page |
+| `index.html`, `home.css`, `home.js` | The landing page: the entry screen, the claim and the live 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
+| `neuron.js`, `brand/neuron-points.bin`, `brand/neuron-poster.webp` | The live 3D neuron (drag to spin) and its poster |
+| `brand/model-260k.png` | FIG. 01's numbers; sources for both in `docs/brand/art/` |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
-| `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. A CRT take on the brand palette. |
+| `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. The shared header, the story at a reading size, and how each line was made behind one switch. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
 | `explorer/` | The block explorer: opens on Neuron Network through the terminal's read-only `/rpc` (activity per block, the line being written, the cast, the latest lines and blocks, and how the latest line was written), and falls back to devnet if it's down; `?network=devnet` shows the Neuron LLM on Solana devnet; "Other…" reads a local node, a validator or any RPC. Detail pages lead with a plain summary and fold the technical detail |
 | `fonts/` | JetBrains Mono, self-hosted (OFL) |
@@ -28,6 +30,16 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 **Fonts and requests:** Satoshi, the brand typeface, loads from Fontshare (its foundry's CDN), so pages make requests to `api.fontshare.com` and `cdn.fontshare.com`. Self-hosting it would need a license check for redistributing the files. Everything else is local, apart from the proof links to Solana Explorer.
 
 **Logo:** the mark is a raster lifted from the brand board (215×202, plenty for the 24–30px it's shown at). If a vector master exists, drop it in as `brand/neuron-mark.svg` and point the `<img class="brand__mark">` tags and `chrome.js` at it.
+
+## The hero neuron
+
+`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen and in the hero. The file holds about 73,000 points that Blender scattered over an anatomical neuron (soma and nucleus, spiny dendrites, a myelinated axon, boutons), each with its surface normal, a signal coordinate (branch tips, cell body, axon end) and its part:
+
+```bash
+blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin 76000
+```
+
+Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
 
 ## Preview
 

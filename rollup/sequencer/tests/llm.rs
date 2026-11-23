@@ -1044,3 +1044,76 @@ fn llm_stories15m_on_the_rollup() {
     report("stories15M, rollup sol_infer", p.n_writes, &blob, &got);
     assert_eq!(got.tokens, want.tokens);
 }
+
+// ---- the spend judge -------------------------------------------------------------------------
+//
+// The judge (llm/judge) is a model of our own that reads a payment request and answers
+// approve, ask or block. It runs on this same program, unchanged: a session's prompt is the
+// request, its first generated token is the verdict. Needs llm/judge/model/judge.bin.
+
+use neuron_llm_core::judge::{self, normalize, Verdict};
+
+fn judge_model() -> (Vec<u8>, Tokenizer) {
+    let ck = Checkpoint::parse(&read_program("llm/judge/model/judge.bin")).expect("judge checkpoint");
+    let tok = Tokenizer::parse(&read_program("llm/judge/model/judge-tok.bin"), ck.shape.vocab).expect("judge tokenizer");
+    (convert(&ck, &tok), tok)
+}
+
+/// The hand-written dev requests (llm/judge/handwritten-dev.tsv) as (label, prompt).
+fn judge_requests(tok: &Tokenizer, vocab: usize) -> Vec<(String, Vec<u16>)> {
+    const AMOUNTS: [&str; 4] = ["1-2x", "2-5x", "5-20x", "20x+"];
+    let text = String::from_utf8(read_program("llm/judge/handwritten-dev.tsv")).unwrap();
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            let amount = judge::AMOUNT_UP_TO_2X + AMOUNTS.iter().position(|a| *a == f[1]).unwrap() as u16;
+            let category = judge::CATEGORIES.iter().position(|c| *c == f[3]).unwrap() as u8;
+            let words: Vec<u16> = tok.encode(&normalize(f[5]), false).into_iter().map(|t| t as u16).collect();
+            let mut out = [0u16; judge::MAX_PROMPT];
+            let n = judge::prompt(amount, f[2] == "known", category, &words, vocab, &mut out).unwrap();
+            (f[0].to_string(), out[..n].to_vec())
+        })
+        .collect()
+}
+
+fn judge_on_chain(so: &str, label: &str) {
+    let (blob, tok) = judge_model();
+    let vocab = Model::parse(&blob).unwrap().cfg.vocab;
+    let (mut e, n_writes) = setup(so, &blob);
+    let reqs = judge_requests(&tok, vocab);
+    assert!(reqs.len() < 150, "session keypairs are numbered from 100");
+    let (mut txs, mut cu, mut max_txs, mut right) = (0usize, 0u64, 0usize, 0usize);
+    for (i, (want, prompt)) in reqs.iter().enumerate() {
+        // Room for the verdict and one more position (the model writes BOS after it).
+        let max_seq = prompt.len() + 2;
+        let r = generate_with(&mut e, &blob, max_seq, Sampling::GREEDY, prompt, &[], &keypair(100 + i as u8));
+        let host = generate_int(&blob, prompt, max_seq, Sampling::GREEDY, &mut Reference);
+        assert_eq!(r.tokens, host.tokens, "request {i}: the on-chain answer differs from the host's");
+        let verdict = r.tokens.first().map_or(Verdict::Ask, |&t| Verdict::from_token(t));
+        right += (verdict.name() == want) as usize;
+        txs += r.step_txs;
+        cu += r.total_cu;
+        max_txs = max_txs.max(r.step_txs);
+    }
+    let n = reqs.len() as f64;
+    println!(
+        "\n[judge, {label}] model {} bytes in {n_writes} write txs; {} requests, every verdict identical to the host\n  \
+         {:.1} step txs per decision (at most {max_txs}), {:.0} CU per decision, {right} of {} verdicts right\n",
+        blob.len(),
+        reqs.len(),
+        txs as f64 / n,
+        cu as f64 / n,
+        reqs.len()
+    );
+}
+
+#[test]
+fn judge_in_plain_bytecode_matches_the_host() {
+    judge_on_chain("rollup/target/deploy/neuron_llm.so", "plain bytecode (Solana)");
+}
+
+#[test]
+fn judge_on_the_rollup_matches_the_host() {
+    judge_on_chain("rollup/target/deploy/neuron_llm_rollup.so", "rollup, sol_infer");
+}

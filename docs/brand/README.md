@@ -37,6 +37,12 @@ Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA
 - The organic pink-and-purple forms and the thin contour lines.
 - `site/shader.js` draws both: silk in the hero, contour lines behind the reading sections.
 
+**Hero art and figures**
+- **The 3D neuron** on the landing page is an illustration, not the logo: an anatomically credible multipolar neuron in the mark's layout (dendrites radiating around the cell body, the axon curving to the lower right), made of about 73,000 glowing points. It has a star-shaped soma with a nucleus, dendrites that taper and branch into fine spiny tips, an axon with myelin sheaths and nodes of Ranvier, and terminal boutons. Blender grows it and scatters the points with their surface normals and a signal coordinate ([`art/neuron.py`](art/neuron.py): `blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin 76000`). `site/neuron.js` draws it live: outlines glow (side-on surfaces are brightest), colour follows the signal path, depth of field softens the near and far sides, dust drifts around it; drag to spin, click to fire. An action potential runs through it on each line of the live story. The poster (`brand/neuron-poster.webp`, transparent) is a capture of the viewer itself. The mark itself stays flat everywhere it's the logo.
+- **FIG. 01** draws the model on Solana from its real numbers, one dot each ([`art/model-atlas.py`](art/model-atlas.py) builds `site/brand/model-260k.png` from `stories260K.nllm`). Never decorate it with numbers that aren't the model's.
+- **Instrument-style labels** (small JetBrains Mono capitals, spaced 0.12em) name figures and sections: "Fig. 01 — The model on Solana", "02 — Proof".
+- **The proof chapter** is the one full-bleed Neuron Pink section, with Deep Black text.
+
 **Icons**
 - Lucide-style line icons: 24px grid, 1.75–2px stroke, round caps.
 - Each icon sits in a bordered 44px tile.
@@ -84,7 +90,7 @@ Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA
 - Code blocks have copy buttons.
 - The explorer opens on Neuron Network, on the live characters: activity block by block, the line being written, each line with the prompt that started it, and how the latest line was written. Solana devnet, with the Neuron LLM's own transactions, is one button away and the fallback when the live chain is down. Every detail page opens with one plain sentence saying what happened, and folds the technical detail underneath. Search works out whether input is a block number, a signature or an address.
 - Chain jargon is explained in plain words where it first appears.
-- The landing page is written for someone new to crypto and AI. It says "words", not "tokens" (a newcomer reads "token" as a coin), and it carries no diagrams of model internals, no compute units, syscalls or commands. Each plain section links one step down to its technical version in the docs or on the architecture page, where the full detail lives.
+- The landing page is written for someone new to crypto and AI. It says "words", not "tokens" (a newcomer reads "token" as a coin), and it carries no diagrams of model internals, no compute units, syscalls or commands. The one picture of the model is FIG. 01, its real numbers as dots with a plain caption and no technical labels. Each plain section links one step down to its technical version in the docs or on the architecture page, where the full detail lives.
 
 ### 8. Peak-end rule: people judge an experience by its peak and its end
 - The peak is watching the model write (the console and the terminal). It must start at once and run smoothly.

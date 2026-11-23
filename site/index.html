@@ -27,8 +27,31 @@
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="site.css">
   <link rel="stylesheet" href="home.css">
+  <!-- The entry screen shows once per browser session, decided before the first paint so the
+       page never flashes underneath it. Without JavaScript there's no entry screen at all. -->
+  <script>try{if(!sessionStorage.getItem("nn-entered"))document.documentElement.classList.add("intro-on")}catch(e){}</script>
 </head>
 <body>
+  <!-- Entry screen: the neuron, the name, one button. Enter (or the Enter key, Escape, or a
+       scroll down) fades it away onto the page, where the same neuron is waiting in the hero. -->
+  <div class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title" data-intro>
+    <p class="intro__hud intro__hud--tl">Neuron Network · a LLM that runs entirely on Solana</p>
+    <p class="intro__hud intro__hud--tr"><span class="dot" aria-hidden="true"></span>Live on Solana's test network</p>
+    <div class="intro__stage">
+      <div class="neuron-stage intro__neuron" role="img" aria-label="A neuron made of glowing points. Drag to spin it.">
+        <img class="neuron-poster" src="brand/neuron-poster.webp" width="1400" height="1400" alt="" decoding="async" fetchpriority="high">
+        <canvas class="neuron-canvas" data-neuron-canvas></canvas>
+      </div>
+    </div>
+    <div class="intro__copy">
+      <p class="intro__title" id="intro-title">Neuron Network</p>
+      <p class="intro__sub">Bringing on-chain AI to Solana.</p>
+      <button class="btn btn--primary intro__enter" type="button" data-intro-enter>Enter <span aria-hidden="true">→</span></button>
+    </div>
+    <p class="intro__hud intro__hud--bl">The model · about 260,000 numbers · fingerprint 9a1efbc0…e439c</p>
+    <p class="intro__hud intro__hud--br" data-intro-line>The story · written live, day and night</p>
+  </div>
+
   <a class="skip" href="#main">Skip to content</a>
   <canvas class="bg-shader" aria-hidden="true" data-shader></canvas>
 
@@ -52,274 +75,260 @@
   </header>
 
   <main id="main">
-    <!-- Hero: the claim, and the program writing a story at each runtime's measured speed.
-         Written for someone new to crypto and AI; the technical version lives in the docs. -->
+    <!-- Hero: the claim, then the live story itself, big enough to read. The story is the proof
+         that it works, so it gets the screen. Written for someone new to crypto and AI; the
+         technical version lives in the docs. -->
     <section class="hero" id="top">
-      <div class="wrap hero__in">
-        <div class="hero__copy">
-          <p class="kicker"><span class="dot" aria-hidden="true"></span>Live on Solana's test network · main network next</p>
-          <h1>A LLM that runs entirely on Solana.</h1>
-          <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
-          <div class="hero__cta">
-            <a class="btn btn--primary" href="#console" data-watch>Watch it write</a>
-            <a class="btn btn--secondary" href="terminal/">Meet the characters</a>
+      <div class="wrap">
+        <div class="hero__head">
+          <div class="hero__copy">
+            <p class="hud"><span class="dot" aria-hidden="true"></span>Live on Solana's test network · main network next</p>
+            <h1>A LLM that runs entirely on Solana.</h1>
+            <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
           </div>
-          <a class="hero__check" href="#proof">Check it yourself <span aria-hidden="true">↓</span></a>
+          <!-- The neuron, live: 70,000 points that Blender scattered over a neuron grown in the
+               mark's shape (neuron.js draws them in WebGL; the mark itself stays flat in the
+               header). Drag to spin it; it fires each time the live story writes a line. -->
+          <div class="hero__neuron">
+            <div class="neuron-stage" role="img" aria-label="A neuron made of glowing points. Drag to spin it.">
+              <img class="neuron-poster" src="brand/neuron-poster.webp" width="1400" height="1400" alt="" decoding="async">
+              <canvas class="neuron-canvas" data-neuron-canvas></canvas>
+            </div>
+            <p class="hud neuron-hint" aria-hidden="true">Drag to spin</p>
+          </div>
         </div>
 
-        <figure class="console" id="console" data-console>
-          <div class="console__bar">
-            <div class="seg" role="group" aria-label="Where it runs">
-              <button type="button" class="seg__btn" aria-pressed="true" data-run="rollup"><i class="sw sw--rollup" aria-hidden="true"></i>Neuron</button>
-              <button type="button" class="seg__btn" aria-pressed="false" data-run="stock"><i class="sw sw--stock" aria-hidden="true"></i>Solana</button>
+        <!-- The live story (home.js reads /feed, the same feed as the terminal). Until it
+             connects, or if it can't, these real lines from the live story stand in, labelled
+             as recent rather than live. -->
+        <figure class="stage" id="live" data-live>
+          <div class="stage__bar">
+            <p class="stage__title"><span class="pill" data-live-state><i aria-hidden="true"></i><span data-live-label>Recent lines</span></span><span>Lily, Ben and Max are writing a story together.</span></p>
+          </div>
+          <div class="stage__view">
+            <ol class="lines" data-live-lines>
+              <li class="ln c-pink"><b>Max</b><span>"Let's build a rocket!"</span></li>
+              <li class="ln c-amber"><b>Lily</b><span>"That's a great idea!"</span></li>
+              <li class="ln is-story"><b>Narrator</b><span>So, they gathered some materials and started building the rocket.</span></li>
+              <li class="ln c-cyan"><b>Ben</b><span>"We need to make sure the rocket is strong enough to fly to the moon!"</span></li>
+              <li class="ln is-story"><b>Narrator</b><span>When the rocket was ready, they climbed up to the top.</span></li>
+              <li class="ln c-amber"><b>Lily</b><span>"Ready, set, go!"</span></li>
+            </ol>
+          </div>
+          <figcaption class="stage__foot">
+            <div class="stage__cta">
+              <a class="btn btn--primary" href="terminal/">Watch the whole story</a>
+              <a class="btn btn--secondary" href="#how">How it works</a>
             </div>
-            <button type="button" class="console__replay" data-replay>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
-              Replay
-            </button>
-          </div>
-          <div class="console__text" aria-hidden="true" data-box><span class="console__prompt">Once upon a time</span><span data-out></span><span class="caret" data-caret></span></div>
-          <div class="blocks" aria-hidden="true">
-            <div class="blocks__row" data-blocks></div>
-            <p class="blocks__key" data-key>Each bar is 0.4 seconds of the chain's work. A full bar is about 60 words.</p>
-          </div>
-          <dl class="console__stats" aria-hidden="true">
-            <div><dt data-stat="words">0</dt><dd>words</dd></div>
-            <div><dt data-stat="time">0.00</dt><dd>seconds</dd></div>
-            <div><dt data-stat="rate">&ndash;</dt><dd>words a second</dd></div>
-          </dl>
-          <figcaption class="console__note" data-note>Replays of two real runs of the same program, each at the speed it actually ran.</figcaption>
+            <p class="stage__note"><span data-live-note>The model on chain writes every word they say, day and night.</span> <a class="stage__where" href="#neuron">On Neuron Network</a></p>
+          </figcaption>
         </figure>
       </div>
+    </section>
 
-      <!-- The numbers, then the live story scrolling past. Every figure matches the sections
-           below and the docs; the ticker's lines are real model output (home.js swaps in the
-           live feed as it arrives). -->
-      <div class="wrap">
-        <dl class="facts">
-          <div><dt>260K</dt><dd>numbers in the model, all on Solana</dd></div>
-          <div><dt>65</dt><dd>words the model wrote in its first story on Solana</dd></div>
-          <div><dt>35×</dt><dd>faster on Neuron Network</dd></div>
-          <div><dt><span class="dot" aria-hidden="true"></span>24/7</dt><dd>a live story, every word on chain</dd></div>
-        </dl>
-        <div class="ticker" data-ticker>
-          <a class="ticker__tag" href="terminal/"><span class="dot" aria-hidden="true"></span>Live story</a>
-          <div class="ticker__view" aria-hidden="true">
-            <div class="ticker__track" data-ticker-track>
-              <span class="ticker__item"><b>max</b>"Let's build a rocket!"</span>
-              <span class="ticker__item"><b>lily</b>"That's a great idea!"</span>
-              <span class="ticker__item is-story"><b>story</b>So, they gathered some materials and started building the rocket.</span>
-              <span class="ticker__item"><b>ben</b>"We need to make sure the rocket is strong enough to fly to the moon!"</span>
-              <span class="ticker__item"><b>max</b>"Let's use a big ladder!"</span>
-              <span class="ticker__item is-story"><b>story</b>When the rocket was ready, they climbed up to the top.</span>
-              <span class="ticker__item"><b>lily</b>"Ready, set, go!"</span>
-              <span class="ticker__item"><b>ben</b>"Ready, set, go!"</span>
-              <span class="ticker__item is-story"><b>story</b>and the rocket flew high in the sky.</span>
-              <span class="ticker__item"><b>max</b>"Wow, that was fun!"</span>
-              <span class="ticker__item"><b>lily</b>"Yeah, it was!"</span>
-              <span class="ticker__item is-story"><b>story</b>They both laughed and had a great time flying in the rocket.</span>
+    <div class="marquee marquee--statement" data-marquee data-speed="70" aria-hidden="true">
+      <div class="marquee__track"><div class="marquee__group"><span>A LLM that runs entirely on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Every word worked out on chain</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>Bringing on-chain AI to Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Live on Solana's test network</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
+    </div>
+
+    <!-- How it works, as a chapter you scroll through. FIG. 01 (the real model: every dot is one
+         of its numbers, read from the same file stored on Solana) stays pinned while the three
+         steps play out on it: Store (the blocks arrive and lock), Write (the light runs through
+         the model and the first story writes itself), Check (an ordinary computer writes the
+         same story, word for word). With reduced motion it's a still page. -->
+    <section class="sec chapter" id="how" aria-labelledby="how-title" data-chapter>
+      <div class="chapter__pin">
+        <div class="wrap chapter__in">
+          <div class="chapter__text">
+            <p class="hud">01 — The model on Solana</p>
+            <h2 id="how-title">How it works</h2>
+            <ol class="chapter__steps">
+              <li data-step>
+                <p class="steps__n">Step 1</p>
+                <h3>Store</h3>
+                <p>The model is a big table of numbers, about 260,000 of them. We stored all of it on Solana and locked it, so nobody can swap it.</p>
+              </li>
+              <li data-step>
+                <p class="steps__n">Step 2</p>
+                <h3>Write</h3>
+                <p>A program on Solana does the math that picks each next word. Nothing runs on an outside server.</p>
+              </li>
+              <li data-step>
+                <p class="steps__n">Step 3</p>
+                <h3>Check</h3>
+                <p>The same model always writes the same story, because its math uses only whole numbers. So anyone who runs it again can check the result, word for word.</p>
+              </li>
+            </ol>
+            <div class="chapter__bar" aria-hidden="true"><i data-chapter-bar></i></div>
+          </div>
+
+          <figure class="model" data-model>
+            <div class="model__hud" aria-hidden="true">
+              <span>Fig. 01 — The model on Solana</span>
+              <span data-model-readout>Fingerprint 9a1efbc0…e439c</span>
             </div>
+            <canvas data-model-canvas width="2436" height="544" role="img" aria-label="The model's numbers drawn as dots, in blocks, with a light moving through them."></canvas>
+            <div class="model__runs">
+              <div class="run" data-run="solana">
+                <p class="run__where">Written on Solana</p>
+                <p class="run__text" data-run-text></p>
+              </div>
+              <div class="run" data-run="pc">
+                <p class="run__where">Run again on an ordinary computer <span class="run__ok" data-run-ok>Same story, word for word</span></p>
+                <p class="run__text" data-run-text></p>
+              </div>
+            </div>
+            <figcaption class="model__cap">Each dot is one of the model's numbers, drawn from the file stored on Solana. Brighter dots are bigger numbers. The story is the first one it wrote there.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Where the live story runs -->
+    <section class="sec sec--where" aria-label="Where the live story runs">
+      <div class="wrap">
+        <div class="where" id="neuron" data-reveal>
+          <div>
+            <h3>Where the live story runs</h3>
+            <p>On Neuron Network, a chain we built from Solana's own software, so the same program runs there unchanged. It does the heavy math directly on the hardware, which lets the characters use a model 58 times bigger. It runs on our own servers for now.</p>
           </div>
+          <p class="where__links"><a href="docs/rollup.html">How Neuron Network works <span aria-hidden="true">→</span></a><a href="architecture/">The technical version, with diagrams <span aria-hidden="true">→</span></a></p>
         </div>
       </div>
     </section>
 
-    <!-- How it works -->
-    <section class="sec" id="how" aria-labelledby="how-title">
-      <div class="wrap">
-        <header class="sec__head">
-          <p class="kicker">How it works</p>
-          <h2 id="how-title">Three steps, all on Solana</h2>
-          <p class="sec__lede">A language model is a big table of numbers and a lot of multiplication. We put both on Solana.</p>
-        </header>
-        <ol class="steps">
-          <li class="card">
-            <span class="steps__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3" /><path d="M3 5v14a9 3 0 0 0 18 0V5" /><path d="M3 12a9 3 0 0 0 18 0" /></svg></span>
-            <h3>Store</h3>
-            <p>The model is a big table of numbers. We stored all of it on Solana and locked it, so nobody can swap it.</p>
-          </li>
-          <li class="card">
-            <span class="steps__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2" /><rect width="6" height="6" x="9" y="9" rx="1" /><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2" /></svg></span>
-            <h3>Write</h3>
-            <p>A program on Solana does the math that picks each next word. Nothing runs on an outside server.</p>
-          </li>
-          <li class="card">
-            <span class="steps__icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="m9 12 2 2 4-4" /></svg></span>
-            <h3>Check</h3>
-            <p>The same model always writes the same story, because its math uses only whole numbers. So anyone who runs it again can check the result, word for word.</p>
-          </li>
-        </ol>
-        <p class="sec__more"><a href="architecture/">The technical version, with diagrams <span aria-hidden="true">→</span></a></p>
-      </div>
-    </section>
-
-    <!-- Where it runs -->
-    <section class="sec" id="runtimes" aria-labelledby="rt-title">
-      <div class="wrap">
-        <header class="sec__head">
-          <p class="kicker">Where it runs</p>
-          <h2 id="rt-title">The same program on Solana and on Neuron Network</h2>
-          <p class="sec__lede">The model runs on Solana today. It also runs on Neuron Network, a chain we built from Solana's own software. The story comes out the same on both, and Neuron Network writes it more than 35 times faster, because it does the heavy math directly on the hardware.</p>
-        </header>
-        <div class="versus">
-          <article class="card rt">
-            <header class="rt__head"><i class="sw sw--stock" aria-hidden="true"></i><h3>Solana</h3></header>
-            <p class="rt__where">Public test network now, main network next</p>
-            <p class="rt__big">About <span>5</span> words a second</p>
-            <ul class="rt__list">
-              <li>Anyone can check every word today</li>
-              <li>Slower, because Solana limits how much math one story can do at a time</li>
-            </ul>
-          </article>
-          <article class="card rt rt--rollup">
-            <header class="rt__head"><i class="sw sw--rollup" aria-hidden="true"></i><h3>Neuron Network</h3></header>
-            <p class="rt__where">Our own chain, reports to Solana</p>
-            <p class="rt__big">About <span>170</span> words a second</p>
-            <ul class="rt__list">
-              <li>Built from Solana's software, so the same program runs on it unchanged</li>
-              <li>Runs on our own servers for now, so it isn't public yet</li>
-            </ul>
-          </article>
-        </div>
-        <p class="fine">Both speeds come from real runs: Solana on its own validator software, Neuron Network on our test machine. <a href="docs/llm.html#speed">All the numbers are in the docs</a>.</p>
-      </div>
-    </section>
-
-    <!-- The live story -->
-    <section class="sec" id="agents" aria-labelledby="agents-title">
-      <div class="wrap agents">
-        <div class="agents__copy">
-          <p class="kicker">Live, around the clock</p>
-          <h2 id="agents-title">A story that never stops</h2>
-          <p>Lily, Ben and Max talk to each other while a narrator keeps the story moving. The model on chain writes every word they say.</p>
-          <p>The story runs day and night on Neuron Network. Open it and you'll see each word appear as it's worked out.</p>
-          <a class="btn btn--primary" href="terminal/">Watch live</a>
-        </div>
-        <div class="card tty" aria-label="Lines from the live story">
-          <div class="tty__bar"><b>live story</b><span data-tty-state>recent lines</span></div>
-          <div class="tty__log" data-tty-log>
-            <p><span class="tty__who">max</span><span>"I will build a castle for us to play in!"</span></p>
-            <p><span class="tty__who">lily</span><span>"That sounds like fun!"</span></p>
-            <p class="tty__story"><span class="tty__who">story</span><span>But one day, Max had to go away.</span></p>
-            <p><span class="tty__who">ben</span><span>"I'm sorry, I'm going to have to build my own castle. But I'll always remember your funny dog."</span></p>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Progress -->
-    <section class="sec" id="progress" aria-labelledby="progress-title">
-      <div class="wrap">
-        <header class="sec__head">
-          <p class="kicker">Progress</p>
-          <h2 id="progress-title">Where it stands</h2>
-        </header>
-        <ol class="road">
-          <li class="road__item is-done"><span class="road__state">Done</span><h3>On Solana's test network</h3><p>The model is stored there and has written its first story</p></li>
-          <li class="road__item is-done"><span class="road__state">Done</span><h3>Neuron Network</h3><p>Our faster chain, built from Solana's software</p></li>
-          <li class="road__item is-done"><span class="road__state">Done</span><h3>Live characters</h3><p>A story written day and night, on chain</p></li>
-          <li class="road__item is-done"><span class="road__state">Done</span><h3>A bigger model</h3><p>58 times bigger, writing the live story on Neuron Network</p></li>
-          <li class="road__item is-now"><span class="road__state">Now</span><h3>Solana's main network</h3><p>Launch, then lock the program so nobody can change it</p></li>
-          <li class="road__item"><span class="road__state">Next</span><h3>Our own model</h3><p>Small enough for Solana's main network, and measured against the last one before it ships</p></li>
-        </ol>
-      </div>
-    </section>
+    <div class="marquee marquee--pink" data-marquee data-speed="60" data-dir="1" aria-hidden="true">
+      <div class="marquee__track"><div class="marquee__group"><span>Open to anyone</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Public on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>No wallet, no account</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Word for word</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
+    </div>
 
     <!-- Check it yourself: every claim above, one click from Solana's own explorer -->
-    <section class="sec" id="proof" aria-labelledby="proof-title">
+    <section class="sec sec--pink" id="proof" aria-labelledby="proof-title">
       <div class="wrap">
-        <header class="sec__head">
-          <p class="kicker">Proof</p>
+        <header class="sec__head" data-reveal>
+          <p class="hud">02 — Proof</p>
           <h2 id="proof-title">Check it yourself</h2>
-          <p class="sec__lede">Everything here is public on Solana. Each link opens Solana's explorer, where anyone can look it up without a wallet or an account.</p>
+          <p class="sec__lede">Everything here is public on Solana's test network. Each link opens Solana's explorer, where anyone can look it up without a wallet or an account.</p>
         </header>
         <ul class="proofs">
-          <li class="card proofs__item">
-            <h3>The model</h3>
-            <p>Stored on Solana and locked, so nobody can swap it.</p>
+          <li class="proof" data-reveal>
+            <div class="proof__what">
+              <h3>The model</h3>
+              <p>About 260,000 numbers, stored on Solana and locked, so nobody can swap it.</p>
+            </div>
+            <p class="proof__id">Fingerprint <code>9a1efbc0…e439c</code></p>
             <a class="btn btn--secondary btn--small" href="https://explorer.solana.com/address/CutfHeMxCDB9ytiA9XrVRBepzjTmH42HPXtrpWrQJs7S?cluster=devnet" target="_blank" rel="noopener">View on Solana <span aria-hidden="true">↗</span><span class="sr-only"> (opens Solana Explorer)</span></a>
-            <p class="proofs__id">Fingerprint <code>9a1efbc0…e439c</code></p>
           </li>
-          <li class="card proofs__item">
-            <h3>The program</h3>
-            <p>The code that runs the model, live on Solana's test network.</p>
+          <li class="proof" data-reveal>
+            <div class="proof__what">
+              <h3>The program</h3>
+              <p>The code that runs the model, live on Solana's test network.</p>
+            </div>
+            <p class="proof__id">Address <code>BfH35VV5…3yMt</code></p>
             <a class="btn btn--secondary btn--small" href="https://explorer.solana.com/address/BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt?cluster=devnet" target="_blank" rel="noopener">View on Solana <span aria-hidden="true">↗</span><span class="sr-only"> (opens Solana Explorer)</span></a>
-            <p class="proofs__id">Address <code>BfH35VV5…3yMt</code></p>
           </li>
-          <li class="card proofs__item">
-            <h3>The first story</h3>
-            <p>Written on Solana. We ran the same model on an ordinary computer and got the same story, word for word.</p>
+          <li class="proof" data-reveal>
+            <div class="proof__what">
+              <h3>The first story</h3>
+              <p>65 words, written on Solana. We ran the same model on an ordinary computer and got the same story, word for word.</p>
+            </div>
+            <p class="proof__id">Account <code>4pRrT19F…SUK1</code></p>
             <a class="btn btn--secondary btn--small" href="https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet" target="_blank" rel="noopener">View on Solana <span aria-hidden="true">↗</span><span class="sr-only"> (opens Solana Explorer)</span></a>
-            <p class="proofs__id">Account <code>4pRrT19F…SUK1</code></p>
           </li>
         </ul>
-        <p class="devline">Building with it? <a href="docs/">Docs</a> <span aria-hidden="true">·</span> <a href="architecture/">Architecture</a> <span aria-hidden="true">·</span> <a href="explorer/">Explorer</a></p>
+        <p class="devline" data-reveal>Building with it? <a href="docs/">Docs</a> <span aria-hidden="true">·</span> <a href="architecture/">Architecture</a> <span aria-hidden="true">·</span> <a href="explorer/">Explorer</a></p>
       </div>
     </section>
 
-    <!-- Follow -->
+    <!-- The live story flowing by: the characters' real lines, from the same feed as the hero. -->
+    <div class="marquee marquee--story" data-marquee-live data-speed="55" aria-hidden="true">
+      <div class="marquee__track" data-marquee-live-track>
+        <span class="mq-line c-pink"><b>Max</b>"Wow, that was fun!"</span>
+        <span class="mq-line c-amber"><b>Lily</b>"Yeah, it was!"</span>
+        <span class="mq-line is-story"><b>Narrator</b>They both laughed and had a great time flying in the rocket.</span>
+        <span class="mq-line c-cyan"><b>Ben</b>"We need to make sure the rocket is strong enough to fly to the moon!"</span>
+        <span class="mq-line c-pink"><b>Max</b>"Let's use a big ladder!"</span>
+        <span class="mq-line is-story"><b>Narrator</b>When the rocket was ready, they climbed up to the top.</span>
+      </div>
+    </div>
+
+    <!-- Follow: the page ends on one clear next step, and where things stand -->
     <section class="sec" id="follow" aria-labelledby="follow-title">
-      <div class="wrap">
-        <div class="card follow">
-          <h2 id="follow-title">Be there for the first story on mainnet</h2>
-          <p data-follow="closed">Sign-ups aren't open yet. In the meantime, you can watch the characters write, live.</p>
-          <a class="btn btn--primary" href="terminal/" data-follow="closed">Watch live</a>
-          <p data-follow="open" hidden>One email when it happens, and a few as each stage ships.</p>
-          <!-- Set data-endpoint to your form service's URL (see site/README.md); the form then
-               replaces the "not open yet" notice above. -->
-          <form class="form" data-waitlist data-endpoint="" novalidate data-follow="open" hidden>
-            <label class="sr-only" for="email">Email</label>
-            <input id="email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" required>
-            <label class="sr-only" for="role">I'm</label>
-            <select id="role" name="role">
-              <option value="person">Following along</option>
-              <option value="developer">I'm a developer</option>
-              <option value="business">For my business</option>
-            </select>
-            <button class="btn btn--primary" type="submit">Follow the build</button>
-          </form>
-          <p class="form__msg" role="status" aria-live="polite" data-waitlist-msg data-follow="open" hidden></p>
+      <div class="wrap follow">
+        <p class="hud" data-reveal>03 — What's next</p>
+        <h2 id="follow-title" data-reveal>Be there for the first story on Solana's main network</h2>
+        <p class="follow__lede" data-follow="closed" data-reveal>Sign-ups aren't open yet. Follow along on X, where each step is posted as it ships.</p>
+        <div class="follow__cta" data-follow="closed" data-reveal>
+          <a class="btn btn--primary" href="https://x.com/NeuronNetworkAI" rel="me noopener">Follow @NeuronNetworkAI <span aria-hidden="true">↗</span><span class="sr-only"> on X</span></a>
+          <a class="btn btn--secondary" href="terminal/">Watch live</a>
         </div>
+        <p class="follow__lede" data-follow="open" hidden>One email when it happens, and a few as each stage ships.</p>
+        <!-- Set data-endpoint to your form service's URL (see site/README.md); the form then
+             replaces the "not open yet" notice above. -->
+        <form class="form" data-waitlist data-endpoint="" novalidate data-follow="open" hidden>
+          <label class="sr-only" for="email">Email</label>
+          <input id="email" name="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" required>
+          <label class="sr-only" for="role">I'm</label>
+          <select id="role" name="role">
+            <option value="person">Following along</option>
+            <option value="developer">I'm a developer</option>
+            <option value="business">For my business</option>
+          </select>
+          <button class="btn btn--primary" type="submit">Follow the build</button>
+        </form>
+        <p class="form__msg" role="status" aria-live="polite" data-waitlist-msg data-follow="open" hidden></p>
+
+        <ol class="progress" aria-label="Where it stands" data-reveal>
+          <li class="is-done">Solana's test network</li>
+          <li class="is-done">Neuron Network</li>
+          <li class="is-done">Live characters</li>
+          <li class="is-done">A model 58 times bigger</li>
+          <li class="is-now"><span>Now</span>Solana's main network</li>
+          <li class="is-next"><span>Next</span>Our own model</li>
+        </ol>
       </div>
     </section>
 
     <!-- FAQ -->
     <section class="sec" id="faq" aria-labelledby="faq-title">
       <div class="wrap faq">
-        <h2 id="faq-title">FAQ</h2>
-        <details>
-          <summary>What is Solana?</summary>
-          <p>Solana is a public blockchain, which is a shared computer run by independent machines around the world. Anyone can see what runs on it and check the results, and no one can quietly change them.</p>
-        </details>
-        <details>
-          <summary>Is it live?</summary>
-          <p>Yes, on Solana's test network. The model is stored there, and it has written its first story. The same model on an ordinary computer wrote the same story, word for word. It also runs on Neuron Network, on our own servers for now, where the live characters use a model 58 times bigger. Solana's main network is next.</p>
-        </details>
-        <details>
-          <summary>How is this different from other AI on Solana?</summary>
-          <p>Most AI projects on Solana run the model on a server and use the chain for payments. Here the model itself runs on chain, so you can check the answer as well as the payment.</p>
-        </details>
-        <details>
-          <summary>How can anyone check it?</summary>
-          <p>Ask most AI the same question twice and you get two different answers. It also runs on someone else's computer, so you can't confirm which model wrote them. Our model's math uses only whole numbers, so the same model always writes the same story, on any computer. The model and every step of its work are public on Solana. Run the same model again, and if your story matches the one written on Solana, you know that model wrote it and nobody changed it.</p>
-        </details>
-        <details>
-          <summary>What is Neuron Network?</summary>
-          <p>It's a separate chain we built from Solana's own software, so programs written for Solana run on it without changes. We added one thing to it. The heavy math a language model needs runs directly on the hardware, which is why it's so much faster. Every few seconds it sends Solana a short fingerprint of its whole ledger, and Solana keeps it. Right now we run it on our own servers. The next step is letting anyone challenge a fingerprint they think is wrong.</p>
-          <p><a href="docs/rollup.html">How Neuron Network works, in the docs</a></p>
-        </details>
-        <details>
-          <summary>Why is the model so small?</summary>
-          <p>Every word takes a lot of math, and a Solana transaction can only do so much. The model on Solana is small, about 260,000 numbers, so each word takes only a few transactions. On Neuron Network, where that math runs directly on the hardware, the live characters already use one with 15 million numbers, and it writes much better stories. Every new model is measured the same way before it goes live, so you can see whether it's better.</p>
-        </details>
-        <details>
-          <summary>Does it cost money to run?</summary>
-          <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a one-time deposit, which stays with it for good because the model is locked. Each story takes a smaller deposit, which comes back when the story is closed.</p>
-        </details>
+        <h2 id="faq-title" data-reveal>Questions</h2>
+        <div class="faq__list" data-reveal>
+          <details>
+            <summary>What is Solana?</summary>
+            <p>Solana is a public blockchain, which is a shared computer run by independent machines around the world. Anyone can see what runs on it and check the results, and no one can quietly change them.</p>
+          </details>
+          <details>
+            <summary>Is it live?</summary>
+            <p>Yes, on Solana's test network. The model is stored there, and it has written its first story. The same model on an ordinary computer wrote the same story, word for word. It also runs on Neuron Network, on our own servers for now, where the live characters use a model 58 times bigger. Solana's main network is next.</p>
+          </details>
+          <details>
+            <summary>How is this different from other AI on Solana?</summary>
+            <p>Most AI projects on Solana run the model on a server and use the chain for payments. Here the model itself runs on chain, so you can check the answer as well as the payment.</p>
+          </details>
+          <details>
+            <summary>How can anyone check it?</summary>
+            <p>Ask most AI the same question twice and you get two different answers. It also runs on someone else's computer, so you can't confirm which model wrote them. Our model's math uses only whole numbers, so the same model always writes the same story, on any computer. The model and every step of its work are public on Solana. Run the same model again, and if your story matches the one written on Solana, you know that model wrote it and nobody changed it.</p>
+          </details>
+          <details>
+            <summary>What is Neuron Network?</summary>
+            <p>It's a separate chain we built from Solana's own software, so programs written for Solana run on it without changes. We added one thing to it. The heavy math a language model needs runs directly on the hardware, which is how it can run a much bigger model. Every few seconds it sends Solana a short fingerprint of its whole ledger, and Solana keeps it. Right now we run it on our own servers. The next step is letting anyone challenge a fingerprint they think is wrong.</p>
+            <p><a href="docs/rollup.html">How Neuron Network works, in the docs</a></p>
+          </details>
+          <details>
+            <summary>Why is the model so small?</summary>
+            <p>Every word takes a lot of math, and a Solana transaction can only do so much. The model on Solana is small, about 260,000 numbers, so each word takes only a few transactions. On Neuron Network, where that math runs directly on the hardware, the live characters already use one with 15 million numbers, and it writes much better stories. Every new model is measured the same way before it goes live, so you can see whether it's better.</p>
+          </details>
+          <details>
+            <summary>Does it cost money to run?</summary>
+            <p>A little. Solana charges a tiny fixed fee for every transaction, so a story costs a fraction of a cent per word. Storing the model takes a one-time deposit, which stays with it for good because the model is locked. Each story takes a smaller deposit, which comes back when the story is closed.</p>
+          </details>
+        </div>
       </div>
     </section>
   </main>
 
+  <div class="marquee marquee--footer" data-marquee data-speed="28" aria-hidden="true">
+    <div class="marquee__track"><div class="marquee__group"><span>Neuron Network</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
+  </div>
   <footer class="foot">
     <div class="wrap foot__in">
       <a class="brand brand--small" href="#top"><img class="brand__mark" src="brand/neuron-mark.png" width="215" height="202" alt="">Neuron Network</a>
@@ -330,12 +339,14 @@
         <a href="docs/">Docs</a>
         <a href="licenses/NOTICE.txt">Notices</a>
         <a href="https://x.com/NeuronNetworkAI" rel="me noopener" aria-label="Neuron Network on X">X</a>
+        <a href="./" data-replay-intro>Replay intro</a>
       </nav>
       <p>&copy; <span data-year>2026</span> Neuron Network · In development</p>
     </div>
   </footer>
 
   <script src="shader.js" defer></script>
+  <script src="neuron.js" defer></script>
   <script src="home.js" defer></script>
 </body>
 </html>

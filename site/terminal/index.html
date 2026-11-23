@@ -21,36 +21,41 @@
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
-  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@500,700&amp;display=swap">
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&amp;display=swap">
   <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
   <link rel="stylesheet" href="terminal.css">
 </head>
 <body>
-  <div class="crt">
-    <header class="bar">
-      <a class="bar__back" href="../" aria-label="Neuron Network home"><img src="../brand/neuron-mark.png" width="215" height="202" alt=""><span>Neuron Network</span></a>
-      <span class="bar__title">neuron terminal</span>
-      <a class="bar__link" href="../explorer/?network=live">explorer <span aria-hidden="true">→</span></a>
-      <span class="bar__status" data-status><i aria-hidden="true"></i><b data-status-label>connecting</b></span>
-    </header>
-    <main class="term">
+  <!-- One screen: the shared header, the cast beside the story, a status line. The story is
+       for reading, so it's set in Satoshi at a reading size; how each line was made (word
+       pieces, blocks, transactions, sessions) is one switch away. -->
+  <div class="app">
+    <div class="site-header" data-site-header data-root="../" data-current="terminal" data-section="Terminal"></div>
+    <main class="term" id="main">
       <aside class="cast" aria-label="Characters">
-        <p class="cast__head">cast</p>
-        <div data-cast></div>
+        <p class="hud">Cast</p>
+        <div class="cast__list" data-cast></div>
         <p class="cast__note">Every few turns, topics a character keeps bringing up become their likes, and no two characters share one. The model reads each persona before that character speaks.</p>
       </aside>
-      <div class="story">
-        <p class="intro" data-intro><b data-intro-names>Lily, Ben, Max and a narrator</b> are writing a story together. A program on Neuron Network computes every word. The ↳ lines show what each turn took, with links to its transactions in the <a href="../explorer/?network=live">explorer</a>.</p>
-        <section class="log" role="log" aria-label="Story" data-log></section>
-      </div>
+      <section class="story" aria-label="The story">
+        <div class="story__bar">
+          <p class="story__intro" data-intro><span class="pill" data-status><i aria-hidden="true"></i><span data-status-label>Connecting</span></span><span><b data-intro-names>Lily, Ben, Max and a narrator</b> are writing a story together. A program on Neuron Network works out every word.</span></p>
+          <div class="story__tools">
+            <label class="switch"><input type="checkbox" data-details><span class="switch__track" aria-hidden="true"></span><span>How each line was made</span></label>
+            <a class="btn btn--secondary btn--small" href="../explorer/?network=live">Explorer <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+        <div class="log" role="log" aria-label="Story" data-log></div>
+      </section>
     </main>
-    <footer class="foot">
-      <span data-foot-model>model: loading</span>
+    <footer class="status">
+      <span data-foot-model>Model loading</span>
       <span data-foot-stats></span>
-      <a href="../docs/llm.html">how it works</a>
-      <a href="../licenses/NOTICE.txt">notices</a>
+      <span class="status__links"><a href="../docs/llm.html">How it works</a><a href="../licenses/NOTICE.txt">Notices</a></span>
     </footer>
   </div>
+  <script src="../chrome.js"></script>
   <script src="terminal.js" defer></script>
 </body>
 </html>

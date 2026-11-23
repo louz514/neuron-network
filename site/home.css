@@ -1,196 +1,369 @@
-/* Neuron Network landing page, built to the brand board (docs/brand/neuron-brand-guidelines-v1.png):
-   Deep Black ground, Neuron Pink as the primary, Satoshi type, flat bordered cards, Lucide-style
-   line icons, the Core Gradient only as a thin marketing accent. Layout: a single 1160px column
-   of full-width sections. */
-
-/* Brand values live in tokens.css and the shared base, header, footer and buttons in site.css;
-   both are linked before this file, which holds only the landing page's own sections. */
+/* Neuron Network landing page, built to the brand board (docs/brand/neuron-brand-guidelines-v1.png)
+   and the rules in docs/brand/README.md. Layout: the claim, then the live story at full width
+   and big enough to read, then three short sections (how it works, check it yourself, follow)
+   and the questions. Brand values live in tokens.css; the shared base, header, footer and
+   buttons in site.css, both linked first. This file holds only the landing page's sections. */
 
 /* Shader background (shader.js): one fixed layer behind the whole page, faded in once its
    first frame is drawn. Without WebGL2 the canvas is removed and the page stays black. */
-.bg-shader { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0; pointer-events: none; opacity: 0; transition: opacity 400ms var(--ease); }
+/* The canvas sits behind the page (z-index -1) and nothing above it isolates, so the hero's
+   neuron video can screen-blend straight onto it. */
+.bg-shader { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: -1; pointer-events: none; opacity: 0; transition: opacity 400ms var(--ease); }
 .bg-shader.is-ready { opacity: 1; }
-main, .foot { position: relative; z-index: 1; }
+main, .foot { position: relative; }
 
-/* Hero */
-.hero { position: relative; overflow: hidden; padding-block: var(--space-16) var(--space-12); border-bottom: 1px solid var(--color-border); }
-@media (min-width: 1000px) { .hero { padding-block: var(--space-24) var(--space-16); } }
-.hero__in { position: relative; display: grid; gap: var(--space-12); align-items: center; }
-@media (min-width: 1000px) { .hero__in { grid-template-columns: 1fr 1.05fr; gap: var(--space-16); } }
-.hero__copy { display: grid; gap: var(--space-6); }
-.hero__sub { font-size: 19px; color: var(--color-text-secondary); max-width: 34em; }
-.hero__cta { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-/* A quiet way down to the proof at the bottom of the page. */
-.hero__check { justify-self: start; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); color: var(--color-text-secondary); font-size: 15px; font-weight: 500; text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 4px; transition: color var(--fast) var(--ease), text-decoration-color var(--fast) var(--ease); }
-.hero__check:hover { color: var(--color-text-primary); text-decoration-color: var(--color-primary); }
+/* Instrument-style label: small, spaced, monospaced. */
+.hud { display: inline-flex; align-items: center; gap: var(--space-2); font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); }
 
-/* The numbers under the hero: four measured facts, one row on wide screens, two by two on
-   phones (Miller: four items, read at a glance). */
-.facts { margin: var(--space-16) 0 0; padding-top: var(--space-8); border-top: 1px solid var(--color-border); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-8) 0; }
-@media (min-width: 800px) { .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-.facts div { display: grid; gap: var(--space-1); align-content: start; justify-items: center; text-align: center; padding-inline: var(--space-3); min-width: 0; }
-.facts div:nth-child(2n) { border-left: 1px solid var(--color-border); }
-@media (min-width: 800px) { .facts div + div { border-left: 1px solid var(--color-border); } }
-.facts dt { display: inline-flex; align-items: center; gap: var(--space-2); font: 600 clamp(28px, 3.4vw, 40px)/1.1 var(--font-mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.facts dd { margin: 0; font-size: 14px; color: var(--color-text-secondary); }
+/* ----- Hero: the claim and the neuron, then the live story ----- */
+.hero { padding-block: var(--space-8) var(--space-16); overflow-x: clip; }
+@media (min-width: 1000px) { .hero { padding-block: var(--space-12) var(--space-24); } }
+.hero__head { display: grid; margin-bottom: var(--space-8); }
+.hero__copy { display: grid; gap: var(--space-5); align-content: center; }
+.hero h1 { font-size: clamp(42px, 6.6vw, 84px); line-height: 1.0; letter-spacing: -0.035em; max-width: 9.5em; }
+.hero__sub { font-size: clamp(18px, 1.6vw, 21px); line-height: 1.55; color: var(--color-text-secondary); max-width: 30em; }
+/* The neuron: big, bleeding off the right edge and down behind the story panel. */
+.hero__neuron { pointer-events: none; order: -1; width: min(92vw, 460px); margin: calc(-1 * var(--space-6)) auto calc(-1 * var(--space-12)); }
+.hero__neuron video { display: block; width: 100%; height: auto; mix-blend-mode: screen; }
+@media (min-width: 1000px) {
+  .hero__head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 0; margin-bottom: var(--space-8); }
+  .hero__neuron { order: 0; width: auto; margin: -96px -14vw -260px -40px; }
+}
 
-/* Live story ticker: the characters' lines scroll right to left (home.js). A line that leaves
-   on the left comes back on the right, and a new line from the feed takes its place, so the
-   band never jumps. It pauses under the pointer and stays still for reduced motion. */
-.ticker { display: flex; align-items: center; gap: var(--space-4); margin-top: var(--space-12); }
-.ticker__tag { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); padding: 0 var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text-primary); font-size: 14px; font-weight: 500; text-decoration: none; transition: border-color var(--fast) var(--ease); }
-.ticker__tag:hover { border-color: var(--color-text-secondary); }
-.ticker__view { flex: 1; min-width: 0; overflow: hidden; -webkit-mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent); }
-.ticker__track { display: flex; width: max-content; will-change: transform; }
-.ticker__item { flex: none; position: relative; padding-right: var(--space-12); white-space: nowrap; font: 14px/1.6 var(--font-mono); color: var(--color-text-primary); }
-.ticker__item b { margin-right: var(--space-3); color: var(--color-primary); font-weight: 600; }
-.ticker__item.is-story { color: var(--color-text-secondary); font-style: italic; }
-.ticker__item.is-story b { color: var(--color-text-secondary); font-style: normal; }
-.ticker__item::after { content: ""; position: absolute; top: 50%; right: calc(var(--space-12) / 2 - 2px); width: 4px; height: 4px; border-radius: 50%; background: var(--color-border-strong); transform: translateY(-50%); }
-.ticker__item.is-new { animation: arrive 300ms var(--ease); }
+/* The story panel. One surface and one border (Prägnanz); the Core Gradient's one appearance
+   on the page is the thin rule along its top edge. */
+.stage { position: relative; margin: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.stage::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--gradient-core); }
+.stage__bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3) var(--space-6); flex-wrap: wrap; padding: var(--space-5) var(--space-6) var(--space-4); border-bottom: 1px solid var(--color-border); }
+@media (min-width: 720px) { .stage__bar { padding: var(--space-5) var(--space-8) var(--space-4); } }
+.stage__title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); font-size: 16px; font-weight: 500; color: var(--color-text-primary); }
+.stage__where { display: inline-flex; align-items: center; min-height: var(--target); font-size: 14px; color: var(--color-text-secondary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 4px; }
+.stage__where:hover { color: var(--color-text-primary); text-decoration-color: var(--color-accent); }
 
-/* Console: the same program at each runtime's measured speed */
-.console { position: relative; margin: 0; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); padding: var(--space-5); display: grid; gap: var(--space-4); min-width: 0; }
-/* The Core Gradient's one appearance: a thin rule along the console's top edge. */
-.console::before { content: ""; position: absolute; top: -1px; left: var(--radius-lg); right: var(--radius-lg); height: 2px; border-radius: 2px; background: var(--gradient-core); }
-.console__bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-.seg { display: inline-flex; padding: var(--space-1); gap: var(--space-1); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-background); }
-.seg__btn { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text-secondary); font: 500 14px var(--font-sans); cursor: pointer; transition: background-color 180ms var(--ease), color 180ms var(--ease); }
-.seg__btn:hover { color: var(--color-text-primary); }
-.seg__btn[aria-pressed="true"] { background: var(--color-surface); color: var(--color-text-primary); box-shadow: inset 0 0 0 1px var(--color-border); }
-/* Each runtime's color, used wherever the page compares the two: green for Neuron Network,
-   pink for Solana. */
-:root { --run-rollup: var(--color-accent); --run-solana: var(--color-primary); }
-.sw { width: 10px; height: 10px; border-radius: 3px; flex: none; }
-.sw--rollup { background: var(--run-rollup); }
-.sw--stock { background: var(--run-solana); }
-.console__replay { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: transparent; color: var(--color-text-primary); font: 500 14px var(--font-sans); cursor: pointer; }
-.console__replay:hover { border-color: var(--color-text-secondary); }
-.console__replay svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.console__text { height: 11.2em; overflow: hidden; padding: var(--space-4); border-radius: var(--radius-md); background: var(--color-background); border: 1px solid var(--color-border); white-space: pre-wrap; font-size: 15px; line-height: 1.6; }
-.console__prompt { color: var(--color-text-secondary); }
-.caret { display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--run-rollup); opacity: 0; }
-.console.is-running .caret { opacity: 1; }
-.console[data-mode="stock"] .caret { background: var(--run-solana); }
-.blocks { display: grid; gap: var(--space-2); }
-.blocks__row { display: flex; align-items: flex-end; gap: 3px; height: 44px; }
-.blocks__cell { position: relative; flex: 1 1 0; max-width: 22px; height: 100%; border-radius: 3px; background: var(--color-background); border: 1px solid var(--color-border); overflow: hidden; }
-.blocks__cell i { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--run-rollup); }
-/* Both runs share one scale, so Solana's ~4 tokens fill 3% of a bar; a block that holds any
-   tokens always shows at least a sliver. */
-.blocks__cell i.is-some { min-height: 3px; }
-.console[data-mode="stock"] .blocks__cell i { background: var(--run-solana); }
-.blocks__key { font-size: 12px; color: var(--color-text-faint); }
-.console__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); margin: 0; }
-.console__stats div { padding: var(--space-3); border-radius: var(--radius-md); background: var(--color-background); border: 1px solid var(--color-border); min-width: 0; }
-.console__stats dt { font-family: var(--font-mono); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.console__stats dd { margin: 0; font-size: 12px; color: var(--color-text-secondary); }
-.console__note { font-size: 13px; color: var(--color-text-secondary); }
-.console__note.is-done { color: var(--color-text-primary); }
-.console__switch { padding: 0; border: 0; background: none; color: var(--color-primary); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.console__switch:hover { color: var(--color-primary-hover); }
-.console__more { color: var(--color-text-faint); }
+/* Live / Recent pill: grey until the feed answers, then green and pulsing. */
+.pill { display: inline-flex; align-items: center; gap: var(--space-2); padding: 3px 10px 3px 8px; border: 1px solid var(--color-border-strong); border-radius: 999px; font: 500 13px/1.4 var(--font-sans); color: var(--color-text-secondary); white-space: nowrap; }
+.pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--color-text-faint); }
+.pill.is-live { border-color: rgba(20, 241, 149, 0.45); color: var(--color-accent); }
+.pill.is-live i { background: var(--color-accent); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
 
-/* Sections */
-.sec { padding-block: var(--space-16); border-bottom: 1px solid var(--color-border); }
+/* The lines: newest at the bottom, older ones fading out at the top. The view's height is
+   fixed, so nothing below it moves when a line arrives (Doherty: no layout shift). */
+.stage__view { position: relative; height: clamp(300px, 34vh, 380px); padding: 0 var(--space-6); overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 38%); mask-image: linear-gradient(to bottom, transparent 0, #000 38%); }
+@media (min-width: 720px) { .stage__view { padding: 0 var(--space-8); } }
+.lines { position: absolute; left: var(--space-6); right: var(--space-6); bottom: var(--space-6); margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-3); }
+@media (min-width: 720px) { .lines { left: var(--space-8); right: var(--space-8); } }
+.ln { display: grid; grid-template-columns: 6.2em minmax(0, 1fr); gap: var(--space-4); align-items: baseline; font-size: clamp(18px, 1.75vw, 25px); line-height: 1.45; letter-spacing: -0.005em; color: var(--color-text-primary); }
+.ln b { font: 600 0.62em/1 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--cast-story); padding-top: 0.15em; }
+.ln.c-amber b { color: var(--cast-lily); }
+.ln.c-cyan b { color: var(--cast-ben); }
+.ln.c-pink b { color: var(--cast-max); }
+.ln.is-story span { color: var(--cast-story); font-style: italic; }
+.ln.is-new { animation: arrive 420ms var(--ease); }
+.ln.is-writing span::after { content: ""; display: inline-block; width: 0.09em; height: 1em; margin-left: 0.12em; vertical-align: -0.14em; background: var(--color-accent); animation: blink 1s steps(1) infinite; }
+@keyframes arrive { from { opacity: 0; transform: translateY(12px); } }
+@keyframes blink { 50% { opacity: 0; } }
+@media (max-width: 560px) {
+  .ln { grid-template-columns: 1fr; gap: 2px; }
+  .ln b { font-size: 11px; }
+}
+
+.stage__foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-5) var(--space-6); border-top: 1px solid var(--color-border); }
+@media (min-width: 720px) { .stage__foot { padding: var(--space-5) var(--space-8); } }
+.stage__cta { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.stage__note { font-size: 15px; color: var(--color-text-secondary); }
+
+/* ----- Sections: one rhythm, a different shape each ----- */
+.sec { padding-block: var(--space-16); border-top: 1px solid var(--color-border); }
 @media (min-width: 1000px) { .sec { padding-block: var(--space-24); } }
-.sec__head { display: grid; gap: var(--space-4); max-width: 46em; margin-bottom: var(--space-12); }
-.sec__lede { font-size: 18px; color: var(--color-text-secondary); }
-/* The one link from a plain section to its technical version (docs, architecture). */
-.sec__more { margin-top: var(--space-6); font-weight: 500; }
-.sec__more a { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); text-decoration: none; }
-.sec__more a:hover { text-decoration: underline; }
+.sec__head { display: grid; gap: var(--space-4); margin-bottom: var(--space-12); max-width: 46em; }
+.sec__lede { font-size: clamp(18px, 1.5vw, 20px); line-height: 1.55; color: var(--color-text-secondary); }
 
-/* How it works */
-.steps { list-style: none; margin: 0 0 var(--space-6); padding: 0; display: grid; gap: var(--space-4); }
-@media (min-width: 900px) { .steps { grid-template-columns: repeat(3, 1fr); } }
-.steps .card { display: grid; gap: var(--space-3); align-content: start; }
-.steps p { color: var(--color-text-secondary); }
-.steps__icon { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: var(--radius-md); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-primary); }
-.steps__icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-/* Runtimes */
-.versus { display: grid; gap: var(--space-4); }
-@media (min-width: 900px) { .versus { grid-template-columns: 1fr 1fr; } }
-.rt { display: grid; gap: var(--space-4); align-content: start; }
-.rt--rollup { border-color: var(--run-rollup); }
-.rt__head { display: flex; align-items: center; gap: var(--space-3); }
-.rt__where { font-size: 14px; color: var(--color-text-secondary); margin-top: calc(-1 * var(--space-2)); }
-.rt__big { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); color: var(--color-text-secondary); }
-.rt__big span { font: 600 44px/1 var(--font-mono); color: var(--color-text-primary); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
-.rt__list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-3); border-top: 1px solid var(--color-border); padding-top: var(--space-4); }
-.rt__list li { position: relative; padding-left: var(--space-6); color: var(--color-text-secondary); }
-.rt__list li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--color-text-faint); }
-.rt--rollup .rt__list li::before { border-color: var(--run-rollup); }
-.rt__list b { color: var(--color-text-primary); }
-.versus + .fine { margin-top: var(--space-6); }
+/* FIG. 01, the model: its real numbers as dots, with a light running through the blocks. */
+.model { margin: 0 0 var(--space-16); padding: var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-background); }
+@media (min-width: 720px) { .model { padding: var(--space-6) var(--space-8) var(--space-8); } }
+.model__hud { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin-bottom: var(--space-5); font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); }
+.model__hud span:last-child { color: var(--color-text-faint); }
+.model__view { position: relative; }
+.model__view canvas { display: block; width: 100%; height: auto; aspect-ratio: 1218 / 272; }
+.model__story { min-height: 3.2em; margin-top: var(--space-6); font-size: clamp(18px, 1.7vw, 24px); line-height: 1.5; letter-spacing: -0.005em; color: var(--color-text-primary); max-width: 46em; }
+.model__story .p { color: var(--color-text-faint); }
+.model__story .w { opacity: 0; transition: opacity 200ms var(--ease); }
+.model__story .w.on { opacity: 1; }
+.model__story .w.cur::after { content: ""; display: inline-block; width: 0.09em; height: 1em; margin-left: 0.1em; vertical-align: -0.14em; background: var(--color-accent); }
+.model__cap { margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--color-border); font-size: 15px; line-height: 1.6; color: var(--color-text-secondary); max-width: 52em; }
 
-/* Agents */
-.agents { display: grid; gap: var(--space-12); align-items: center; }
-@media (min-width: 1000px) { .agents { grid-template-columns: 1fr 1.1fr; } }
-.agents__copy { display: grid; gap: var(--space-5); justify-items: start; }
-.agents__copy p { color: var(--color-text-secondary); max-width: 34em; }
-.tty { padding: 0; overflow: hidden; }
-.tty__bar { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--color-border); font-size: 13px; color: var(--color-text-secondary); }
-.tty__bar b { color: var(--color-text-primary); font-weight: 500; }
-.tty__log { display: grid; gap: var(--space-3); padding: var(--space-5); font: 14px/1.6 var(--font-mono); }
-.tty__log p { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: var(--space-2); }
-.tty__who { color: var(--color-primary); font-weight: 600; }
-.tty__story { color: var(--color-text-secondary); font-style: italic; }
-.tty__story .tty__who { color: var(--color-text-secondary); font-style: normal; }
-.tty__log p.is-new { animation: arrive 300ms var(--ease); }
-@keyframes arrive { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+/* How it works: three steps side by side, each under a rule, no boxes (Prägnanz). */
+.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-8); counter-reset: step; }
+@media (min-width: 860px) { .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-12); } }
+.steps li { display: grid; align-content: start; gap: var(--space-3); padding-top: var(--space-5); border-top: 2px solid var(--color-border); }
+.steps li:first-child { border-top-color: var(--color-primary); }
+.steps__n { font: 500 14px/1 var(--font-mono); color: var(--color-primary); letter-spacing: 0.02em; }
+.steps h3 { font-size: clamp(28px, 2.6vw, 34px); font-weight: 700; letter-spacing: -0.02em; }
+.steps li > p:last-child { font-size: 18px; line-height: 1.6; color: var(--color-text-secondary); }
 
-/* Progress */
-.road { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
-.road__item { display: grid; gap: var(--space-2); align-content: start; padding: var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
-.road__item h3 { font-size: 18px; }
-.road__item p { font-size: 14px; color: var(--color-text-secondary); }
-.road__state { justify-self: start; font-size: 12px; font-weight: 500; padding: 2px var(--space-2); border-radius: var(--radius-sm); border: 1px solid var(--color-border); color: var(--color-text-secondary); }
-.road__item.is-done .road__state { color: var(--color-accent); border-color: rgba(20, 241, 149, 0.45); }
-.road__item.is-now { border-color: var(--color-action); }
-.road__item.is-now .road__state { background: var(--color-action); color: var(--color-background); border-color: var(--color-action); }
+/* Where the live story runs: Neuron Network is green (the board's accent for the rollup). */
+.where { display: grid; gap: var(--space-5); margin-top: var(--space-16); padding: var(--space-6); border: 1px solid var(--color-border); border-left: 3px solid var(--color-accent); border-radius: var(--radius-lg); background: var(--color-surface); }
+@media (min-width: 720px) { .where { padding: var(--space-8); } }
+@media (min-width: 1000px) { .where { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: end; gap: var(--space-12); } }
+.where h3 { font-size: 24px; font-weight: 700; margin-bottom: var(--space-3); }
+.where p { font-size: 18px; line-height: 1.6; color: var(--color-text-secondary); }
+.where__links { display: grid; gap: var(--space-1); }
+.where__links a { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--target); font-weight: 500; text-decoration: none; }
+.where__links a:hover { text-decoration: underline; }
 
-/* FAQ */
-/* The FAQ closes the page, so no rule under it before the footer. */
-.sec#faq { border-bottom: 0; }
-.faq { max-width: 820px; }
-.faq h2 { margin-bottom: var(--space-8); }
-.faq details { border-bottom: 1px solid var(--color-border); }
-.faq details:first-of-type { border-top: 1px solid var(--color-border); }
-.faq summary { position: relative; padding: var(--space-5) var(--space-12) var(--space-5) 0; font-size: 19px; font-weight: 500; cursor: pointer; list-style: none; }
-.faq summary::-webkit-details-marker { display: none; }
-.faq summary::after { content: "+"; position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); font-size: 24px; font-weight: 300; color: var(--color-text-secondary); transition: transform 200ms var(--ease); }
-.faq details[open] summary::after { transform: translateY(-50%) rotate(45deg); color: var(--color-primary); }
-.faq details p { padding: 0 0 var(--space-5); color: var(--color-text-secondary); max-width: 42em; }
+/* Check it yourself: one row per thing to check, a full-width list (Jakob: reads like a table). */
+.proofs { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--color-border); }
+.proof { display: grid; gap: var(--space-3) var(--space-8); padding-block: var(--space-6); border-bottom: 1px solid var(--color-border); align-items: center; }
+@media (min-width: 860px) { .proof { grid-template-columns: minmax(0, 1fr) 13em auto; padding-block: var(--space-8); } }
+.proof h3 { font-size: 22px; font-weight: 700; margin-bottom: var(--space-1); }
+.proof__what p { font-size: 17px; color: var(--color-text-secondary); max-width: 34em; }
+.proof__id { font-size: 13px; color: var(--color-text-faint); }
+.proof__id code { color: var(--color-text-secondary); font-size: 13px; }
+.proof .btn { justify-self: start; }
+@media (min-width: 860px) { .proof .btn { justify-self: end; } }
+.devline { margin-top: var(--space-8); font-size: 15px; color: var(--color-text-secondary); }
+.devline a { display: inline-flex; align-items: center; min-height: var(--target); }
 
-/* Check it yourself: three plain cards, each one click from Solana's own explorer, with the
-   address underneath for anyone who wants to compare it by eye. */
-.proofs { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
-@media (min-width: 900px) { .proofs { grid-template-columns: repeat(3, 1fr); } }
-.proofs__item { display: grid; grid-template-rows: auto 1fr auto auto; gap: var(--space-3); justify-items: start; }
-.proofs__item h3 { font-size: 20px; }
-.proofs__item p { color: var(--color-text-secondary); }
-.proofs__item .proofs__id { font-size: 13px; color: var(--color-text-faint); }
-.proofs__id code { color: var(--color-text-secondary); }
-.devline { margin-top: var(--space-8); color: var(--color-text-secondary); }
-.devline a { display: inline-flex; align-items: center; min-height: var(--target); font-weight: 500; }
+/* The proof chapter: full-bleed Neuron Pink with Deep Black text (9.6:1), the one place the
+   page flips, so the proof is the part people remember (Von Restorff). */
+.sec--pink { background: var(--color-primary); color: var(--color-background); border-top: 0; }
+.sec--pink .hud, .sec--pink .sec__lede, .sec--pink .proof__what p, .sec--pink .devline { color: rgba(11, 10, 15, 0.74); }
+.sec--pink .proofs, .sec--pink .proof { border-color: rgba(11, 10, 15, 0.2); }
+.sec--pink .proof__id { color: rgba(11, 10, 15, 0.62); }
+.sec--pink .proof__id code { color: var(--color-background); }
+.sec--pink .btn--secondary { background: var(--color-background); border-color: var(--color-background); color: var(--color-text-primary); }
+.sec--pink .btn--secondary:hover { background: var(--color-surface-2); border-color: var(--color-surface-2); }
+.sec--pink a:not(.btn) { color: var(--color-background); text-decoration-thickness: 1px; }
+.sec--pink :focus-visible { outline-color: var(--color-background); }
+.sec--pink + .sec { border-top: 0; }
 
-/* Follow: until a form service is connected the card says so up front and offers the live
-   terminal instead; home.js swaps in the form once data-endpoint is set. */
-.follow { display: grid; gap: var(--space-4); justify-items: start; }
-.follow [hidden] { display: none; }
-.follow > p { color: var(--color-text-secondary); }
-.form { display: grid; gap: var(--space-3); width: 100%; margin-top: var(--space-2); }
-@media (min-width: 760px) { .form { grid-template-columns: minmax(0, 1fr) auto auto; } }
-.form input, .form select { min-height: 44px; padding: var(--space-3) var(--space-4); border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-background); color: var(--color-text-primary); font: 16px var(--font-sans); min-width: 0; }
-.form input::placeholder { color: var(--color-text-faint); }
-.form input:focus-visible, .form select:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
-.form__msg { min-height: 1.5em; font-size: 15px; font-weight: 500; }
-.form__msg.is-ok { color: var(--color-solana-green); }
+/* Follow: the end of the page, one action and where things stand (peak-end). */
+.follow { display: grid; justify-items: start; gap: var(--space-5); }
+.follow h2 { font-size: clamp(32px, 4.6vw, 56px); line-height: 1.05; letter-spacing: -0.025em; max-width: 14em; }
+.follow__lede { font-size: clamp(18px, 1.5vw, 20px); color: var(--color-text-secondary); max-width: 36em; }
+.follow__cta { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-2); }
+.progress { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: var(--space-12) 0 0; padding: var(--space-6) 0 0; list-style: none; border-top: 1px solid var(--color-border); width: 100%; font-size: 15px; color: var(--color-text-secondary); }
+.progress li { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; }
+.progress .is-done::before { content: ""; width: 16px; height: 16px; flex: none; border-radius: 50%; background: var(--color-accent-soft) no-repeat center / 10px 10px; border: 1px solid rgba(20, 241, 149, 0.45);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314f195' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
+.progress .is-now { color: var(--color-text-primary); font-weight: 500; }
+.progress li span { padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; }
+.progress .is-now span { background: var(--color-action-soft); color: var(--color-action); }
+.progress .is-next span { border: 1px solid var(--color-border-strong); color: var(--color-text-secondary); }
+
+/* The follow form, shown once a form service is connected (see site/README.md). */
+.form { display: flex; flex-wrap: wrap; gap: var(--space-3); width: 100%; max-width: 640px; }
+.form input, .form select { min-height: var(--target); padding: 0 var(--space-4); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-background); color: var(--color-text-primary); font: 16px var(--font-sans); }
+.form input { flex: 1 1 240px; }
+.form input:focus, .form select:focus { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.form__msg { min-height: 1.6em; font-size: 15px; color: var(--color-text-secondary); }
+.form__msg.is-ok { color: var(--color-accent); }
 .form__msg.is-error { color: var(--color-action); }
 
-/* Touch screens (Fitts): the console's controls grow to 44px. */
-@media (pointer: coarse) {
-  .seg__btn, .console__replay { min-height: var(--target); }
-  .console__switch { min-height: var(--target); }
+/* Questions: the same left edge as everything above, a readable measure, +/− (Jakob). */
+.faq { display: grid; gap: var(--space-8); }
+@media (min-width: 1000px) { .faq { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--space-12); align-items: start; } }
+.faq__list { border-top: 1px solid var(--color-border); }
+.faq details { border-bottom: 1px solid var(--color-border); }
+.faq summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 64px; padding-block: var(--space-3); cursor: pointer; list-style: none; font-size: 19px; font-weight: 500; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: "+"; flex: none; width: 28px; text-align: center; font: 400 24px/1 var(--font-sans); color: var(--color-text-secondary); }
+.faq details[open] summary::after { content: "\2212"; }
+.faq summary:hover::after { color: var(--color-primary); }
+.faq details p { padding-bottom: var(--space-5); max-width: 40em; font-size: 17px; line-height: 1.65; color: var(--color-text-secondary); }
+.faq details p + p { margin-top: calc(-1 * var(--space-2)); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ln.is-new, .ln.is-writing span::after, .pill.is-live i { animation: none; }
 }
+
+/* Anything marked hidden stays hidden, whatever its display rule (the follow form until a
+   form service is connected). */
+[hidden] { display: none !important; }
+@media (max-width: 560px) { .model__story { font-size: 16px; } .model { padding: var(--space-4); } }
+
+/* ----- Entry screen ----- */
+/* Full screen over the page, once per session (the class comes from the inline script in the
+   head). The neuron in the middle, the name and one button under it, small instrument labels
+   in the corners. On Enter: the neuron zooms in a little and fades while it still has the black
+   behind it to blend with, then the black fades away onto the page. */
+.intro { display: none; }
+.intro-on .intro, .intro-leaving .intro { position: fixed; inset: 0; z-index: 200; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; justify-items: center; padding: var(--space-5) var(--space-6); background: #000; color: var(--color-text-primary); overflow: hidden; }
+.intro-on body { overflow: hidden; }
+.intro::before { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(60% 55% at 50% 42%, rgba(153, 69, 255, 0.10), transparent 70%); }
+
+.intro__hud { position: absolute; display: inline-flex; align-items: center; gap: var(--space-2); max-width: 46vw; font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-faint); }
+.intro__hud--tl { top: var(--space-5); left: var(--space-6); }
+.intro__hud--tr { top: var(--space-5); right: var(--space-6); color: var(--color-accent); }
+.intro__hud--bl { bottom: var(--space-5); left: var(--space-6); }
+.intro__hud--br { bottom: var(--space-5); right: var(--space-6); text-align: right; justify-content: flex-end; }
+@media (max-width: 720px) { .intro__hud--tl, .intro__hud--bl { display: none; } .intro__hud--br { left: var(--space-4); right: var(--space-4); justify-content: center; max-width: none; } .intro__hud--tr { right: 50%; transform: translateX(50%); white-space: nowrap; } }
+
+.intro__stage { grid-row: 2; position: relative; display: grid; place-items: center; width: 100%; min-height: 0; }
+.intro__neuron { display: block; height: 100%; max-height: min(78vh, 980px); width: auto; max-width: 92vw; aspect-ratio: 1; object-fit: contain; mix-blend-mode: screen;
+  transition: transform 700ms cubic-bezier(0.5, 0, 0.75, 0), opacity 520ms ease; }
+.intro__copy { grid-row: 3; display: grid; justify-items: center; gap: var(--space-3); margin-top: calc(-1 * var(--space-12)); text-align: center; position: relative; transition: opacity 380ms ease, transform 380ms ease; }
+.intro__title { font-size: clamp(40px, 6vw, 76px); font-weight: 700; line-height: 1; letter-spacing: -0.03em; }
+.intro__sub { font-size: clamp(17px, 1.6vw, 21px); color: var(--color-text-secondary); }
+.intro__enter { min-height: 52px; margin-top: var(--space-4); padding: 0 var(--space-8); font-size: 17px; }
+.intro__enter span { transition: transform var(--fast) var(--ease); }
+.intro__enter:hover span { transform: translateX(3px); }
+.intro__hud, .intro::before { transition: opacity 380ms ease; }
+
+/* The first frame lands softly. */
+.intro-on .intro__neuron { animation: intro-in 1400ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.intro-on .intro__copy { animation: intro-up 900ms 350ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@keyframes intro-in { from { opacity: 0; transform: scale(0.92); } }
+@keyframes intro-up { from { opacity: 0; transform: translateY(14px); } }
+
+/* Leaving: neuron and words first, then the black. */
+.intro-leaving .intro { pointer-events: none; animation: intro-out 520ms 420ms ease both; }
+.intro-leaving .intro__neuron { transform: scale(1.18); opacity: 0; }
+.intro-leaving .intro__copy, .intro-leaving .intro__hud, .intro-leaving .intro::before { opacity: 0; }
+.intro-leaving .intro__copy { transform: translateY(-8px); }
+@keyframes intro-out { to { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-on .intro__neuron, .intro-on .intro__copy { animation: none; }
+  .intro-leaving .intro__neuron { transform: none; }
+  .intro-leaving .intro { animation-delay: 0ms; }
+}
+
+/* ----- How it works, as a scroll chapter ----- */
+/* Tall section, pinned inner screen: the steps on the left, FIG. 01 on the right. Scroll
+   drives the three steps (home.js). Phones, short screens and reduced motion get the same
+   content unpinned. */
+.chapter { padding: 0; height: 400vh; }
+.chapter__pin { position: sticky; top: 64px; height: calc(100vh - 64px); height: calc(100dvh - 64px); display: grid; align-items: center; }
+.chapter__in { display: grid; gap: var(--space-8); align-items: center; width: 100%; }
+@media (min-width: 1000px) { .chapter__in { grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.6fr); gap: var(--space-12); } }
+.chapter__text h2 { margin: var(--space-3) 0 var(--space-8); }
+.chapter__steps { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-5); }
+.chapter__steps li { padding-left: var(--space-5); border-left: 2px solid var(--color-border); opacity: 0.34; transition: opacity 320ms var(--ease), border-color 320ms var(--ease); }
+.chapter__steps li.is-on { opacity: 1; border-left-color: var(--color-primary); }
+.chapter__steps h3 { margin: var(--space-1) 0 var(--space-2); font-size: clamp(24px, 2.2vw, 30px); font-weight: 700; letter-spacing: -0.02em; }
+.chapter__steps li > p:last-child { font-size: 16px; line-height: 1.55; color: var(--color-text-secondary); }
+.chapter__bar { height: 2px; margin-top: var(--space-8); background: var(--color-border); border-radius: 2px; overflow: hidden; }
+.chapter__bar i { display: block; height: 100%; width: 0; background: var(--color-primary); }
+.chapter .model { margin: 0; }
+.chapter .model canvas { display: block; width: 100%; height: auto; aspect-ratio: 1218 / 272; }
+.model__runs { display: grid; gap: var(--space-4); margin-top: var(--space-5); }
+.run { padding-top: var(--space-3); border-top: 1px solid var(--color-border); transition: opacity 320ms var(--ease); }
+.run[data-run="pc"] { opacity: 0.3; }
+.run[data-run="pc"].is-on { opacity: 1; }
+.run__where { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin-bottom: var(--space-2); font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-faint); }
+.run__ok { color: var(--color-accent); opacity: 0; transition: opacity 320ms var(--ease); }
+.run__ok::before { content: "\2713  "; }
+.run__ok.is-on { opacity: 1; }
+.run__text { font-size: clamp(15px, 1.15vw, 17px); line-height: 1.55; color: var(--color-text-primary); }
+.run__text .p { color: var(--color-text-faint); }
+.run__text .w { opacity: 0; }
+.run__text .w.on { opacity: 1; }
+.run__text .w.cur::after { content: ""; display: inline-block; width: 0.09em; height: 1em; margin-left: 0.1em; vertical-align: -0.14em; background: var(--color-accent); }
+.chapter .model__cap { font-size: 14px; }
+@media (max-width: 999px), (max-height: 699px) {
+  .chapter { height: auto; padding-block: var(--space-16); }
+  .chapter__pin { position: static; height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chapter { height: auto; padding-block: var(--space-16); }
+  .chapter__pin { position: static; height: auto; }
+  .chapter__steps li { opacity: 1; }
+}
+.sec--where { padding-block: var(--space-12) var(--space-16); }
+.sec--where .where { margin-top: 0; }
+
+/* Focus moved to the headline after the entry screen is for screen readers: no ring. */
+.hero h1:focus { outline: none; }
+
+/* Scroll progress: a thin pink line along the bottom of the header. */
+.nav::after { content: ""; position: absolute; left: 0; bottom: -1px; height: 2px; width: calc(var(--scroll, 0) * 100%); background: var(--color-primary); pointer-events: none; }
+
+/* Reveal on scroll (home.js adds .js-reveal; without it everything is simply shown). */
+.js-reveal [data-reveal] { opacity: 0; transform: translateY(28px); transition: opacity 800ms cubic-bezier(0.2, 0.7, 0.2, 1), transform 800ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.js-reveal [data-reveal].is-in { opacity: 1; transform: none; }
+.js-reveal .proof[data-reveal]:nth-child(2) { transition-delay: 90ms; }
+.js-reveal .proof[data-reveal]:nth-child(3) { transition-delay: 180ms; }
+
+/* After Enter: the hero's parts rise in one after another as the black fades. */
+.intro-leaving .hero__copy > *, .intro-leaving .stage { animation: rise 900ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.intro-leaving .hero__copy > :nth-child(1) { animation-delay: 420ms; }
+.intro-leaving .hero__copy > :nth-child(2) { animation-delay: 500ms; }
+.intro-leaving .hero__copy > :nth-child(3) { animation-delay: 600ms; }
+.intro-leaving .stage { animation-delay: 700ms; }
+@keyframes rise { from { opacity: 0; transform: translateY(26px); } }
+@media (prefers-reduced-motion: reduce) { .intro-leaving .hero__copy > *, .intro-leaving .stage { animation: none; } }
+@media (max-width: 720px) {
+  .intro-on .intro, .intro-leaving .intro { padding: var(--space-12) var(--space-4) calc(var(--space-16) + env(safe-area-inset-bottom, 0px)); }
+  .intro__stage { align-items: end; }
+  .intro__neuron { max-width: 100vw; width: 100vw; height: auto; }
+  .intro__copy { margin-top: calc(-1 * var(--space-4)); }
+  .intro__hud--br { bottom: calc(var(--space-5) + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* ----- Marquees: bands of type that flow through the page ----- */
+/* Endless, and tied to the reader: scrolling speeds them up, scrolling back up turns the
+   static ones around (home.js). With reduced motion they sit still. */
+.marquee { position: relative; overflow: hidden; padding-block: var(--space-6); border-block: 1px solid var(--color-border); user-select: none; -webkit-user-select: none; }
+.marquee__track { display: flex; width: max-content; will-change: transform; }
+.marquee__group { display: flex; align-items: center; flex: none; }
+.marquee__group > span { white-space: nowrap; padding-inline: 0.42em; }
+.marquee__mark { display: block; flex: none; height: 0.6em; width: auto; }
+.marquee .is-outline { color: transparent; -webkit-text-stroke: 1.5px var(--color-text-secondary); }
+.marquee--statement { padding-block: var(--space-8); font: 700 clamp(44px, 7vw, 112px)/1 var(--font-sans); letter-spacing: -0.035em; color: var(--color-text-primary); }
+.marquee--pink { padding-block: var(--space-8); border: 0; background: var(--color-primary); color: var(--color-background); font: 700 clamp(40px, 6vw, 96px)/1 var(--font-sans); letter-spacing: -0.035em; }
+.marquee--pink .is-outline { -webkit-text-stroke-color: var(--color-background); }
+.marquee--pink .marquee__mark { filter: brightness(0); opacity: 0.85; }
+.marquee--pink + .sec--pink { padding-top: var(--space-12); }
+.marquee--story { padding-block: var(--space-8); font: 500 clamp(24px, 2.8vw, 40px)/1.2 var(--font-sans); letter-spacing: -0.015em; }
+.mq-line { display: inline-flex; align-items: baseline; gap: 0.5em; flex: none; white-space: nowrap; padding-right: 2.2em; position: relative; color: var(--color-text-primary); }
+.mq-line::after { content: ""; position: absolute; right: 1.05em; top: 50%; width: 0.16em; height: 0.16em; border-radius: 50%; background: var(--color-border-strong); }
+.mq-line b { font: 600 0.42em/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--cast-story); transform: translateY(-0.35em); }
+.mq-line.c-amber b { color: var(--cast-lily); }
+.mq-line.c-cyan b { color: var(--cast-ben); }
+.mq-line.c-pink b { color: var(--cast-max); }
+.mq-line.is-story { color: var(--cast-story); font-style: italic; }
+.mq-line.is-story b { font-style: normal; }
+.mq-line.is-new { animation: mq-arrive 600ms ease; }
+@keyframes mq-arrive { from { opacity: 0; } }
+.marquee--footer { padding-block: var(--space-8) 0; border: 0; font: 700 clamp(72px, 15vw, 240px)/0.95 var(--font-sans); letter-spacing: -0.04em; color: transparent; -webkit-text-stroke: 1px var(--color-border-strong); }
+.marquee--footer .marquee__mark { opacity: 0.35; }
+.marquee--footer + .foot { border-top: 0; }
+
+/* ----- Design pass, 2026-11-22 ----- */
+/* Hero: the neuron floats over the story panel's top-right corner (depth), whole, never cut.
+   The screen blend sits on the container, which stacks above the panel, so the video's black
+   disappears over the panel as well as over the page. */
+.hero__neuron { position: relative; z-index: 2; mix-blend-mode: screen; }
+.hero__neuron video { mix-blend-mode: normal; }
+@media (min-width: 1000px) {
+  .hero__neuron { margin: -72px -10vw -170px -24px; }
+}
+.stage { z-index: 1; }
+.stage__note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-5); }
+.stage__note .stage__where { min-height: 0; }
+/* Live lines: a tighter name column, so name and line read as one. */
+.ln { grid-template-columns: 4.6em minmax(0, 1fr); }
+/* The chapter: the two runs side by side on wide screens, read as a comparison. */
+@media (min-width: 1000px) {
+  .model__runs { grid-template-columns: 1fr 1fr; gap: var(--space-8); }
+}
+
+/* ----- The live neuron (neuron.js) ----- */
+/* A square stage: the poster (a Cycles render) until the points are drawn, then the canvas.
+   Dragging spins it; vertical swipes still scroll the page. */
+.neuron-stage { position: relative; width: 100%; aspect-ratio: 1; }
+.neuron-poster, .neuron-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.neuron-poster { object-fit: contain; transition: opacity 700ms ease; }
+.neuron-canvas { opacity: 0; transition: opacity 900ms ease; touch-action: pan-y; cursor: grab; }
+.neuron-canvas.is-ready { opacity: 1; }
+.neuron-canvas.is-dragging { cursor: grabbing; }
+.neuron-stage:has(.neuron-canvas.is-ready) .neuron-poster { opacity: 0; }
+.hero__neuron { pointer-events: auto; mix-blend-mode: normal; }
+.neuron-hint { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); font-size: 11px; color: var(--color-text-faint); pointer-events: none; transition: opacity 400ms ease; }
+.hero__neuron:hover .neuron-hint { opacity: 0; }
+.intro__stage .neuron-stage { height: 100%; width: auto; max-width: 92vw; max-height: min(80vh, 1000px); }
+@media (max-width: 720px) { .intro__stage .neuron-stage { width: 100vw; height: auto; max-height: none; } }
+@media (max-width: 999px) { .neuron-hint { display: none; } }

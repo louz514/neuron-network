@@ -39,6 +39,8 @@ const BIG_VOCAB = 4096;
 const MODELS = {
   stories260K: { ckpt: "stories260K.bin", tok: "tok512.bin" },
   stories15M: { ckpt: "stories15M.bin", tok: "tokenizer.bin" },
+  // The spend judge (llm/judge): our own model, kept in the repo rather than downloaded.
+  judge: { ckpt: "judge/model/judge.bin", tok: "judge/model/judge-tok.bin" },
 };
 // Session header fields (offsets into the session body, after the 32-byte authority).
 const H = { pos: 8, layer: 12, nTokens: 16, nPrompt: 20, done: 24 };

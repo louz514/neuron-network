@@ -1,7 +1,7 @@
-// Page background: the brand board's Graphic System behind the whole site, drawn by a WebGL2
+// Page background: the brand board's Graphic System behind the landing page, drawn by a WebGL2
 // fragment shader. In the hero, slow silk folds (Solana Purple in the shadows, Neuron Pink on
-// the crests, over Deep Black); once the hero is scrolled past, the silk dims and the board's
-// second motif, thin flowing contour lines, carries the texture behind the reading sections.
+// the crests, over Deep Black) at half strength behind the 3D neuron; once the hero is scrolled
+// past, the page settles to near-black so the sections, bands and figures carry it.
 // Domain-warped noise makes the folds; a thin sheen catches the light along them; a little
 // film grain keeps flat areas from banding. The copy side stays dark so text keeps its
 // contrast. It renders at full device resolution and 60 fps (stepping resolution down if a
@@ -46,14 +46,6 @@ float fbm(vec2 p) {
   for (int i = 0; i < 6; i++) { v += a * noise(p); p = m * p; a *= 0.5; }
   return v;
 }
-// Three octaves only: smooth enough that its contour lines flow instead of wobbling.
-float fbmLo(vec2 p) {
-  float v = 0.0, a = 0.5;
-  mat2 m = mat2(1.6, 1.2, -1.2, 1.6);
-  for (int i = 0; i < 3; i++) { v += a * noise(p); p = m * p; a *= 0.5; }
-  return v;
-}
-
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
   vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
@@ -87,18 +79,11 @@ void main() {
   float hero = heroSide * heroVign * smoothstep(0.02, 0.34, uv.y);
   // Below the hero, text sits right on the background: the silk dims to an even, low level,
   // a touch brighter toward the edges, outside the reading column.
+  // The 3D neuron is the hero's subject now, so the silk stays behind it at half strength;
+  // below the hero the page is near-black, a faint tint only at the far edges.
   float edge = smoothstep(0.30, 0.75, abs(uv.x - 0.5) * 2.0);
-  float calm = mix(0.16, 0.34, edge);
-  vec3 col = ground + silk * mix(calm, hero, uHero);
-
-  // Contour lines (the board's second graphic): level sets of a smooth, slowly drifting
-  // field, about one CSS pixel wide at any density, faint in the reading column.
-  vec2 cq = vec2(fbmLo(p * 0.7 + vec2(0.0, 0.6 * t)), fbmLo(p * 0.7 + vec2(7.3, 2.1) - 0.6 * t));
-  float k = fbmLo(p * 0.9 + 1.6 * cq) * 22.0;
-  float d = abs(fract(k + 0.5) - 0.5);
-  float line = 1.0 - smoothstep(0.35, 1.0, d / max(fwidth(k), 1e-4) / uScale);
-  float lines = line * mix(0.10, 0.24, edge) * (1.0 - uHero);
-  col = mix(col, pink, lines);
+  float calm = mix(0.0, 0.07, edge);
+  vec3 col = ground + silk * mix(calm, hero * 0.55, uHero);
 
   // Film grain, one value per device pixel.
   col += (hash(gl_FragCoord.xy + fract(uTime * 0.37) * 211.0) - 0.5) * 0.022;

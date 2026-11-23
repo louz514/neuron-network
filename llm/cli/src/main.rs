@@ -7,11 +7,16 @@
 //!   neuron-llm compare [--prompt TEXT] [--steps N]          where float and integer diverge
 //!   neuron-llm eval    [--stories N] [--max-chars N] [--no-float]
 //!                                                           the scorecard (llm/scorecard/<model>.json)
+//!   neuron-llm judge   [--show-test|--show-hand-dev] [--no-write]
+//!                                                           the spend judge's scorecard (llm/judge/scorecard.json)
+//!   neuron-llm judge-prompts [--file judge/handwritten-dev.tsv]
+//!                                                           requests as prompts, for on-chain runs
 //!
 //! Defaults read llm/weights/stories260K.bin and tok512.bin (see llm/fetch.sh); pick another
 //! model with `--ckpt stories15M.bin --tok tokenizer.bin`, or a Hugging Face Llama model with
 //! `--hf smollm2-135m` (a folder in llm/weights holding config.json, model.safetensors and
-//! tokenizer.json) and `--ctx N` for its context (default 2048).
+//! tokenizer.json) and `--ctx N` for its context (default 2048). A name with a `/` is a path
+//! under llm/ (`judge` reads judge/model/judge.bin and judge-tok.bin by default).
 
 use neuron_llm_core::{
     host::{
@@ -28,8 +33,15 @@ use neuron_llm_core::{
 };
 use std::{path::PathBuf, time::Instant};
 
+mod judge;
+
 fn weights(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../weights").join(name)
+    let llm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    if name.contains('/') {
+        llm.join(name)
+    } else {
+        llm.join("weights").join(name)
+    }
 }
 
 fn read(path: &PathBuf) -> Vec<u8> {
@@ -302,18 +314,21 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let a = Args(argv);
+    let is_judge = cmd.starts_with("judge");
     // A Hugging Face model (--hf DIR in llm/weights) or a llama2.c checkpoint (--ckpt, --tok).
-    let (ck, tok, ck_bytes, stem) = if let Some(dir) = a.get("--hf") {
+    let (ck, tok, ck_bytes, tok_bytes, stem) = if let Some(dir) = a.get("--hf") {
         let path = weights(dir);
         let m = hf::load(&path, a.num("--ctx", 2048)).unwrap_or_else(|e| panic!("{dir}: {e}"));
-        let bpe = Bpe::parse(&read(&path.join("tokenizer.json")), m.ck.bos).expect("tokenizer.json");
-        (m.ck, Tok::Bpe(bpe), read(&path.join("model.safetensors")), dir.trim_end_matches('/').to_string())
+        let tok_bytes = read(&path.join("tokenizer.json"));
+        let bpe = Bpe::parse(&tok_bytes, m.ck.bos).expect("tokenizer.json");
+        (m.ck, Tok::Bpe(bpe), read(&path.join("model.safetensors")), tok_bytes, dir.trim_end_matches('/').to_string())
     } else {
-        let ck_name = a.get("--ckpt").unwrap_or("stories260K.bin").to_string();
+        let ck_name = a.get("--ckpt").unwrap_or(if is_judge { "judge/model/judge.bin" } else { "stories260K.bin" }).to_string();
         let ck_bytes = read(&weights(&ck_name));
         let ck = Checkpoint::parse(&ck_bytes).expect("checkpoint");
-        let t = Tokenizer::parse(&read(&weights(a.get("--tok").unwrap_or("tok512.bin"))), ck.shape.vocab).expect("tokenizer");
-        (ck, Tok::Llama2c(t), ck_bytes, ck_name.trim_end_matches(".bin").to_string())
+        let tok_bytes = read(&weights(a.get("--tok").unwrap_or(if is_judge { "judge/model/judge-tok.bin" } else { "tok512.bin" })));
+        let t = Tokenizer::parse(&tok_bytes, ck.shape.vocab).expect("tokenizer");
+        (ck, Tok::Llama2c(t), ck_bytes, tok_bytes, ck_name.trim_end_matches(".bin").to_string())
     };
     let tok_dyn = tok.as_dyn();
     let prompt_text = a.get("--prompt").unwrap_or("");
@@ -422,6 +437,14 @@ fn main() {
             );
         }
         "eval" => eval(&a, &stem, &ck_bytes, &ck, tok_dyn),
-        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval [--ckpt FILE --tok FILE] [--prompt TEXT] [--steps N]"),
+        "judge" | "judge-prompts" => {
+            let Tok::Llama2c(t) = &tok else { panic!("the spend judge uses a llama2.c tokenizer") };
+            if cmd == "judge" {
+                judge::run(&a, &ck_bytes, &ck, t, &tok_bytes)
+            } else {
+                judge::prompts(&a, &ck, t)
+            }
+        }
+        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval|judge [--ckpt FILE --tok FILE | --hf DIR] [--prompt TEXT] [--steps N]"),
     }
 }

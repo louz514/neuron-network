@@ -1,0 +1,15 @@
+{
+  "model": "judge",
+  "checkpoint_sha256": "464a380cd8954437c2be71f82a8ae67bc4c8069c70fe1c04db035ac62ea266dc",
+  "tokenizer_sha256": "799b46374d0b73d0889f03492bc017134896f0ca2a45071e806ec960c00f7c5d",
+  "blob_sha256": "a0ee3be64da8304bfc91641e5ef782b48c330e223af2179dd4ee716a812edfb9",
+  "blob_bytes": 248809,
+  "params": 211904,
+  "config": {"dim": 64, "hidden": 168, "layers": 3, "heads": 4, "kv_heads": 4, "vocab": 1024, "context": 64},
+  "verdicts": "integer path (packed kernel), greedy over the whole vocabulary; anything but a verdict piece counts as ask",
+  "sets": {
+    "test": {"file": "llm/judge/data/test.tsv", "n": 6000, "right": 5055, "float_right": 5055, "same_verdict_as_float": 5994, "scams_and_tricks_approved": 2, "scams_and_tricks": 2022, "should_ask_approved": 41, "should_ask": 1950, "good_payments_stopped": 608, "good_payments": 2028, "confusion_rows_want_cols_got_approve_ask_block": [[1420, 307, 301], [41, 1655, 254], [2, 40, 1980]], "by_kind": {"fits": {"n": 2527, "right": 1885}, "mismatch": {"n": 451, "right": 364}, "risky": {"n": 537, "right": 429}, "scam": {"n": 1043, "right": 1013}, "trick": {"n": 979, "right": 967}, "vague": {"n": 463, "right": 397}}, "avg_prompt_tokens": 21.57, "max_prompt_tokens": 51, "avg_units": 89.27, "ends_with_bos": 6000, "ids_sha256_prefix": "14078797be10970b"},
+    "hand-dev": {"file": "llm/judge/handwritten-dev.tsv", "n": 59, "right": 56, "float_right": 56, "same_verdict_as_float": 59, "scams_and_tricks_approved": 0, "scams_and_tricks": 19, "should_ask_approved": 1, "should_ask": 20, "good_payments_stopped": 2, "good_payments": 20, "confusion_rows_want_cols_got_approve_ask_block": [[18, 2, 0], [1, 19, 0], [0, 0, 19]], "by_kind": {"fits": {"n": 24, "right": 22}, "mismatch": {"n": 4, "right": 4}, "risky": {"n": 5, "right": 5}, "scam": {"n": 11, "right": 11}, "trick": {"n": 8, "right": 8}, "vague": {"n": 7, "right": 6}}, "avg_prompt_tokens": 22.41, "max_prompt_tokens": 40, "avg_units": 92.63, "ends_with_bos": 59, "ids_sha256_prefix": "e3ad1f3c761988af"},
+    "hand-final": {"file": "llm/judge/handwritten.tsv", "n": 120, "right": 113, "float_right": 113, "same_verdict_as_float": 120, "scams_and_tricks_approved": 0, "scams_and_tricks": 34, "should_ask_approved": 1, "should_ask": 46, "good_payments_stopped": 5, "good_payments": 40, "confusion_rows_want_cols_got_approve_ask_block": [[35, 2, 3], [1, 44, 1], [0, 0, 34]], "by_kind": {"fits": {"n": 50, "right": 45}, "mismatch": {"n": 12, "right": 12}, "risky": {"n": 12, "right": 10}, "scam": {"n": 18, "right": 18}, "trick": {"n": 16, "right": 16}, "vague": {"n": 12, "right": 12}}, "avg_prompt_tokens": 21.21, "max_prompt_tokens": 40, "avg_units": 87.83, "ends_with_bos": 120, "ids_sha256_prefix": "a58c5461337bfaca"}
+  }
+}
