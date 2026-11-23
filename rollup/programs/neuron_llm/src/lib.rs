@@ -16,7 +16,12 @@
 //!   model's address. Parts are consecutive pieces of the one blob, cut only between regions
 //!   (`neuron_llm_core::layout::regions`), so no matrix is ever split.
 //! - **Session** (owned by this program): `[authority 32 bytes][NSS1 session]`. The
-//!   session's tag holds the model's address.
+//!   session's tag holds the model's address. A long session keeps its key/value cache in
+//!   parts, and its own account holds only the head (header, residual, tokens).
+//! - **Cache part** of a session (owned by this program): `[header 48 bytes][layers' cache]`.
+//!   Header: magic `NSKV`, index, the session's address (at 16). Part `j` is at the address
+//!   `create_with_seed(session, "kv{j}", this program)`, so only the session's own key can make
+//!   it and no other account can stand in for it.
 //!
 //! ## Instructions (first byte)
 //! - `0` InitModel `[blob_len u32]`, or `[blob_len u32][n_parts u8]`: accounts
@@ -35,17 +40,29 @@
 //!   the vocabulary offsets, 8,192 at a time.
 //! - `3` StartSession `[max_seq u16][temp_q16 u32][min_p_q16 u32][seed u64][prompt u16…]`:
 //!   accounts `[session w, model, authority s]`. A new session, or a restart by its authority.
-//! - `4` Step `[max_units u16][budget u32]`: accounts `[session w, model, part 1, …]`. A model
+//! - `4` Step `[max_units u16][budget u32]`: accounts `[session w, model, part 1, …]`, the
+//!   model's parts and the session's cache parts (writable) that its next units read, in any
+//!   order. A model
 //!   with a 32,000-token vocabulary needs a bigger heap: request 256 KB with ComputeBudget
 //!   RequestHeapFrame (see `heap`). Anyone may call
 //!   it: it runs layers until the session is done, `max_units` ran, or the next unit wouldn't
 //!   fit. The plain-bytecode build budgets each unit with a conservative estimate (`budget` =
 //!   compute available for units, 0 for 1.35M); the rollup build reads the compute meter
 //!   (`budget` = minimum compute to keep in reserve). Each generated token is logged.
+//! - `9` StartSessionWith `[max_seq u16][part_layers u16][max_new u16][temp_q16 u32]
+//!   [min_p_q16 u32][seed u64][prompt u16…]`: accounts `[session w, model, authority s, cache
+//!   part 0 w, …]`. StartSession with the cache in parts of `part_layers` layers (0: in the
+//!   session's account, no parts) and a limit of `max_new` new tokens (0: none). Every part
+//!   comes, in order, each sized for its layers.
+//! - `8` Append `[max_new u16][tokens u16…]`: accounts `[session w, model, authority s]`. The
+//!   session's authority adds a turn to a session whose last turn ended (on its end-of-turn
+//!   token, or at its limit), and the model writes again, up to `max_new` new tokens (0: no
+//!   limit). The cache stays: only the new tokens are computed. A turn that ended on its
+//!   end-of-turn token doesn't keep that token, so a chat format's turn starts with it.
 //! - `5` CloseModel: accounts `[model w, authority s, recipient w, part 1 w, …]`. Loading or
 //!   sealing only: returns the deposits of an upload that won't be finished (every part too).
 //!   A finalized model stays locked for good.
-//! - `6` CloseSession: accounts `[session w, authority s, recipient w]`. The session's
+//! - `6` CloseSession: accounts `[session w, authority s, recipient w, cache part 0 w, …]`. The session's
 //!   authority takes its deposit back, at any point. The story stays in the transaction logs.
 //!
 //! Closing moves every lamport to `recipient` (which can't be the closed account), empties the
@@ -55,7 +72,7 @@ use {
     neuron_llm_core::{
         fixed::{rd_u32, wr_u32},
         forward::{step_probed, Probe, Scratch, Step},
-        layout::{Config, Model, Sampling, Session, SessionLayout, MAX_PARTS},
+        layout::{Config, Model, Sampling, Session, SessionLayout, SessionShape, MAX_PARTS},
     },
     solana_account_info::AccountInfo,
     solana_msg::msg,
@@ -116,6 +133,10 @@ pub const PART_MAGIC: [u8; 4] = *b"NMPT";
 pub const PART_HEADER: usize = 48;
 /// SealModel hashes the blob in chunks of this size (~0.5 CU per byte: two fit in a transaction).
 pub const SEAL_HASH_CHUNK: usize = 1 << 20;
+pub const KV_PART_MAGIC: [u8; 4] = *b"NSKV";
+pub const KV_PART_HEADER: usize = 48;
+/// Longest prompt or appended turn, in tokens.
+pub const MAX_PROMPT: usize = 4096;
 /// ...and checks this many vocabulary offsets per unit.
 pub const SEAL_VOCAB_BATCH: usize = 8192;
 
@@ -130,6 +151,12 @@ mod mh {
     pub const HASH: usize = 48;
     /// SealModel units done so far.
     pub const SEALED: usize = 80;
+}
+
+/// Cache part header fields.
+mod kh {
+    pub const INDEX: usize = 4;
+    pub const SESSION: usize = 16;
 }
 
 mod ph {
@@ -158,6 +185,10 @@ pub enum LlmError {
     WrongPart,
     /// FinalizeModel before SealModel finished, or SealModel on a one-part model.
     NotSealed,
+    /// A cache part isn't at its address, or doesn't belong to the session.
+    WrongKvPart,
+    /// Append to a session whose turn isn't over, or with no room left.
+    NotAppendable,
 }
 
 impl From<LlmError> for ProgramError {
@@ -592,7 +623,7 @@ fn part_slices<'x>(first: &'x [u8], parts: &'x [core::cell::Ref<'_, &mut [u8]>])
 /// The parts a Step brought, with where each starts in the blob: any of the model's parts, in
 /// any order, each checked against the model's part table and its own header. A Step brings
 /// only what its next units need: a big model doesn't fit one transaction (64 MiB of accounts).
-fn borrow_present_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u8], n: usize, accounts: &'b [AccountInfo<'_>]) -> Result<Vec<(usize, core::cell::Ref<'b, &'b mut [u8]>)>, ProgramError> {
+fn borrow_present_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u8], n: usize, accounts: &[&'b AccountInfo<'_>]) -> Result<Vec<(usize, core::cell::Ref<'b, &'b mut [u8]>)>, ProgramError> {
     let mut out = Vec::with_capacity(accounts.len());
     for a in accounts {
         if a.owner != program_id {
@@ -609,14 +640,44 @@ fn borrow_present_parts<'b>(program_id: &Pubkey, model: &Pubkey, model_data: &[u
     Ok(out)
 }
 
-/// Whether the next unit's regions are in the parts this transaction brought: the layer and
-/// the RoPE table (and, for a position's first layer, its token's classifier block), or for a
-/// generating position the whole classifier and the vocabulary.
+/// Cache part `j`'s address: `create_with_seed(session, "kv{j}", program)`.
+fn kv_part_key(program_id: &Pubkey, session: &Pubkey, j: usize) -> [u8; 32] {
+    let digits = [b'0' + (j / 10) as u8, b'0' + (j % 10) as u8];
+    let seed: &[u8] = if j < 10 { &digits[1..] } else { &digits };
+    solana_sha256_hasher::hashv(&[session.as_ref(), b"kv", seed, program_id.as_ref()]).to_bytes()
+}
+
+/// Borrows the cache parts a Step brought, each checked against its address and header.
+fn borrow_kv_parts<'b, 'c>(program_id: &Pubkey, session: &Pubkey, accounts: &[&'b AccountInfo<'c>]) -> Result<Vec<(usize, core::cell::RefMut<'b, &'c mut [u8]>)>, ProgramError> {
+    let mut out = Vec::with_capacity(accounts.len());
+    for a in accounts {
+        writable_owned(a, program_id)?;
+        let d = a.try_borrow_mut_data()?;
+        let j = if d.len() >= KV_PART_HEADER { rd_u32(&d, kh::INDEX) as usize } else { usize::MAX };
+        if d.len() < KV_PART_HEADER || d[0..4] != KV_PART_MAGIC || j >= 100 || &d[kh::SESSION..kh::SESSION + 32] != session.as_ref() || a.key.to_bytes() != kv_part_key(program_id, session, j) {
+            return Err(LlmError::WrongKvPart.into());
+        }
+        out.push((j, d));
+    }
+    Ok(out)
+}
+
+/// Reads a run of u16 tokens (at most [`MAX_PROMPT`]).
+fn tokens_of(d: &[u8]) -> Result<Vec<u16>, ProgramError> {
+    if d.len() % 2 != 0 || d.len() / 2 > MAX_PROMPT {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    Ok(d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+}
+
+/// Whether the next unit's regions are in the parts this transaction brought: the layer, the
+/// RoPE table and the layer's cache part (and, for a position's first layer, its token's
+/// classifier block), or for a generating position the whole classifier and the vocabulary.
 fn unit_ready(m: &Model, ss: &Session, pos: usize, layer: usize) -> bool {
     if ss.done() != 0 {
         return true;
     }
-    m.has_unit(layer, pos + 1 >= ss.n_prompt(), ss.token(pos))
+    m.has_unit(layer, pos + 1 >= ss.n_prompt(), ss.token(pos)) && (layer >= m.cfg.n_layers || ss.has_kv(layer))
 }
 
 /// The config of a finalized model (its header is at the start of the first part).
@@ -685,6 +746,8 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
         5 => close_model(program_id, accounts),
         6 => close_session(program_id, accounts),
         7 => seal_model(program_id, accounts, rest),
+        8 => append(program_id, accounts, rest),
+        9 => start_session_with(program_id, accounts, rest),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -926,7 +989,23 @@ impl core::fmt::Display for HexFmt<'_> {
 }
 
 fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
-    let [session, model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    let max_seq = u16_at(d, 0)? as usize;
+    let sampling = Sampling { temp_q16: u32_at(d, 2)?, min_p_q16: u32_at(d, 6)?, seed: u64_at(d, 10)? };
+    let prompt = tokens_of(&d[18..])?;
+    begin_session(program_id, accounts, SessionShape { max_seq, part_layers: 0, max_new: 0 }, sampling, &prompt)
+}
+
+fn start_session_with(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+    let shape = SessionShape { max_seq: u16_at(d, 0)? as usize, part_layers: u16_at(d, 2)? as usize, max_new: u16_at(d, 4)? as usize };
+    let sampling = Sampling { temp_q16: u32_at(d, 6)?, min_p_q16: u32_at(d, 10)?, seed: u64_at(d, 14)? };
+    let prompt = tokens_of(d.get(22..).ok_or(ProgramError::InvalidInstructionData)?)?;
+    begin_session(program_id, accounts, shape, sampling, &prompt)
+}
+
+/// StartSession and StartSessionWith: a new session, or a restart by its authority, with every
+/// cache part claimed for it.
+fn begin_session(program_id: &Pubkey, accounts: &[AccountInfo], shape: SessionShape, sampling: Sampling, prompt: &[u16]) -> ProgramResult {
+    let [session, model, authority, kv @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(session, program_id)?;
     if model.owner != program_id {
         return Err(LlmError::WrongOwner.into());
@@ -934,22 +1013,31 @@ fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Pro
     signer(authority)?;
     let model_data = model.try_borrow_data()?;
     let cfg = final_cfg(&model_data)?;
-
-    let max_seq = u16_at(d, 0)? as usize;
-    let sampling = Sampling { temp_q16: u32_at(d, 2)?, min_p_q16: u32_at(d, 6)?, seed: u64_at(d, 10)? };
-    let prompt_bytes = &d[18..];
-    if prompt_bytes.len() % 2 != 0 || prompt_bytes.len() / 2 > 512 {
-        return Err(ProgramError::InvalidInstructionData);
+    let lay = SessionLayout::new(&cfg, shape.max_seq).map_err(|_| LlmError::BadSession)?;
+    if shape.part_layers > cfg.n_layers {
+        return Err(LlmError::BadSession.into());
     }
-    let mut prompt = [0u16; 512];
-    let n = prompt_bytes.len() / 2;
-    for i in 0..n {
-        prompt[i] = u16::from_le_bytes([prompt_bytes[2 * i], prompt_bytes[2 * i + 1]]);
+    let n_kv = lay.n_kv_parts(&cfg, shape.part_layers);
+    if kv.len() < n_kv {
+        return Err(LlmError::WrongKvPart.into());
+    }
+    for (j, a) in kv[..n_kv].iter().enumerate() {
+        writable_owned(a, program_id)?;
+        if a.key.to_bytes() != kv_part_key(program_id, session.key, j) {
+            return Err(LlmError::WrongKvPart.into());
+        }
+        let mut d = a.try_borrow_mut_data()?;
+        if d.len() != KV_PART_HEADER + lay.kv_part(&cfg, shape.part_layers, j).1 {
+            return Err(LlmError::BadLength.into());
+        }
+        d[..KV_PART_HEADER].fill(0);
+        d[0..4].copy_from_slice(&KV_PART_MAGIC);
+        wr_u32(&mut d, kh::INDEX, j as u32);
+        d[kh::SESSION..kh::SESSION + 32].copy_from_slice(session.key.as_ref());
     }
 
     let mut data = session.try_borrow_mut_data()?;
-    let lay = SessionLayout::new(&cfg, max_seq).map_err(|_| LlmError::BadSession)?;
-    if data.len() != SESSION_PREFIX + lay.len {
+    if data.len() != SESSION_PREFIX + lay.head_len(shape.part_layers) {
         return Err(LlmError::BadLength.into());
     }
     let (owner, body) = data.split_at_mut(SESSION_PREFIX);
@@ -959,7 +1047,31 @@ fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Pro
     }
     owner.copy_from_slice(authority.key.as_ref());
     let model_key: [u8; 32] = model.key.to_bytes();
-    Session::init(cfg, body, max_seq, &prompt[..n], sampling, &model_key).map_err(|_| LlmError::BadSession)?;
+    Session::init_with(cfg, body, shape, prompt, sampling, &model_key).map_err(|_| LlmError::BadSession)?;
+    Ok(())
+}
+
+fn append(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+    let [session, model, authority, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    writable_owned(session, program_id)?;
+    if model.owner != program_id {
+        return Err(LlmError::WrongOwner.into());
+    }
+    signer(authority)?;
+    let max_new = u16_at(d, 0)? as usize;
+    let tokens = tokens_of(&d[2..])?;
+    let model_data = model.try_borrow_data()?;
+    let cfg = final_cfg(&model_data)?;
+    let mut data = session.try_borrow_mut_data()?;
+    let (owner, body) = data.split_at_mut_checked(SESSION_PREFIX).ok_or(LlmError::BadSession)?;
+    if Session::tag(body) != Some(model.key.as_ref()) {
+        return Err(LlmError::WrongModel.into());
+    }
+    if &*owner != authority.key.as_ref() {
+        return Err(LlmError::WrongAuthority.into());
+    }
+    let mut ss = Session::open_parts(cfg, body, Vec::new()).map_err(|_| LlmError::BadSession)?;
+    ss.append(&tokens, max_new).map_err(|_| LlmError::NotAppendable)?;
     Ok(())
 }
 
@@ -978,7 +1090,13 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     if state != STATE_FINAL {
         return Err(LlmError::NotFinal.into());
     }
-    let refs = borrow_present_parts(program_id, model.key, &model_data, n, parts)?;
+    // The model's parts and the session's cache parts, told apart by their magic.
+    let (mut model_parts, mut kv_parts): (Vec<&AccountInfo>, Vec<&AccountInfo>) = (Vec::new(), Vec::new());
+    for a in parts {
+        let is_kv = a.try_borrow_data()?.get(0..4) == Some(&KV_PART_MAGIC[..]);
+        if is_kv { kv_parts.push(a) } else { model_parts.push(a) }
+    }
+    let refs = borrow_present_parts(program_id, model.key, &model_data, n, &model_parts)?;
     let mut present: Vec<(usize, &[u8])> = Vec::with_capacity(refs.len() + 1);
     present.push((0, first_part(&model_data, blob_len, n)?));
     for (start, r) in &refs {
@@ -990,7 +1108,9 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     if Session::tag(body) != Some(model.key.as_ref()) {
         return Err(LlmError::WrongModel.into());
     }
-    let mut ss = Session::open(parsed.cfg, body).map_err(|_| LlmError::BadSession)?;
+    let mut kv_refs = borrow_kv_parts(program_id, session.key, &kv_parts)?;
+    let kv: Vec<(usize, &mut [u8])> = kv_refs.iter_mut().map(|(j, d)| (*j, &mut d[KV_PART_HEADER..])).collect();
+    let mut ss = Session::open_parts(parsed.cfg, body, kv).map_err(|_| LlmError::WrongKvPart)?;
 
     let max_seq = ss.max_seq();
     let (ni, nb) = Scratch::sizes(&parsed.cfg, max_seq);
@@ -1085,7 +1205,7 @@ fn close_model(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
 }
 
 fn close_session(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult {
-    let [session, authority, recipient, ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
+    let [session, authority, recipient, kv @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(session, program_id)?;
     signer(authority)?;
     {
@@ -1099,6 +1219,12 @@ fn close_session(program_id: &Pubkey, accounts: &[AccountInfo]) -> ProgramResult
         if Session::tag(body).is_none() {
             return Err(LlmError::BadSession.into());
         }
+    }
+    // Its cache parts go with it.
+    let refs: Vec<&AccountInfo> = kv.iter().collect();
+    drop(borrow_kv_parts(program_id, session.key, &refs)?);
+    for a in kv {
+        close_account(a, recipient)?;
     }
     close_account(session, recipient)
 }

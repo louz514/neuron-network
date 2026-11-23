@@ -511,23 +511,29 @@ impl<'a> Model<'a> {
     }
 }
 
-/// Per (layer, kv head) cache slot of `max_seq` positions:
+/// A session's bytes: the header, the residual vector `x`, the tokens, then the key/value
+/// cache **layer by layer**, so any run of layers is one contiguous range and a long session
+/// can keep its cache in several accounts (see [`Session::open_parts`]).
+///
+/// Each layer's block holds, per kv head, a cache slot of `max_seq` positions:
 /// - `kt`: keys, int8, **transposed** (`head_size` rows of `max_seq`), so scoring every
 ///   position is one `1 × hs` by `hs × max_seq` matmul;
+/// - `vc`: values, an int8 row per position;
 /// - `ks`: per-position key sums (the packed kernel's column sums);
 /// - `kam`: per-position key scale times the attention scale and log2(e), so a score
 ///   lands in the base-2 exponent domain with one multiply;
-/// - `vc`, `va`: values, int8 row per position, and their scales.
+/// - `va`: per-position value scales.
+///
+/// in that order: `kt` and `vc` take `n_kv_heads · max_seq · head_size` bytes each, the
+/// other three `n_kv_heads · max_seq · 4`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLayout {
     pub max_seq: usize,
     pub x: usize,
     pub tokens: usize,
-    pub kt: usize,
-    pub vc: usize,
-    pub ks: usize,
-    pub kam: usize,
-    pub va: usize,
+    /// Where layer 0's block starts, and each block's size.
+    pub kv: usize,
+    pub kv_stride: usize,
     pub len: usize,
 }
 
@@ -536,16 +542,37 @@ impl SessionLayout {
         if max_seq == 0 || max_seq > c.seq_len {
             return Err(Error::BadSession);
         }
-        let slots = c.n_layers * c.n_kv_heads * max_seq;
+        let slots = c.n_kv_heads * max_seq;
         let mut g = Cursor(SESSION_HEADER);
         let x = g.take(c.dim * 4);
         let tokens = g.take(max_seq * 2);
-        let kt = g.take(slots * c.head_size());
-        let vc = g.take(slots * c.head_size());
-        let ks = g.take(slots * 4);
-        let kam = g.take(slots * 4);
-        let va = g.take(slots * 4);
-        Ok(SessionLayout { max_seq, x, tokens, kt, vc, ks, kam, va, len: g.0 })
+        let kv = g.0;
+        let kv_stride = align8(slots * (2 * c.head_size() + 12));
+        Ok(SessionLayout { max_seq, x, tokens, kv, kv_stride, len: kv + c.n_layers * kv_stride })
+    }
+
+    /// Layer `l`'s block of the cache (offset in the whole session).
+    pub fn kv_block(&self, l: usize) -> usize {
+        self.kv + l * self.kv_stride
+    }
+
+    /// The first account's size: everything, or with the cache in parts of `part_layers`
+    /// layers each, the header, `x` and the tokens.
+    pub fn head_len(&self, part_layers: usize) -> usize {
+        if part_layers == 0 { self.len } else { self.kv }
+    }
+
+    /// How many cache parts a session with `part_layers` layers per part has (0: none).
+    pub fn n_kv_parts(&self, c: &Config, part_layers: usize) -> usize {
+        if part_layers == 0 { 0 } else { c.n_layers.div_ceil(part_layers) }
+    }
+
+    /// Cache part `j`'s (offset in the whole session, length): layers
+    /// `j·part_layers ..` (the last part may hold fewer).
+    pub fn kv_part(&self, c: &Config, part_layers: usize, j: usize) -> (usize, usize) {
+        let first = j * part_layers;
+        let n = part_layers.min(c.n_layers.saturating_sub(first));
+        (self.kv_block(first), n * self.kv_stride)
     }
 }
 
@@ -559,7 +586,12 @@ mod h {
     pub const DONE: usize = 24;
     pub const TEMP: usize = 28;
     pub const MIN_P: usize = 32;
+    /// The session stops once it holds this many tokens (0: only at the end of a turn or a
+    /// full context). Set by `init_with` and `append`.
+    pub const STOP_AT: usize = 36;
     pub const RNG: usize = 40;
+    /// Layers per cache part (0: the whole cache is in the first account).
+    pub const PART_LAYERS: usize = 48;
     /// 64..96: free for the caller (the program stores the model's address here).
     pub const TAG: usize = 64;
 }
@@ -593,18 +625,43 @@ pub fn xorshift_star(state: &mut u64) -> u64 {
 pub const DONE_NO: u32 = 0;
 pub const DONE_EOS: u32 = 1;
 pub const DONE_FULL: u32 = 2;
+/// It reached its token limit (`STOP_AT`). The last token is picked but not yet run through
+/// the layers; `append` continues from it.
+pub const DONE_LIMIT: u32 = 3;
 
 pub struct Session<'a> {
     pub cfg: Config,
     pub lay: SessionLayout,
+    /// The first account: the whole session, or with the cache in parts, its head.
     pub buf: &'a mut [u8],
+    /// The cache parts this transaction brought: (part index, bytes).
+    kv_parts: Vec<(usize, &'a mut [u8])>,
+}
+
+/// A new session's shape: its context, how its cache is stored, and a token limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionShape {
+    pub max_seq: usize,
+    /// Layers per cache part, 0 for a session in one account.
+    pub part_layers: usize,
+    /// Stop after this many new tokens (0: no limit).
+    pub max_new: usize,
 }
 
 impl<'a> Session<'a> {
-    /// Starts a generation: `prompt` must begin with BOS and fit, with room for one more token.
+    /// Starts a generation in one account: `prompt` must begin with BOS and fit, with room for
+    /// one more token.
     pub fn init(cfg: Config, buf: &'a mut [u8], max_seq: usize, prompt: &[u16], sampling: Sampling, tag: &[u8; 32]) -> Result<Session<'a>, Error> {
+        Self::init_with(cfg, buf, SessionShape { max_seq, part_layers: 0, max_new: 0 }, prompt, sampling, tag)
+    }
+
+    /// [`Session::init`] with a shape: `buf` is the head (`SessionLayout::head_len`), and the
+    /// cache parts are opened with [`Session::open_parts`]. They need no clearing: a position's
+    /// cache entries are always written before they are read.
+    pub fn init_with(cfg: Config, buf: &'a mut [u8], shape: SessionShape, prompt: &[u16], sampling: Sampling, tag: &[u8; 32]) -> Result<Session<'a>, Error> {
+        let max_seq = shape.max_seq;
         let lay = SessionLayout::new(&cfg, max_seq)?;
-        if buf.len() != lay.len {
+        if shape.part_layers > cfg.n_layers || buf.len() != lay.head_len(shape.part_layers) {
             return Err(Error::BadSession);
         }
         if sampling.min_p_q16 > 1 << 16 {
@@ -620,6 +677,8 @@ impl<'a> Session<'a> {
         wr_u32(buf, h::N_PROMPT, prompt.len() as u32);
         wr_u32(buf, h::TEMP, sampling.temp_q16);
         wr_u32(buf, h::MIN_P, sampling.min_p_q16);
+        wr_u32(buf, h::STOP_AT, if shape.max_new == 0 { 0 } else { (prompt.len() + shape.max_new) as u32 });
+        wr_u32(buf, h::PART_LAYERS, shape.part_layers as u32);
         // xorshift needs a non-zero state.
         let seed = if sampling.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { sampling.seed };
         buf[h::RNG..h::RNG + 8].copy_from_slice(&seed.to_le_bytes());
@@ -627,18 +686,74 @@ impl<'a> Session<'a> {
         for (i, &t) in prompt.iter().enumerate() {
             buf[lay.tokens + i * 2..lay.tokens + i * 2 + 2].copy_from_slice(&t.to_le_bytes());
         }
-        Ok(Session { cfg, lay, buf })
+        Ok(Session { cfg, lay, buf, kv_parts: Vec::new() })
     }
 
+    /// A session in one account.
     pub fn open(cfg: Config, buf: &'a mut [u8]) -> Result<Session<'a>, Error> {
+        Self::open_parts(cfg, buf, Vec::new())
+    }
+
+    /// A session whose cache is in parts: the head, and the parts this transaction brought
+    /// (`(index, bytes)`, any subset, each the size `SessionLayout::kv_part` gives). A layer
+    /// whose part is missing can't run ([`Session::has_kv`]).
+    pub fn open_parts(cfg: Config, buf: &'a mut [u8], kv_parts: Vec<(usize, &'a mut [u8])>) -> Result<Session<'a>, Error> {
         if buf.len() < SESSION_HEADER || buf[0..4] != SESSION_MAGIC {
             return Err(Error::BadSession);
         }
         let lay = SessionLayout::new(&cfg, rd_u32(buf, h::MAX_SEQ) as usize)?;
-        if buf.len() != lay.len {
+        let pl = rd_u32(buf, h::PART_LAYERS) as usize;
+        if pl > cfg.n_layers || buf.len() != lay.head_len(pl) {
             return Err(Error::BadSession);
         }
-        Ok(Session { cfg, lay, buf })
+        for (i, (j, p)) in kv_parts.iter().enumerate() {
+            if *j >= lay.n_kv_parts(&cfg, pl) || p.len() != lay.kv_part(&cfg, pl, *j).1 || kv_parts[..i].iter().any(|(k, _)| k == j) {
+                return Err(Error::BadParts);
+            }
+        }
+        Ok(Session { cfg, lay, buf, kv_parts })
+    }
+
+    /// Layers per cache part (0: the cache is in the first account).
+    pub fn part_layers(&self) -> usize {
+        self.get(h::PART_LAYERS)
+    }
+
+    /// Whether layer `l`'s cache is here.
+    pub fn has_kv(&self, l: usize) -> bool {
+        match self.part_layers() {
+            0 => true,
+            pl => self.kv_parts.iter().any(|(j, _)| *j == l / pl),
+        }
+    }
+
+    /// Continues a finished turn: `tokens` follow what the session holds (a turn that ended
+    /// on its end-of-turn token doesn't keep that token: begin with it if the format needs
+    /// it), then the model writes again, up to `max_new` new tokens (0: no limit). Only after
+    /// a turn ended ([`DONE_EOS`]) or hit its limit ([`DONE_LIMIT`]), with room left.
+    pub fn append(&mut self, tokens: &[u16], max_new: usize) -> Result<(), Error> {
+        let done = self.done();
+        if done != DONE_EOS && done != DONE_LIMIT {
+            return Err(Error::BadSession);
+        }
+        let n = self.n_tokens();
+        if tokens.is_empty() || n + tokens.len() >= self.max_seq() || tokens.iter().any(|&t| t as usize >= self.cfg.vocab) {
+            return Err(Error::BadPrompt);
+        }
+        for (i, &t) in tokens.iter().enumerate() {
+            self.set_token(n + i, t as u32);
+        }
+        let n = n + tokens.len();
+        self.set_n_tokens(n);
+        self.set(h::N_PROMPT, n);
+        self.set(h::STOP_AT, if max_new == 0 { 0 } else { n + max_new });
+        self.set_done(DONE_NO);
+        Ok(())
+    }
+
+    /// The token count at which the session stops (0: none).
+    pub fn stop_at(&self) -> usize {
+        self.get(h::STOP_AT)
     }
 
     pub fn tag(buf: &[u8]) -> Option<&[u8]> {
@@ -721,26 +836,24 @@ impl<'a> Session<'a> {
         }
     }
     /// Layer `l`'s part of the key/value cache: its `n_kv_heads` slots in each of the five
-    /// regions (keys, values, key sums, key scales, value scales), which are disjoint.
+    /// arrays (keys, values, key sums, key scales, value scales), from its block in the first
+    /// account or in its cache part. Panics if the part isn't here ([`Session::has_kv`]).
     pub fn layer_kv(&mut self, l: usize) -> crate::forward::LayerKv<'_> {
         let (lay, hs) = (self.lay, self.cfg.head_size());
         let slots = self.cfg.n_kv_heads * lay.max_seq;
-        let at = l * slots;
-        let (_, rest) = self.buf.split_at_mut(lay.kt + at * hs);
-        let (kt, rest) = rest.split_at_mut(slots * hs);
-        let (_, rest) = rest.split_at_mut(lay.vc - (lay.kt + (at + slots) * hs) + at * hs);
+        let block: &mut [u8] = match self.get(h::PART_LAYERS) {
+            0 => &mut self.buf[lay.kv_block(l)..lay.kv_block(l) + lay.kv_stride],
+            pl => {
+                let (_, p) = self.kv_parts.iter_mut().find(|(j, _)| *j == l / pl).expect("layer's cache part is here");
+                let at = (l % pl) * lay.kv_stride;
+                &mut p[at..at + lay.kv_stride]
+            }
+        };
+        let (kt, rest) = block.split_at_mut(slots * hs);
         let (vc, rest) = rest.split_at_mut(slots * hs);
-        let (_, rest) = rest.split_at_mut(lay.ks - (lay.vc + (at + slots) * hs) + at * 4);
         let (ks, rest) = rest.split_at_mut(slots * 4);
-        let (_, rest) = rest.split_at_mut(lay.kam - (lay.ks + (at + slots) * 4) + at * 4);
         let (kam, rest) = rest.split_at_mut(slots * 4);
-        let (_, rest) = rest.split_at_mut(lay.va - (lay.kam + (at + slots) * 4) + at * 4);
         let (va, _) = rest.split_at_mut(slots * 4);
         crate::forward::LayerKv { kt, vc, ks, kam, va }
-    }
-
-    /// Index of the cache slot for (layer, kv head), in units of positions.
-    pub fn slot(&self, l: usize, kvh: usize) -> usize {
-        (l * self.cfg.n_kv_heads + kvh) * self.lay.max_seq
     }
 }

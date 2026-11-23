@@ -4,7 +4,7 @@
 
 use crate::{
     fixed::{as_i8, as_i8_mut, div0, exp2_neg_q16, exp_q16, mul_div_q16, quantize, rd_i32, rescale, rmsnorm, sat32, silu, wr_i32, LOG2E_Q16},
-    layout::{xorshift_star, MatView, Model, Session, DONE_EOS, DONE_FULL, MAX_HEAD_SIZE},
+    layout::{xorshift_star, MatView, Model, Session, DONE_EOS, DONE_FULL, DONE_LIMIT, MAX_HEAD_SIZE},
     matmul::MatMul,
 };
 
@@ -116,6 +116,9 @@ pub fn step_probed<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut
         }
         ss.set_token(pos + 1, next);
         ss.set_n_tokens(pos + 2);
+        if ss.stop_at() != 0 && pos + 2 >= ss.stop_at() {
+            ss.set_done(DONE_LIMIT);
+        }
         Step::Token(next)
     };
     ss.set_pos(pos + 1);
