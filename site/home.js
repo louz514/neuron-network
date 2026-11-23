@@ -42,23 +42,15 @@
     document.querySelectorAll("main > section[id]").forEach((s) => spy.observe(s));
   }
 
-  // ----- Entry screen and the hero's neuron -----
+  // ----- Entry screen -----
   // The inline script in the head adds "intro-on" once per browser session. The page under the
   // entry screen is inert until Enter (the button, the Enter key, Escape, or scrolling down).
-  // The hero's neuron plays only once the page is showing and on screen; with reduced motion
-  // both neurons stay on their poster frame.
+  // The neurons (neuron.js) draw only while on screen.
   const html = document.documentElement;
   const intro = $("[data-intro]");
-  const introNeuron = $("[data-intro-neuron]");
-  const neuron = $("[data-neuron]");
-  const showing = () => !html.classList.contains("intro-on");
-  if (neuron && !reduce && "IntersectionObserver" in window) {
-    new IntersectionObserver(([e]) => (e.isIntersecting && showing() ? neuron.play().catch(() => {}) : neuron.pause())).observe(neuron);
-  }
   if (intro && html.classList.contains("intro-on")) {
     const rest = [$("main"), nav, $(".foot"), $(".skip")].filter(Boolean);
     rest.forEach((el) => (el.inert = true));
-    if (reduce && introNeuron) { introNeuron.removeAttribute("autoplay"); introNeuron.pause(); }
     const btn = $("[data-intro-enter]", intro);
     let gone = false;
     const enter = () => {
@@ -69,10 +61,8 @@
       rest.forEach((el) => (el.inert = false));
       html.classList.add("intro-leaving");
       html.classList.remove("intro-on");
-      if (neuron && !reduce) neuron.play().catch(() => {});
       setTimeout(() => {
         html.classList.remove("intro-leaving");
-        introNeuron?.pause();
         intro.remove();
         const h1 = $(".hero h1");
         if (h1) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); }
@@ -263,6 +253,7 @@
           }
           turns.delete(ev.n);
           if (note && settled) note.textContent = `Line ${fmt(ev.n)}, written in blocks ${fmt(ev.slots[0])} to ${fmt(ev.slots[1])}.`;
+          if (settled) document.dispatchEvent(new CustomEvent("neuron:fire"));
           const introLine = $("[data-intro-line]");
           if (introLine) introLine.textContent = `The story · line ${fmt(ev.n)}, written live`;
           break;

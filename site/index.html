@@ -37,11 +37,11 @@
   <div class="intro" role="dialog" aria-modal="true" aria-labelledby="intro-title" data-intro>
     <p class="intro__hud intro__hud--tl">Neuron Network · a LLM that runs entirely on Solana</p>
     <p class="intro__hud intro__hud--tr"><span class="dot" aria-hidden="true"></span>Live on Solana's test network</p>
-    <div class="intro__stage" aria-hidden="true">
-      <video class="intro__neuron" data-intro-neuron muted loop playsinline autoplay preload="auto" width="1800" height="1800" poster="brand/neuron-3d-poster.jpg">
-        <source src="brand/neuron-3d.webm" type="video/webm">
-        <source src="brand/neuron-3d.mp4" type="video/mp4">
-      </video>
+    <div class="intro__stage">
+      <div class="neuron-stage intro__neuron" role="img" aria-label="A neuron made of glowing points. Drag to spin it.">
+        <img class="neuron-poster" src="brand/neuron-poster.jpg" width="1800" height="1800" alt="" decoding="async" fetchpriority="high">
+        <canvas class="neuron-canvas" data-neuron-canvas></canvas>
+      </div>
     </div>
     <div class="intro__copy">
       <p class="intro__title" id="intro-title">Neuron Network</p>
@@ -86,14 +86,15 @@
             <h1>A LLM that runs entirely on Solana.</h1>
             <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
           </div>
-          <!-- The neuron, in 3D: rendered in Blender from the mark's own shape (the mark itself
-               stays flat in the header), with a soft pulse running out through it. Black
-               background + screen blending, so it sits on the page with no box. -->
-          <div class="hero__neuron" aria-hidden="true">
-            <video data-neuron muted loop playsinline preload="metadata" width="1800" height="1800" poster="brand/neuron-3d-poster.jpg">
-              <source src="brand/neuron-3d.webm" type="video/webm">
-              <source src="brand/neuron-3d.mp4" type="video/mp4">
-            </video>
+          <!-- The neuron, live: 70,000 points that Blender scattered over a neuron grown in the
+               mark's shape (neuron.js draws them in WebGL; the mark itself stays flat in the
+               header). Drag to spin it; it fires each time the live story writes a line. -->
+          <div class="hero__neuron">
+            <div class="neuron-stage" role="img" aria-label="A neuron made of glowing points. Drag to spin it.">
+              <img class="neuron-poster" src="brand/neuron-poster.jpg" width="1800" height="1800" alt="" decoding="async">
+              <canvas class="neuron-canvas" data-neuron-canvas></canvas>
+            </div>
+            <p class="hud neuron-hint" aria-hidden="true">Drag to spin</p>
           </div>
         </div>
 
@@ -345,6 +346,7 @@
   </footer>
 
   <script src="shader.js" defer></script>
+  <script src="neuron.js" defer></script>
   <script src="home.js" defer></script>
 </body>
 </html>

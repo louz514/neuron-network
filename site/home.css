@@ -350,3 +350,20 @@ main, .foot { position: relative; }
 @media (min-width: 1000px) {
   .model__runs { grid-template-columns: 1fr 1fr; gap: var(--space-8); }
 }
+
+/* ----- The live neuron (neuron.js) ----- */
+/* A square stage: the poster (a Cycles render) until the points are drawn, then the canvas.
+   Dragging spins it; vertical swipes still scroll the page. */
+.neuron-stage { position: relative; width: 100%; aspect-ratio: 1; }
+.neuron-poster, .neuron-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.neuron-poster { object-fit: contain; transition: opacity 700ms ease; }
+.neuron-canvas { opacity: 0; transition: opacity 900ms ease; touch-action: pan-y; cursor: grab; }
+.neuron-canvas.is-ready { opacity: 1; }
+.neuron-canvas.is-dragging { cursor: grabbing; }
+.neuron-stage:has(.neuron-canvas.is-ready) .neuron-poster { opacity: 0; }
+.hero__neuron { pointer-events: auto; mix-blend-mode: normal; }
+.neuron-hint { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); font-size: 11px; color: var(--color-text-faint); pointer-events: none; transition: opacity 400ms ease; }
+.hero__neuron:hover .neuron-hint { opacity: 0; }
+.intro__stage .neuron-stage { height: 100%; width: auto; max-width: 92vw; max-height: min(80vh, 1000px); }
+@media (max-width: 720px) { .intro__stage .neuron-stage { width: 100vw; height: auto; max-height: none; } }
+@media (max-width: 999px) { .neuron-hint { display: none; } }

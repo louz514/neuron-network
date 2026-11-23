@@ -18,8 +18,9 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 | Path | What it is |
 |---|---|
-| `index.html`, `home.css`, `home.js` | The landing page: the claim and the 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
-| `brand/neuron-3d.*`, `brand/model-260k.png` | The hero's neuron loop (WebM, MP4 and a poster) and FIG. 01's numbers; sources in `docs/brand/art/` |
+| `index.html`, `home.css`, `home.js` | The landing page: the entry screen, the claim and the live 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
+| `neuron.js`, `brand/neuron-points.bin`, `brand/neuron-poster.jpg` | The live 3D neuron (drag to spin) and its poster |
+| `brand/model-260k.png` | FIG. 01's numbers; sources for both in `docs/brand/art/` |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
 | `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. The shared header, the story at a reading size, and how each line was made behind one switch. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
@@ -32,16 +33,13 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 ## The hero neuron
 
-`brand/neuron-3d.{webm,mp4}` and the poster come from the Blender frames (`docs/brand/art/neuron.py`), composited over pure black for the page's screen blend:
+`neuron.js` draws `brand/neuron-points.bin` live in WebGL2 on the entry screen and in the hero: drag to spin, it coasts and turns slowly on its own, and it pulses on each line of the live story (`neuron:fire` from `home.js`). The file holds 70,000 points that Blender scattered over the neuron's surface, each with a signal coordinate (branch tips to cell body to axon end) for the pulse:
 
 ```bash
-VF="color=black:s=1800x1800:r=24[bg];[bg][0]overlay=shortest=1"
-ffmpeg -framerate 24 -i f_%04d.png -filter_complex "$VF,noise=c0s=3:c0f=t,format=yuv420p" -c:v libvpx-vp9 -crf 26 -b:v 0 -row-mt 1 neuron-3d.webm
-ffmpeg -framerate 24 -i f_%04d.png -filter_complex "$VF,format=yuv420p" -c:v libx264 -preset slow -crf 19 -movflags +faststart neuron-3d.mp4
-ffmpeg -i f_0001.png -filter_complex "color=black:s=1800x1800[bg];[bg][0]overlay=shortest=1" -frames:v 1 -q:v 2 neuron-3d-poster.jpg
+blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin export 70000
 ```
 
-Grain in the MP4 multiplies its size (20 MB), so only the WebM carries it.
+`brand/neuron-poster.jpg` is a Cycles render of the same neuron (`blender -b -P docs/brand/art/neuron.py -- poster.png points 1800 256 0`, then a soft bloom). It shows until the points are drawn, and stays on devices without WebGL2.
 
 ## Preview
 
