@@ -38,6 +38,13 @@
   --color-solana-green: var(--color-accent);
   --color-solana-purple: var(--color-secondary);
 
+  /* The live story's cast, one color each (the homepage panel and the terminal). Lily, Ben
+     and the narrator are tints from the board's warm, purple and Bone families; Max is Neuron Pink. */
+  --cast-lily: #ff7a5c;
+  --cast-ben: #c4a0ff;
+  --cast-max: var(--color-primary);
+  --cast-story: #c2b2be;
+
   /* Type: Satoshi Bold / Medium / Regular / Light, JetBrains Mono for code and numbers */
   --font-sans: "Satoshi", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;

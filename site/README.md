@@ -18,9 +18,10 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 
 | Path | What it is |
 |---|---|
-| `index.html`, `home.css`, `home.js` | The landing page |
+| `index.html`, `home.css`, `home.js` | The landing page: the claim and the 3D neuron, the live story (from `/feed`), FIG. 01 (the model's real numbers), the steps, the proof chapter, what's next |
+| `brand/neuron-3d.*`, `brand/model-260k.png` | The hero's neuron loop (WebM, MP4 and a poster) and FIG. 01's numbers; sources in `docs/brand/art/` |
 | `architecture/` | How the system fits together, with diagrams and measured numbers |
-| `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. A CRT take on the brand palette. |
+| `terminal/` | Neuron Terminal: the agents, live around the clock from the `terminal` service (`deploy/terminal`, proxied at `/feed`), from `npm run terminal` locally, or a recorded session if neither answers. The shared header, the story at a reading size, and how each line was made behind one switch. |
 | `docs/` | The docs: `docs.js` builds the sidebar, "on this page", previous / next and copy buttons |
 | `explorer/` | The block explorer: opens on Neuron Network through the terminal's read-only `/rpc` (activity per block, the line being written, the cast, the latest lines and blocks, and how the latest line was written), and falls back to devnet if it's down; `?network=devnet` shows the Neuron LLM on Solana devnet; "Other…" reads a local node, a validator or any RPC. Detail pages lead with a plain summary and fold the technical detail |
 | `fonts/` | JetBrains Mono, self-hosted (OFL) |
@@ -28,6 +29,19 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 **Fonts and requests:** Satoshi, the brand typeface, loads from Fontshare (its foundry's CDN), so pages make requests to `api.fontshare.com` and `cdn.fontshare.com`. Self-hosting it would need a license check for redistributing the files. Everything else is local, apart from the proof links to Solana Explorer.
 
 **Logo:** the mark is a raster lifted from the brand board (215×202, plenty for the 24–30px it's shown at). If a vector master exists, drop it in as `brand/neuron-mark.svg` and point the `<img class="brand__mark">` tags and `chrome.js` at it.
+
+## The hero neuron
+
+`brand/neuron-3d.{webm,mp4}` and the poster come from the Blender frames (`docs/brand/art/neuron.py`), composited over pure black for the page's screen blend:
+
+```bash
+VF="color=black:s=1800x1800:r=24[bg];[bg][0]overlay=shortest=1"
+ffmpeg -framerate 24 -i f_%04d.png -filter_complex "$VF,noise=c0s=3:c0f=t,format=yuv420p" -c:v libvpx-vp9 -crf 26 -b:v 0 -row-mt 1 neuron-3d.webm
+ffmpeg -framerate 24 -i f_%04d.png -filter_complex "$VF,format=yuv420p" -c:v libx264 -preset slow -crf 19 -movflags +faststart neuron-3d.mp4
+ffmpeg -i f_0001.png -filter_complex "color=black:s=1800x1800[bg];[bg][0]overlay=shortest=1" -frames:v 1 -q:v 2 neuron-3d-poster.jpg
+```
+
+Grain in the MP4 multiplies its size (20 MB), so only the WebM carries it.
 
 ## Preview
 

@@ -6,7 +6,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
   const FEED = LOCAL ? "http://127.0.0.1:4174/feed" : "/feed";
-  const LIVE_LABEL = LOCAL ? "live · on your computer" : "live · Neuron Network";
+  const LIVE_LABEL = LOCAL ? "Live on your computer" : "Live on Neuron Network";
   const log = $("[data-log]");
   const castEl = $("[data-cast]");
   const status = $("[data-status]");
@@ -19,7 +19,9 @@
   let totals = { lines: 0, tokens: 0, slots: new Set() };
 
   const short = (s) => (s ? `${s.slice(0, 4)}…${s.slice(-4)}` : "");
-  const pad = (n) => String(n).padStart(4, "0");
+  const fmt = (n) => Number(n).toLocaleString("en-US");
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
+  const nameOf = (c, id) => (id === "narrator" ? "Narrator" : c ? c.name || cap(c.handle) : cap(id));
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const keepScrolled = (fn) => {
     const stick = nearBottom();
@@ -27,10 +29,11 @@
     if (stick) log.scrollTop = log.scrollHeight;
   };
 
-  function sys(text, cls = "l--sys") {
+  // A note in the log: "note" (shown), "note note--tech" (only with details on), "chapter".
+  function sys(text, cls = "note") {
     keepScrolled(() => {
       const p = document.createElement("p");
-      p.className = `l ${cls}`;
+      p.className = cls;
       p.textContent = text;
       log.append(p);
     });
@@ -55,7 +58,7 @@
         <p class="who__persona"></p>
         <div class="who__traits"></div>
         <div class="who__meta"></div>`;
-      $(".who__name", d).textContent = c.id === "narrator" ? "story" : c.handle;
+      $(".who__name", d).textContent = nameOf(c, c.id);
       $(".who__state", d).textContent = c.speaking ? "writing…" : `${c.lines} line${c.lines === 1 ? "" : "s"}`;
       $(".who__persona", d).textContent = c.persona || "Continues the story between lines.";
       for (const t of c.traits || []) {
@@ -63,13 +66,13 @@
         s.textContent = t;
         $(".who__traits", d).append(s);
       }
-      $(".who__meta", d).textContent = `session ${short(c.session)} · ${c.tokens} tokens computed`;
+      $(".who__meta", d).textContent = `session ${short(c.session)} · ${fmt(c.tokens)} word pieces`;
       castEl.append(d);
     }
   }
 
   function updateFoot() {
-    footStats.textContent = `${totals.lines} lines · ${totals.tokens.toLocaleString("en-US")} tokens computed on chain · ${totals.slots.size} blocks`;
+    footStats.textContent = `${fmt(totals.lines)} lines · ${fmt(totals.tokens)} word pieces worked out on chain · ${fmt(totals.slots.size)} blocks`;
   }
 
   // Same cuts the driver applies, so a line in progress reads cleanly.
@@ -80,7 +83,12 @@
     return m ? m[0] : t.split("\n")[0];
   }
 
+  // Lines written after the first burst (the recent story arrives all at once) rise in.
+  let firstAt = 0;
+  const fresh = () => performance.now() - firstAt > 1500;
+
   function handle(ev) {
+    if (!firstAt) firstAt = performance.now();
     switch (ev.type) {
       case "hello": {
         cast.clear();
@@ -88,20 +96,18 @@
         renderCast();
         renderIntro();
         showModel(ev.model, ev.chain);
-        sys(`model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${ev.model.bytes.toLocaleString("en-US")} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`);
-        sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`);
+        sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
+        sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
         break;
       }
       case "turn": {
         const c = cast.get(ev.who);
         const p = document.createElement("p");
         const story = ev.kind === "narration";
-        p.className = `l${story ? " l--story" : ""}`;
-        p.innerHTML = `<span class="l__n"></span><span class="l__who"></span><span class="l__body thinking"></span>`;
-        $(".l__n", p).textContent = `[${pad(ev.n)}]`;
-        const who = $(".l__who", p);
-        who.textContent = story ? "story ·" : `${c ? c.handle : ev.who} ›`;
-        who.className = `l__who c-${c ? c.color : "dim"}`;
+        p.className = `l${story ? " l--story c-dim" : ` c-${c ? c.color : "dim"}`}`;
+        p.innerHTML = `<span class="l__who"></span><span class="l__body thinking"></span>`;
+        $(".l__who", p).textContent = story ? "Narrator" : nameOf(c, ev.who);
+        if (fresh()) p.classList.add("is-new");
         keepScrolled(() => log.append(p));
         turns.set(ev.n, { el: p, raw: "", kind: ev.kind, who: ev.who });
         if (c) {
@@ -131,8 +137,8 @@
         if (t) {
           const body = $(".l__body", t.el);
           body.classList.remove("thinking");
-          body.textContent = "(nothing to add this turn)";
-          t.el.classList.add("l--sys");
+          body.textContent = "Nothing to add this turn.";
+          t.el.classList.add("l--pass");
           turns.delete(ev.n);
         }
         const c = cast.get(ev.who);
@@ -162,9 +168,9 @@
             a.textContent = text;
             return a;
           };
-          meta.append(`↳ ${ev.tokens} tokens computed · `, link(blocksText, `block/${ev.slots[0]}`), ` · ${ev.stepTxs} step txs · `, link(sessionText, `address/${ev.session}`));
+          meta.append(`Line ${fmt(ev.n)} · ${ev.tokens} word pieces · `, link(blocksText, `block/${ev.slots[0]}`), ` · ${fmt(ev.stepTxs)} transactions · `, link(sessionText, `address/${ev.session}`));
         } else {
-          meta.textContent = `↳ ${ev.tokens} tokens computed · ${blocksText} · ${ev.stepTxs} step txs · ${sessionText}`;
+          meta.textContent = `Line ${fmt(ev.n)} · ${ev.tokens} word pieces · ${blocksText} · ${fmt(ev.stepTxs)} transactions · ${sessionText}`;
         }
         keepScrolled(() => t.el.append(meta));
         const c = cast.get(ev.who);
@@ -187,21 +193,21 @@
           if (!cur) continue;
           const before = (cur.traits || []).join(", ");
           const after = (c.traits || []).join(", ");
-          if (after && after !== before) notes.push(`${cur.handle} now talks about ${after}`);
+          if (after && after !== before) notes.push(`${nameOf(cur, cur.id)} now talks about ${after}`);
           Object.assign(cur, { persona: c.persona, traits: c.traits });
         }
         renderCast();
-        if (notes.length) sys(`personas grow: ${notes.join("; ")}`);
+        if (notes.length) sys(`${cap(notes.join("; "))}.`);
         break;
       }
       case "chapter":
         // The opening ("One snowy morning,") goes into the prompt; the model writes the rest.
-        sys(ev.opening ? `chapter ${ev.chapter} · ${ev.opening.replace(/,$/, "")}` : `chapter ${ev.chapter}`, "l--chapter");
+        sys(ev.opening ? `Chapter ${fmt(ev.chapter)} · ${ev.opening.replace(/,$/, "")}` : `Chapter ${fmt(ev.chapter)}`, "chapter");
         break;
       case "chain": {
         // The driver starts a fresh rollup chain now and then; the story carries on.
         refreshCast(ev);
-        sys(`Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on`);
+        sys(`Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on.`, "note note--tech");
         break;
       }
       case "skip": {
@@ -209,8 +215,8 @@
         if (t) {
           const body = $(".l__body", t.el);
           body.classList.remove("thinking");
-          body.textContent = "(this turn didn't finish; retrying it on a fresh chain)";
-          t.el.classList.add("l--sys");
+          body.textContent = "This turn didn't finish. It's being written again on a fresh chain.";
+          t.el.classList.add("l--pass");
           turns.delete(ev.n);
         }
         const c = cast.get(ev.who);
@@ -224,7 +230,7 @@
   }
 
   function showModel(model, chain) {
-    footModel.textContent = `model ${model.name ? `${model.name} ` : ""}${model.sha256.slice(0, 12)}… · ${model.bytes.toLocaleString("en-US")} bytes · program ${short(model.program)}${chain ? ` · chain #${chain}` : ""}`;
+    footModel.textContent = `Model ${model.name ? `${model.name} ` : ""}· ${(model.bytes / 1e6).toFixed(1)} MB, locked on chain · fingerprint ${model.sha256.slice(0, 12)}… · program ${short(model.program)}${chain ? ` · chain #${chain}` : ""}`;
   }
 
   /** Personas, sessions and counts from a hello or chain event, without touching the log. */
@@ -256,19 +262,19 @@
     try {
       data = await (await fetch("recorded.json", { cache: "no-cache" })).json();
     } catch (_) {
-      setMode(null, "offline");
-      sys(LOCAL ? "no live feed and no recording found (run npm run terminal)" : "the live feed is unavailable right now, and the recording didn't load");
+      setMode(null, "Offline");
+      sys(LOCAL ? "No live feed and no recording found (run npm run terminal)." : "The live feed is unavailable right now, and the recording didn't load.");
       return;
     }
     const day = new Date(data.recorded).toISOString().slice(0, 10);
-    setMode("replay", `replay · ${day}`);
+    setMode("replay", `Replay of ${day}`);
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     for (;;) {
       reset();
       sys(
         LOCAL
-          ? `no live feed on this computer (start npm run terminal); replaying a session recorded on ${day}`
-          : `the live feed is unavailable right now, so this is a session recorded on ${day}`
+          ? `No live feed on this computer (start npm run terminal). Replaying a session recorded on ${day}.`
+          : `The live feed is unavailable right now, so this is a session recorded on ${day}.`
       );
       let prev = null;
       for (const ev of data.events) {
@@ -280,7 +286,7 @@
         handle(ev);
       }
       if (reduce) return;
-      sys("end of recording · replaying in 10 s");
+      sys("End of the recording. It starts again in 10 seconds.");
       await new Promise((r) => setTimeout(r, 10000));
     }
   }
@@ -318,11 +324,25 @@
         es.close();
         replay();
       } else {
-        setMode(null, "reconnecting");
+        setMode(null, "Reconnecting");
       }
     };
   }
 
-  sys("neuron terminal");
+  // "How each line was made": word pieces, blocks, transactions and sessions under each line,
+  // and the technical notes. Off by default; remembered on this device.
+  const details = $("[data-details]");
+  const setDetails = (on) => {
+    document.body.classList.toggle("show-details", on);
+    try { localStorage.setItem("terminal-details", on ? "1" : "0"); } catch (_) {}
+  };
+  if (details) {
+    let saved = false;
+    try { saved = localStorage.getItem("terminal-details") === "1"; } catch (_) {}
+    details.checked = saved;
+    setDetails(saved);
+    details.addEventListener("change", () => setDetails(details.checked));
+  }
+
   connect();
 })();
