@@ -76,11 +76,37 @@ impl AccountsDb {
     pub fn state_leaves(&self) -> Vec<(Pubkey, [u8; 32])> {
         let mut db = self.inner.write().unwrap();
         let Accounts { map, hashes } = &mut *db;
-        map.iter()
-            .filter(|(_, a)| a.lamports() > 0)
-            .map(|(k, a)| (*k, *hashes.entry(*k).or_insert_with(|| state_root::account_hash(k, a))))
-            .collect()
+        let stale: Vec<(&Pubkey, &AccountSharedData)> = map.iter().filter(|(k, a)| a.lamports() > 0 && !hashes.contains_key(*k)).collect();
+        hashes.extend(hash_accounts(&stale));
+        map.iter().filter(|(_, a)| a.lamports() > 0).map(|(k, _)| (*k, hashes[k])).collect()
     }
+}
+
+/// Below this many bytes to hash, one thread is quicker than starting more.
+const PARALLEL_HASH_BYTES: usize = 1 << 20;
+
+/// The leaves of `accounts`, on several threads when there's a lot to hash: a block of a big
+/// model's Steps writes the session's cache parts, megabytes each.
+fn hash_accounts(accounts: &[(&Pubkey, &AccountSharedData)]) -> Vec<(Pubkey, [u8; 32])> {
+    let hash = |(k, a): &(&Pubkey, &AccountSharedData)| (**k, state_root::account_hash(k, a));
+    let bytes: usize = accounts.iter().map(|(_, a)| a.data().len()).sum();
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(accounts.len());
+    if threads < 2 || bytes < PARALLEL_HASH_BYTES {
+        return accounts.iter().map(hash).collect();
+    }
+    // Biggest first, each to the thread with the least so far.
+    let mut order: Vec<usize> = (0..accounts.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(accounts[i].1.data().len()));
+    let mut shares: Vec<(usize, Vec<usize>)> = vec![(0, Vec::new()); threads];
+    for i in order {
+        let share = shares.iter_mut().min_by_key(|(load, _)| *load).expect("at least two threads");
+        share.0 += accounts[i].1.data().len() + 1;
+        share.1.push(i);
+    }
+    std::thread::scope(|s| {
+        let running: Vec<_> = shares.iter().map(|(_, mine)| s.spawn(move || mine.iter().map(|&i| hash(&accounts[i])).collect::<Vec<_>>())).collect();
+        running.into_iter().flat_map(|t| t.join().expect("hashing doesn't panic")).collect()
+    })
 }
 
 impl AccountStore for AccountsDb {
@@ -193,5 +219,18 @@ mod tests {
         assert_eq!(leaves, full(&db));
         assert_eq!(leaves.len(), 6);
         assert_eq!(db.state_leaves(), leaves); // a second call, all cached
+    }
+
+    /// Enough data to hash on several threads gives the same leaves as one thread.
+    #[test]
+    fn leaves_hashed_in_parallel_match() {
+        let db = AccountsDb::default();
+        for i in 0..11usize {
+            let mut a = AccountSharedData::new(1 + i as u64, (i % 4) * 700_000 + i, &Pubkey::new_unique());
+            a.data_as_mut_slice().iter_mut().enumerate().for_each(|(j, b)| *b = (i * 31 + j) as u8);
+            db.store(Pubkey::new_unique(), a);
+        }
+        assert!(db.with_all(|m| m.values().map(|a| a.data().len()).sum::<usize>()) > PARALLEL_HASH_BYTES);
+        assert_eq!(db.state_leaves(), db.with_all(state_root::state_leaves));
     }
 }

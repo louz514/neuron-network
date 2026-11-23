@@ -64,7 +64,7 @@ node llm/story-check.cjs                                      # a scripted story
 `terminal.cjs` runs Lily, Ben, Max and a narrator on a local rollup node. With a chat model
 (SmolLM2) the model is placed in the node's first block, the whole story is one session
 (`story.cjs`: append a question, run Steps that bring only the accounts each layer reads,
-rewind what the line didn't use), and `neuron-llm encode` is the tokenizer. With
+two blocks' worth in flight without waiting for each other, rewind what the line didn't use), and `neuron-llm encode` is the tokenizer. With
 `--model stories15M` or `stories260K` it's the older setup: one session per character,
 restarted each turn with the story so far, and the JS tokenizer in `chain.cjs`. Try prompts on
 the host first with `neuron-llm chat --hf smollm2-360m-instruct --script FILE.json`. See

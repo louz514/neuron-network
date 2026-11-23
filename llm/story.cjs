@@ -12,6 +12,11 @@
 // session keeps its key/value cache in parts too, a few layers each, so it can hold 2,048
 // positions. The program checks that each Step brought what it needs and stops where it
 // didn't, so a plan that runs ahead of the chain only wastes a transaction.
+//
+// Steps go out without waiting for each other: a window of them is always in flight, planned
+// from where the ones before will leave the session. A position's first layer reads its
+// token's embedding, which for a token still being picked isn't known yet; the embedding is
+// the classifier, so that Step brings all of it and works whatever the token turns out to be.
 
 const { spawn, execFileSync } = require("child_process");
 const readline = require("readline");
@@ -22,13 +27,18 @@ const MODEL_HEADER = 96;
 const PART_HEADER = 48;
 const KV_PART_HEADER = 48;
 const STEP_CU = 1_400_000;
-// What a Step may load, kept under the 64 MiB a transaction allows.
-const MAX_LOAD = 60 << 20;
-// Units per Step, and Steps per block (a block takes 48M compute units: 34 Steps).
+// What a Step may load, kept under the 64 MiB a transaction allows (the program and the fee
+// payer take the rest). A first layer with the whole classifier is 61.3 MiB for SmolLM2-360M.
+const MAX_LOAD = 63 << 20;
 const UNITS_PER_TX = 8;
-const TXS_PER_BLOCK = 30;
+// Steps in flight: two blocks' worth (a block takes 48M compute units: 34 Steps), so a full
+// block is always queued while one runs. A turn that ends early leaves the rest to land and
+// do nothing, which costs well under a millisecond each.
+const WINDOW = 68;
+// How often a running turn reads the session.
+const POLL_MS = 10;
 // Session header fields (offsets into the session body, after the 32-byte authority).
-const H = { maxSeq: 4, pos: 8, layer: 12, nTokens: 16, nPrompt: 20, done: 24 };
+const H = { maxSeq: 4, pos: 8, layer: 12, nTokens: 16, nPrompt: 20, done: 24, stopAt: 36 };
 const DONE = { running: 0, ended: 1, full: 2, limit: 3 };
 
 const u16 = (v) => Buffer.from(Uint16Array.of(v).buffer);
@@ -98,11 +108,13 @@ class ChatModel {
     this.partBytes = info.parts.map((len, i) => (i === 0 ? MODEL_HEADER + 32 * (info.parts.length - 1) + len : PART_HEADER + len));
   }
   /** The model parts (1..) a unit reads: layer `layer`, or past the last layer the classifier
-   *  when the position's next token is generated; `tok` is the position's token. */
+   *  when the position's next token is generated; `tok` is the position's token, null when
+   *  it isn't picked yet (the first layer then brings every block it could be in). */
   unitParts(layer, generating, tok) {
     const i = this.info;
-    if (layer < i.n_layers) return layer === 0 ? [...i.layer_parts[layer], i.emb_parts[Math.floor(tok / i.emb_cols)]] : i.layer_parts[layer];
-    return generating ? i.classifier_parts : [];
+    if (layer >= i.n_layers) return generating ? i.classifier_parts : [];
+    if (layer > 0) return i.layer_parts[layer];
+    return [...i.layer_parts[0], ...(tok == null ? i.emb_parts : [i.emb_parts[Math.floor(tok / i.emb_cols)]])];
   }
 }
 
@@ -192,50 +204,57 @@ class StorySession {
     const off = this.model.info.tokens_offset;
     const tokens = new Array(n);
     for (let i = 0; i < n; i++) tokens[i] = body.readUInt16LE(off + 2 * i);
-    return { pos: body.readUInt32LE(H.pos), layer: body.readUInt32LE(H.layer), nPrompt: body.readUInt32LE(H.nPrompt), done: body.readUInt32LE(H.done), tokens };
+    return {
+      pos: body.readUInt32LE(H.pos),
+      layer: body.readUInt32LE(H.layer),
+      nPrompt: body.readUInt32LE(H.nPrompt),
+      done: body.readUInt32LE(H.done),
+      maxSeq: body.readUInt32LE(H.maxSeq),
+      stopAt: body.readUInt32LE(H.stopAt),
+      tokens,
+    };
   }
 
   /**
-   * The Steps that take `st` as far as one block can: each brings the parts its units read
-   * (at most 60 MB), and the block ends after a unit that picks a token (the next position's
-   * embedding depends on it). Returns each Step's account list.
+   * The next Step from `at` ({ pos, layer }: where the Steps sent so far leave the session),
+   * moving `at` past its units. It brings the parts its units read (at most MAX_LOAD bytes in
+   * all) and ends after a unit that picks a token. `at.end` is set when the session will be
+   * done after it: its token limit, or a full context (an end token can't be foreseen).
+   * `st` is the session as last read: its prompt, and the tokens picked so far.
    */
-  plan(st) {
+  planStep(at, st) {
     const m = this.model;
     const { n_layers: nLayers, part_layers: pl, kv_parts: kvLens } = m.info;
-    let { pos, layer } = st;
-    const headBytes = SESSION_PREFIX + m.info.head_len + m.partBytes[0];
-    const txs = [];
-    while (txs.length < TXS_PER_BLOCK) {
-      const parts = new Set();
-      const kv = new Set();
-      let bytes = headBytes;
-      let units = 0;
-      let picks = false;
-      while (units < UNITS_PER_TX) {
-        const generating = layer >= nLayers && pos + 1 >= st.nPrompt;
-        const needParts = m.unitParts(layer, generating, st.tokens[pos]).filter((i) => !parts.has(i));
-        const needKv = layer < nLayers && !kv.has(Math.floor(layer / pl)) ? [Math.floor(layer / pl)] : [];
-        const more = needParts.reduce((a, i) => a + m.partBytes[i], 0) + needKv.reduce((a, j) => a + KV_PART_HEADER + kvLens[j], 0);
-        if (bytes + more > MAX_LOAD) break;
-        needParts.forEach((i) => parts.add(i));
-        needKv.forEach((j) => kv.add(j));
-        bytes += more;
-        units += 1;
-        if (layer < nLayers) layer += 1;
-        else if (pos + 1 < st.nPrompt) {
-          pos += 1;
-          layer = 0;
-        } else {
-          picks = true;
-          break;
-        }
+    const parts = new Set();
+    const kv = new Set();
+    let bytes = SESSION_PREFIX + m.info.head_len + m.partBytes[0];
+    let units = 0;
+    while (units < UNITS_PER_TX) {
+      const { pos, layer } = at;
+      const generating = layer >= nLayers && pos + 1 >= st.nPrompt;
+      const tok = pos < st.tokens.length ? st.tokens[pos] : null;
+      const needParts = m.unitParts(layer, generating, tok).filter((i) => !parts.has(i));
+      const needKv = layer < nLayers && !kv.has(Math.floor(layer / pl)) ? [Math.floor(layer / pl)] : [];
+      const more = needParts.reduce((a, i) => a + m.partBytes[i], 0) + needKv.reduce((a, j) => a + KV_PART_HEADER + kvLens[j], 0);
+      if (bytes + more > MAX_LOAD) break;
+      needParts.forEach((i) => parts.add(i));
+      needKv.forEach((j) => kv.add(j));
+      bytes += more;
+      units += 1;
+      if (layer < nLayers) {
+        at.layer += 1;
+        continue;
       }
-      if (!units) throw new Error("a unit doesn't fit in one transaction");
-      txs.push({ parts: [...parts], kv: [...kv] });
-      if (picks) break;
+      at.pos += 1;
+      at.layer = 0;
+      if (generating) {
+        // The program stops a Step after a pick when the next unit might not fit its compute.
+        if (pos + 1 >= st.maxSeq || (st.stopAt && pos + 2 >= st.stopAt)) at.end = true;
+        break;
+      }
     }
-    return txs;
+    if (!units) throw new Error("a unit doesn't fit in one transaction");
+    return { parts: [...parts], kv: [...kv] };
   }
 
   stepTx(t, blockhash) {
@@ -250,10 +269,22 @@ class StorySession {
     return this.llm.build(ixs, [], blockhash);
   }
 
+  /** Sends `txs` in one JSON-RPC batch, in order (the node queues them as they come, and takes
+   *  new transactions only between blocks). Returns the signature of the last one it took. */
+  async sendBatch(txs) {
+    const body = txs.map((tx, id) => ({ jsonrpc: "2.0", id, method: "sendTransaction", params: [tx.serialize().toString("base64"), { encoding: "base64", skipPreflight: true, maxRetries: 0 }] }));
+    const res = await fetch(this.llm.connection.rpcEndpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const out = await res.json();
+    if (!Array.isArray(out)) throw new Error(`story: sending Steps: ${JSON.stringify(out).slice(0, 200)}`);
+    const taken = out.filter((r) => typeof r.result === "string").sort((a, b) => a.id - b.id);
+    return { last: taken.length ? taken[taken.length - 1].result : null, all: taken.length === txs.length };
+  }
+
   /**
-   * Runs Steps until the turn is over (the model ended it, or it reached its limit), sending
-   * one block's worth at a time. `onTokens(tokens)` hears each new token as it lands. Returns
-   * the turn's tokens, how many Steps were sent and the blocks they landed in.
+   * Runs Steps until the turn is over (the model ended it, or it reached its limit), keeping
+   * WINDOW of them in flight. `onTokens(tokens)` hears each new token as it lands. Returns the
+   * turn's tokens, how many Steps were sent, how often the plan had to start again from the
+   * chain (a Step did less than planned, or wasn't taken), and the blocks they landed in.
    */
   async run({ onTokens, timeoutMs = 900_000 } = {}) {
     const conn = this.llm.connection;
@@ -262,33 +293,67 @@ class StorySession {
     const from = st.nPrompt;
     let seen = st.tokens.length;
     let sent = 0;
+    let replans = 0;
     const startSlot = await conn.getSlot("processed");
-    let stalled = 0;
-    while (st.done === DONE.running) {
-      if (Date.now() - t0 > timeoutMs) throw new Error("story: the turn timed out");
-      const { blockhash } = await conn.getLatestBlockhash("processed");
-      const txs = this.plan(st);
-      // In order (each continues where the one before stopped), then wait for the last to land
-      // before planning again from wherever the chain got to.
-      let last = null;
-      for (const t of txs) last = await conn.sendRawTransaction(this.stepTx(t, blockhash).serialize(), { skipPreflight: true, maxRetries: 0 }).catch(() => last);
-      sent += txs.length;
-      for (let i = 0; last && i < 500; i++) {
-        const { value } = await conn.getSignatureStatuses([last]);
-        if (value[0]) break;
-        await sleep(10);
-      }
-      const before = st;
+    // Where the Steps sent so far leave the session, and where each one in flight ends.
+    let at = { pos: st.pos, layer: st.layer, end: false };
+    const flight = [];
+    let last = null;
+    let blockhash = null;
+    let blockhashAt = 0;
+    const before = (a, b) => a.pos < b.pos || (a.pos === b.pos && a.layer < b.layer);
+    // Reads the session, reports new tokens, and drops the Steps it got past.
+    const refresh = async () => {
       st = await this.read();
       if (st.tokens.length > seen) {
         if (onTokens) onTokens(st.tokens.slice(seen));
         seen = st.tokens.length;
       }
-      stalled = st.pos === before.pos && st.layer === before.layer && st.done === before.done ? stalled + 1 : 0;
-      if (stalled > 20) throw new Error("story: Steps are landing without progress");
+      while (flight.length && !before(st, flight[0])) flight.shift();
+    };
+    // Plan again from where the chain is.
+    const replan = () => {
+      replans += 1;
+      if (replans > 100) throw new Error("story: Steps keep landing without the progress planned");
+      at = { pos: st.pos, layer: st.layer, end: false };
+      flight.length = 0;
+    };
+    while (st.done === DONE.running) {
+      if (Date.now() - t0 > timeoutMs) throw new Error("story: the turn timed out");
+      if (flight.length < WINDOW && !at.end) {
+        if (Date.now() - blockhashAt > 1000) {
+          ({ blockhash } = await conn.getLatestBlockhash("processed"));
+          blockhashAt = Date.now();
+        }
+        const txs = [];
+        while (flight.length < WINDOW && !at.end) {
+          txs.push(this.stepTx(this.planStep(at, st), blockhash));
+          flight.push({ pos: at.pos, layer: at.layer });
+        }
+        const r = await this.sendBatch(txs).catch(() => ({ last: null }));
+        if (r.last) last = r.last;
+        sent += txs.length;
+      }
+      await sleep(POLL_MS);
+      const prev = st;
+      await refresh();
+      if (st.done !== DONE.running) break;
+      if (!flight.length) {
+        // Everything sent has landed, but the turn isn't over: the plan ended too soon.
+        if (at.end) replan();
+        continue;
+      }
+      if (st.pos !== prev.pos || st.layer !== prev.layer) continue;
+      // Not moving. Once the newest Step has landed (read again: a block may have just
+      // landed), anything still short of the plan means the chain stopped following it: a
+      // Step did less than planned, or one wasn't taken.
+      if (last && !(await conn.getSignatureStatuses([last])).value[0]) continue;
+      await refresh();
+      if (st.done !== DONE.running) break;
+      if (flight.length) replan();
     }
     const endSlot = await conn.getSlot("processed");
-    return { tokens: st.tokens.slice(from), nTokens: st.tokens.length, done: st.done, sent, slots: [startSlot, endSlot], ms: Date.now() - t0 };
+    return { tokens: st.tokens.slice(from), nTokens: st.tokens.length, done: st.done, sent, replans, slots: [startSlot, endSlot], ms: Date.now() - t0 };
   }
 
   /** Text of `tokens`. */

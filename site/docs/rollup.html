@@ -59,7 +59,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
         <tbody>
           <tr><td><code>data_dir</code></td><td>required</td><td>Genesis, program copies and the block log</td></tr>
           <tr><td><code>rpc_addr</code></td><td><code>127.0.0.1:8999</code></td><td>JSON-RPC; the WebSocket is on port + 1 (where web3.js looks)</td></tr>
-          <tr><td><code>block_time_ms</code></td><td>400</td><td>Block interval when transactions are waiting</td></tr>
+          <tr><td><code>block_time_ms</code></td><td>400</td><td>Least time from one block's start to the next while transactions wait (a block that runs longer is followed 10 ms after it ends)</td></tr>
           <tr><td><code>empty_block_ms</code></td><td>2000</td><td>Empty-block heartbeat (keep it under ~10 s for web3.js)</td></tr>
           <tr><td><code>rpc_auth_token</code></td><td>none</td><td>Require <code>Authorization: Bearer …</code> (or <code>?token=</code> for WebSockets)</td></tr>
           <tr><td><code>rpc_cors_origins</code></td><td>none</td><td>Browser origins allowed to call the RPC (no CORS by default)</td></tr>

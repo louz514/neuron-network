@@ -21,7 +21,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - A failed turn starts a fresh chain instead of crashing. After five failures in a row the process exits and Railway restarts it.
 - Every event has an id, so a viewer who reconnects gets only what they missed.
 
-**What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. A line keeps one vCPU busy for several seconds, so with the pause between lines it uses most of one vCPU.
+**What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. A line keeps about one vCPU busy for a few seconds (each block's state root briefly uses several), so with the pause between lines it uses most of one vCPU.
 
 ## The program binary
 

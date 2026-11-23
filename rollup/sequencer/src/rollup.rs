@@ -46,6 +46,7 @@ use {
         collections::{HashMap, HashSet, VecDeque},
         fmt,
         sync::{Arc, LazyLock, RwLock},
+        time::{Duration, Instant},
     },
 };
 
@@ -250,6 +251,14 @@ pub struct Rollup {
     /// fail the blockhash check anyway.
     seen_signatures: HashMap<Hash, HashSet<Signature>>,
     state_root: [u8; 32],
+    timings: BlockTimings,
+}
+
+/// Where the last block's time went: running its transactions, and the state root.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BlockTimings {
+    pub execute: Duration,
+    pub state_root: Duration,
 }
 
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -313,6 +322,7 @@ impl Rollup {
             recent_blockhashes: VecDeque::new(),
             seen_signatures: HashMap::new(),
             state_root: [0; 32],
+            timings: BlockTimings::default(),
         };
         rollup.write_sysvars();
         rollup.processor.fill_missing_sysvar_cache_entries(&rollup.accounts);
@@ -387,6 +397,10 @@ impl Rollup {
     }
     pub fn state_root(&self) -> [u8; 32] {
         self.state_root
+    }
+    /// How long the last block took to execute and to compute its state root.
+    pub fn last_block_timings(&self) -> BlockTimings {
+        self.timings
     }
     /// The current state root's leaves in tree order (for account proofs).
     pub fn state_leaves(&self) -> Vec<(Pubkey, [u8; 32])> {
@@ -578,6 +592,7 @@ impl Rollup {
     /// re-execution sees the same clock). Never goes backwards.
     pub fn produce_block_at(&mut self, txs: Vec<Transaction>, unix_timestamp: UnixTimestamp) -> Block {
         let parent_blockhash = self.blockhash;
+        self.timings = BlockTimings::default();
         self.slot += 1;
         self.unix_timestamp = unix_timestamp.max(self.unix_timestamp);
 
@@ -619,7 +634,9 @@ impl Rollup {
         if !runnable.is_empty() {
             let (indices, sanitized): (Vec<usize>, Vec<Sanitized>) = runnable.into_iter().unzip();
             let blockhashes: Vec<Hash> = sanitized.iter().map(|s| *s.tx.message().recent_blockhash()).collect();
+            let started = Instant::now();
             let executed = self.execute(&self.accounts, sanitized, true);
+            self.timings.execute = started.elapsed();
             for ((index, blockhash), outcome) in indices.into_iter().zip(blockhashes).zip(executed) {
                 // Anything that landed (and so paid a fee) can't be replayed.
                 if outcome.processed {
@@ -630,7 +647,9 @@ impl Rollup {
         }
         let transactions: Vec<TxOutcome> = outcomes.into_iter().map(|o| o.expect("every tx has an outcome")).collect();
 
+        let started = Instant::now();
         self.state_root = self.compute_state_root();
+        self.timings.state_root = started.elapsed();
         let transactions_root = transactions_root(&transactions);
         self.blockhash = Hash::new_from_array(sha256(&[
             b"neuron-block-v2",

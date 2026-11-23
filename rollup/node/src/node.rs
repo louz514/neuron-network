@@ -38,6 +38,10 @@ pub const MAX_MEMPOOL: usize = 50_000;
 /// The mempool also holds at most this many bytes of transactions.
 pub const MAX_MEMPOOL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_BLOCK_TXS: usize = 2_000;
+/// The least time between blocks, for readers and new transactions.
+pub const BLOCK_GAP: Duration = Duration::from_millis(10);
+/// How often the block loop looks for pending transactions.
+const BLOCK_POLL: Duration = Duration::from_millis(2);
 /// Unhealthy when no block was produced for this many empty-block intervals.
 pub const HEALTH_STALE_INTERVALS: u32 = 3;
 
@@ -376,6 +380,7 @@ impl Node {
 
         let mut chain = self.chain.write().unwrap();
         let (block, record) = chain.produce(txs, unix_timestamp);
+        let timings = chain.rollup.last_block_timings();
         // Persist before anyone can observe the block. If the block can't be written,
         // the in-memory state is ahead of the log: stop rather than diverge.
         if let Err(e) = self.log.lock().unwrap().append(&record) {
@@ -404,11 +409,13 @@ impl Node {
         if !block.transactions.is_empty() {
             let failed = block.transactions.iter().filter(|o| o.status.is_err()).count();
             info!(
-                "slot {} txs {} ({} failed) state root {}",
+                "slot {} txs {} ({} failed) state root {} (ran in {} ms, root in {} ms)",
                 block.slot,
                 block.transactions.len(),
                 failed,
-                hex::encode(&block.state_root[..8])
+                hex::encode(&block.state_root[..8]),
+                timings.execute.as_millis(),
+                timings.state_root.as_millis()
             );
         }
         let _ = self.events.send(Arc::new(event));
@@ -449,8 +456,11 @@ impl Node {
         Err(AirdropError::Busy)
     }
 
-    /// Produce blocks until `stop` is set: every `block_time_ms` when transactions are
-    /// pending, and an empty block when nothing happened for `empty_block_ms`.
+    /// Produce blocks until `stop` is set: as soon as transactions are pending, at most one
+    /// every `block_time_ms` (counted from the start of the last block, so a block that took
+    /// longer is followed after only `BLOCK_GAP`: time for reads and new transactions, which
+    /// wait while a block is produced), and an empty block when nothing happened for
+    /// `empty_block_ms`. A busy node doesn't sit idle.
     ///
     /// A panic while producing a block exits the process (status 70): the chain lock
     /// is poisoned and the in-memory state may be half-updated, but nothing of the
@@ -469,6 +479,7 @@ impl Node {
                 let tick = Duration::from_millis(node.options.block_time_ms);
                 let idle = Duration::from_millis(node.options.empty_block_ms.max(node.options.block_time_ms));
                 let mut last = Instant::now();
+                let mut started = Instant::now();
                 // A new chain gets slot 1 right away: programs deployed at genesis are
                 // usable from the next slot, so this makes them simulatable.
                 if node.chain().slot() == 0 {
@@ -476,8 +487,10 @@ impl Node {
                     last = Instant::now();
                 }
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(tick);
-                    if node.mempool_len() > 0 || last.elapsed() >= idle {
+                    std::thread::sleep(BLOCK_POLL);
+                    let due = node.mempool_len() > 0 && started.elapsed() >= tick && last.elapsed() >= BLOCK_GAP;
+                    if due || last.elapsed() >= idle {
+                        started = Instant::now();
                         produce(&node);
                         last = Instant::now();
                     }
