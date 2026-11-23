@@ -7,8 +7,8 @@
 // Every character is its own session account on a throwaway neuron-node. Each turn restarts
 // the speaker's session with the story so far plus a cue (`Lily said, "`), then streams Step
 // transactions until the model closes the quote. Every few turns the narrator continues the
-// story instead. Personalities build up from what each character actually says: the words
-// they use most are written back into their persona line.
+// story instead. Personalities build up from what each character actually says: topics they
+// keep bringing up become their likes (llm/characters.cjs, cast and topics in llm/cast.json).
 //
 // The feed is Server-Sent Events on http://127.0.0.1:4174/feed (CORS for the local site).
 // Beside it, /rpc is a read-only window onto the chain the characters write on, so the
@@ -25,6 +25,7 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { loadInfo, Tokenizer, startLocalNode, Llm, stream, ROLLUP, REPO } = require("./chain.cjs");
+const { loadCast, updateLikes, storyPersona, storyIntro, isEcho } = require("./characters.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -51,17 +52,10 @@ const TURNS = arg("turns", null) === null ? Infinity : Number(arg("turns"));
 const RECORD = arg("record", null);
 const SEED = Number(arg("seed", Date.now() % 1e9));
 
-const CAST = [
-  { id: "lily", name: "Lily", handle: "lily", persona: "Lily was a curious girl who loved the stars.", color: "amber" },
-  { id: "ben", name: "Ben", handle: "ben", persona: "Ben was a brave boy who liked to build things.", color: "cyan" },
-  { id: "max", name: "Max", handle: "max", persona: "Max was a funny dog who loved to play.", color: "pink" },
-];
-const NARRATOR = { id: "narrator", name: "Narrator", handle: "story", color: "dim" };
-const STOP = new Set(
-  "a an the and or but so to of in on at for with he she it they we you i me my his her its their our your was were is are am be been do did does have has had not no yes can could will would said says say then there this that these those what when where who how very too also just up down out into from as by all some one two very go went get got let lets let's like liked want wanted see saw look looked come came day time big little good happy sad oh hi hello okay ok now don't can't won't didn't i'm it's let's you're we're they're that's i'll we'll i've thank thanks please sorry welcome will want wanted need know think thought maybe really much more make made try tried take took give gave tell told ask asked something anything everything".split(
-    " "
-  )
-);
+// The cast: fixed personas, plus likes that grow from what each character says.
+const CAST_FILE = loadCast();
+const CAST = CAST_FILE.characters;
+const NARRATOR = CAST_FILE.narrator;
 
 // `run` names this process's story: a reconnecting viewer with the same run resumes it.
 const feed = { clients: new Set(), backlog: [], started: Date.now(), seq: 0, run: Date.now().toString(36) };
@@ -195,24 +189,6 @@ function serveFeed(hello, status, rpc) {
 }
 
 /** The words a character uses most, ignoring common ones and the cast's names. */
-function topWords(lines, n) {
-  const counts = new Map();
-  const names = new Set(CAST.map((c) => c.name.toLowerCase()));
-  for (const l of lines) {
-    for (const w of l.toLowerCase().match(/[a-z']+/g) || []) {
-      if (w.length < 3 || STOP.has(w) || names.has(w)) continue;
-      counts.set(w, (counts.get(w) || 0) + 1);
-    }
-  }
-  return [...counts].filter(([, c]) => c >= 2).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n).map(([w]) => w);
-}
-
-function personaLine(c) {
-  if (!c.traits.length) return c.persona;
-  const t = c.traits.length === 1 ? c.traits[0] : `${c.traits.slice(0, -1).join(", ")} and ${c.traits[c.traits.length - 1]}`;
-  return `${c.persona} ${c.name} liked to talk about ${t}.`;
-}
-
 /** The story so far as text, in TinyStories style. */
 function render(lines) {
   return lines.map((l) => (l.who === "narrator" ? l.text : `${l.name} said, "${l.text}"`)).join(" ");
@@ -289,8 +265,8 @@ async function main() {
   let chainNo = 1;
   let turnsOnChain = 0;
   let turnNow = 0;
-  const cast = CAST.map((c) => ({ ...c, traits: [], lines: [], tokens: 0 }));
-  const voices = [...cast, { ...NARRATOR, traits: [], lines: [], tokens: 0 }];
+  const cast = CAST.map((c) => ({ ...c, likes: [], lines: [], tokens: 0 }));
+  const voices = [...cast, { ...NARRATOR, likes: [], lines: [], tokens: 0 }];
   const openSessions = async () => {
     for (const v of voices) {
       v.session = (await chain.llm.createSession(chain.up.model, MAX_SEQ, info.session_len, [info.bos], { greedy: true })).session;
@@ -312,7 +288,7 @@ async function main() {
     run: feed.run,
     chain: chainNo,
     model: modelInfo(),
-    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : personaLine(v), session: v.session.toBase58(), lines: v.spoken || 0, tokens: v.tokens, traits: v.traits })),
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : storyPersona(v), session: v.session.toBase58(), lines: v.spoken || 0, tokens: v.tokens, traits: v.likes })),
     started: new Date(feed.started).toISOString(),
   });
   // What the explorer needs to name things on this chain, plus the latest lines with the
@@ -376,7 +352,7 @@ async function main() {
     // Fair rotation: whoever has waited longest speaks (never twice in a row).
     const pool = cast.filter((c) => c !== last).sort((a, b) => (a.spokeAt ?? -1) - (b.spokeAt ?? -1) || ((n + SEED) % 2 ? 1 : -1));
     const who = narrate ? voices[voices.length - 1] : pool[0];
-    const intro = `Once upon a time, there were three friends: Lily, Ben and Max. ${cast.map(personaLine).join(" ")}`;
+    const intro = storyIntro(cast);
     // Speak to whoever spoke last, so characters answer each other (not themselves).
     const to = last && last !== who ? last : cast.find((c) => c !== who);
     const cue = narrate ? "" : `${who.name} said to ${to.name}, "`;
@@ -391,8 +367,11 @@ async function main() {
     try {
       // A turn whose text cuts to nothing (the model ended the story at once, or closed the
       // quote straight away) is written again with another seed, so the feed shows the model's
-      // own words rather than a stand-in.
-      for (let attempt = 0; attempt < 3 && !line; attempt++) {
+      // own words rather than a stand-in. So is a line that echoes one of the last few: the
+      // model likes to copy a line it can see in the prompt. After three tries the last
+      // echo stands (it's still the model's line).
+      const recent = lines.slice(-8).map((l) => l.text);
+      for (let attempt = 0; attempt < 3 && (!line || isEcho(line, recent)); attempt++) {
         const s = (seed + attempt * 104729) >>> 0;
         if (attempt) emit({ type: "retry", n, seed: s });
         promptTx = await chain.llm.restart(who.session, chain.up.model, MAX_SEQ, ids, { temp: 0.8, minP: 0.1, seed: s });
@@ -439,14 +418,10 @@ async function main() {
     if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}`);
 
-    // Personalities: every six turns, each character's most-used words join their persona.
+    // Personalities: every six turns, topics a character keeps bringing up become their
+    // likes, distinct from everyone else's (llm/characters.cjs).
     if (n % 6 === 0) {
-      const changed = [];
-      for (const c of cast) {
-        const traits = topWords(c.lines.slice(-12), 2);
-        if (traits.join() !== c.traits.join()) changed.push(c.id);
-        c.traits = traits;
-      }
+      const changed = updateLikes(cast, CAST_FILE.topicOf);
       if (changed.length) emit({ type: "cast", changed, cast: hello().cast });
     }
     // Chapters keep the story going without the context filling with old lines. A narrator

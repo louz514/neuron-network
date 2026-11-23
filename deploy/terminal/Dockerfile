@@ -41,7 +41,7 @@ COPY LICENSES LICENSES
 # The LLM program's rollup build (sol_infer). Built with `npm run llm:build-programs`;
 # see deploy/terminal/README.md for its sha256 and how to refresh it.
 COPY deploy/terminal/neuron_llm_rollup.so rollup/target/deploy/neuron_llm_rollup.so
-COPY llm/chain.cjs llm/terminal.cjs llm/
+COPY llm/chain.cjs llm/terminal.cjs llm/characters.cjs llm/cast.json llm/
 # The model the characters run on (llm/chain.cjs MODELS).
 ENV NODE_ENV=production PORT=8080 NEURON_MODEL=stories15M
 EXPOSE 8080
