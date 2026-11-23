@@ -1,23 +1,28 @@
 // The neuron, live. Blender grows an anatomically credible neuron in the mark's layout and
 // scatters about 73,000 points over it (docs/brand/art/neuron.py → brand/neuron-points.bin);
-// this draws them in WebGL2 on the entry screen and in the hero.
+// this draws it in WebGL2 on the entry screen and in the hero.
 //
-//   Light: each point glows by how side-on its surface is to you, so outlines shine and the
-//   inside stays translucent; colour follows the signal path (violet branch tips, pink cell
-//   body, a bright nucleus); depth of field softens what's in front of and behind the cell.
-//   Motion: drag to spin it any way (it coasts and settles), it turns slowly on its own, leans
-//   a little toward the pointer, and breathes. An action potential runs from the branch tips
-//   through the cell body and down the axon (a bright front with an afterglow; the terminal
-//   boutons flash when it arrives) each time the live story writes a line ("neuron:fire" from
-//   home.js), on a click, and every few seconds otherwise. Faint dust drifts around it.
-//   No WebGL2: the poster image under the canvas stays.
+//   Rendering: the points add up in a high-range buffer; a three-level bloom and filmic tone
+//   mapping turn that into soft glow that rolls off instead of clipping. Each point is lit by
+//   how side-on it is to you (outlines shine, the inside stays translucent) and by a key light
+//   from the upper left (so the cell reads as a solid in space); colour follows the signal path;
+//   depth of field softens the near and far sides. Without float render targets it falls back
+//   to drawing straight to the canvas.
+//   The network: neighbouring neurons (the same cell, turned and scaled) sit in the depth
+//   around it, dimmer and out of focus, each firing on its own (data-neuron-network).
+//   Callouts: three small labels tie the cell to what the model does (data-neuron-callouts).
+//   Motion: drag to spin the whole network (it coasts and settles), it turns slowly on its own,
+//   leans toward the pointer and breathes; click to fire. An action potential runs from the
+//   branch tips through the cell body and down the axon (a bright front with an afterglow; the
+//   boutons flash when it arrives) on each line of the live story ("neuron:fire" from home.js)
+//   and every few seconds otherwise. Faint dust drifts around it. No WebGL2: the poster stays.
 //
 // File "NRN2": u32 count, then count × 12 bytes: i16 x, y, z (-1..1, y up, z toward the viewer),
 // i8 normal ×3, i8 signal (-127 tips … 0 soma … 127 axon end), u8 random, u8 part
 // (0 soma, 1 dendrite, 2 axon, 3 myelin, 4 nucleus, 5 spine, 6 bouton; 7 is the dust, made here).
 (() => {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const DUST = 1400;
+  const DUST = 1600;
   let data = null;
   const load = () =>
     data ||
@@ -27,29 +32,40 @@
         const dv = new DataView(buf);
         if (dv.getUint32(0, false) !== 0x4e524e32) throw new Error("not a neuron file");
         const n = dv.getUint32(4, true);
-        // the dust: a loose shell of points around the cell, appended in the same layout
         const out = new ArrayBuffer((n + DUST) * 12);
         new Uint8Array(out).set(new Uint8Array(buf, 8, n * 12));
         const v = new DataView(out);
+        // anchors for the callouts: an upper-left dendrite tip, the soma, the boutons' centre
+        let tip = null, tipScore = -9, bx = 0, by = 0, bz = 0, bn = 0;
+        for (let i = 0; i < n; i++) {
+          const o = i * 12, part = v.getUint8(o + 11), sig = v.getInt8(o + 9) / 127;
+          const x = v.getInt16(o, true) / 32767, y = v.getInt16(o + 2, true) / 32767, z = v.getInt16(o + 4, true) / 32767;
+          if (part === 1 && sig < -0.8) { const s = y - 0.45 * x; if (s > tipScore) { tipScore = s; tip = [x, y, z]; } }
+          if (part === 6) { bx += x; by += y; bz += z; bn++; }
+        }
+        // the dust: a loose shell of points around the cell, appended in the same layout
         for (let i = 0; i < DUST; i++) {
           const o = (n + i) * 12;
-          const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, r = 0.55 + Math.random() * 0.45;
+          const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, r = 0.5 + Math.random() * 0.7;
           const s = Math.sqrt(1 - u * u);
-          v.setInt16(o, Math.round(s * Math.cos(th) * r * 32767), true);
-          v.setInt16(o + 2, Math.round(u * r * 0.8 * 32767), true);
-          v.setInt16(o + 4, Math.round(s * Math.sin(th) * r * 32767), true);
+          v.setInt16(o, Math.round(s * Math.cos(th) * r * 0.85 * 32767), true);
+          v.setInt16(o + 2, Math.round(u * r * 0.7 * 32767), true);
+          v.setInt16(o + 4, Math.round(s * Math.sin(th) * r * 0.85 * 32767), true);
           v.setUint8(o + 10, Math.floor(Math.random() * 256));
           v.setUint8(o + 11, 7);
         }
-        return { n, buf: out };
+        const anchors = { in: tip || [-0.6, 0.6, 0], math: [0, 0, 0], out: bn ? [bx / bn, by / bn, bz / bn] : [0.6, -0.6, 0] };
+        return { n, buf: out, anchors };
       }));
 
+  // ---- shaders
   const VS = `#version 300 es
 in vec3 aPos; in vec3 aNrm; in vec3 aAtt;
-uniform mat3 uRot; uniform vec2 uView;
-uniform float uScale, uDpr, uTime, uPulse, uSize, uMotion, uGain;
+uniform mat3 uRot, uInst; uniform vec3 uOffset; uniform vec2 uView, uCenter;
+uniform float uScale, uInstScale, uDpr, uTime, uPulse, uSize, uMotion, uGain, uHdr;
 out vec3 vCol; out float vA; out float vSoft;
 const vec3 VIOLET = vec3(0.60, 0.27, 1.00), PINK = vec3(0.91, 0.55, 0.80), BONE = vec3(0.98, 0.97, 0.95);
+const vec3 KEY = vec3(-0.46, 0.58, 0.67);
 void main() {
   float sig = (aAtt.x > 127.5 ? aAtt.x - 256.0 : aAtt.x) / 127.0;
   float rnd = aAtt.y / 255.0;
@@ -57,17 +73,17 @@ void main() {
   vec3 p = aPos / 32767.0;
   if (part == 7) {   // dust drifts on slow loops
     float t = uTime * 0.05 + rnd * 40.0;
-    p += vec3(sin(t), cos(t * 1.3), sin(t * 0.7 + 1.0)) * 0.06 * uMotion;
+    p += vec3(sin(t), cos(t * 1.3), sin(t * 0.7 + 1.0)) * 0.07 * uMotion;
   }
-  vec3 n = normalize(uRot * aNrm + vec3(1e-4));
-  p = uRot * p;
+  vec3 n = normalize(uRot * (uInst * aNrm) + vec3(1e-4));
+  p = uRot * (uInst * p * uInstScale + uOffset);
   p += n * 0.005 * sin(uTime * 1.1 + sig * 7.0) * uMotion * (part == 7 ? 0.0 : 1.0);   // breathing
   float persp = 1.0 / (2.8 - p.z);
-  gl_Position = vec4(p.xy * persp * uScale / uView, 0.0, 1.0);
+  gl_Position = vec4(p.xy * persp * uScale / uView + uCenter, 0.0, 1.0);
 
-  // light: side-on surfaces glow (the outline), facing surfaces stay faint (translucent)
-  float facing = abs(n.z);
-  float rim = pow(1.0 - facing, 2.4);
+  // light: side-on surfaces glow (the outline), the key light models the volume
+  float rim = pow(1.0 - abs(n.z), 2.4);
+  float key = max(dot(n, KEY), 0.0);
   float tw = mix(1.0, 0.8 + 0.2 * sin(uTime * (1.0 + rnd * 2.5) + rnd * 50.0), uMotion);
 
   // the action potential: a bright front with an afterglow behind it
@@ -78,7 +94,7 @@ void main() {
 
   vec3 c; float a; float size = 1.0;
   if (part == 4) {                       // nucleus: a soft inner glow
-    c = mix(PINK, BONE, 0.7); a = 0.09; size = 1.25;
+    c = mix(PINK, BONE, 0.7); a = 0.10; size = 1.25;
   } else if (part == 7) {                // dust
     c = mix(VIOLET, PINK, rnd); a = 0.05 + 0.05 * rnd; size = 0.8;
   } else {
@@ -88,80 +104,227 @@ void main() {
     if (part == 3) c = mix(PINK, VIOLET, 0.35);
     if (part == 5) { c = mix(PINK, BONE, 0.3); size = 0.75; }
     if (part == 6) { c = mix(PINK, BONE, 0.45); size = 0.9; }
-    a = (0.06 + 0.16 * rim) * tw;
-    if (part == 6) a = a * 0.6 + exp(-pow((uPulse - 1.0) / 0.06, 2.0)) * 0.5;   // boutons flash on arrival
+    a = (0.04 + 0.15 * rim + 0.07 * key) * tw;
+    if (part == 6) a = a * 0.6 + exp(-pow((uPulse - 1.0) / 0.06, 2.0)) * 0.55;   // boutons flash on arrival
   }
   c = mix(c, BONE, clamp(front, 0.0, 1.0) * 0.8);
-  a += ap * 0.09 * (part == 7 || part == 4 ? 0.0 : 1.0);
+  a += ap * 0.1 * (part == 7 || part == 4 ? 0.0 : 1.0);
 
-  // depth of field: the cell's middle depth is in focus
-  float coc = clamp(abs(p.z) - 0.12, 0.0, 1.0);
-  size *= 1.0 + coc * 2.2;
-  a /= 1.0 + coc * 2.6;
-  vSoft = coc;
-  vA = a * uGain;
+  // depth of field: the main cell's middle depth is in focus; nothing gets too close
+  float coc = clamp(abs(p.z) - 0.12, 0.0, 1.6);
+  size *= 1.0 + coc * 2.0;
+  a /= 1.0 + coc * 2.8;
+  a *= smoothstep(1.95, 1.45, p.z);
+  vSoft = min(coc, 1.0);
+  vA = a * uGain * mix(1.0, 1.6, uHdr);   // the tone mapper compresses: give it more light
   vCol = c;
   gl_PointSize = uSize * persp * uDpr * size * (1.0 + front * 0.4);
 }`;
   const FS = `#version 300 es
-precision mediump float;
-in vec3 vCol; in float vA; in float vSoft; uniform float uHaloPass; out vec4 o;
+precision highp float;
+in vec3 vCol; in float vA; in float vSoft; uniform float uHalo; out vec4 o;
 void main() {
   float r = length(gl_PointCoord - 0.5) * 2.0;
   if (r > 1.0) discard;
-  // sharp core in focus, a soft disc out of focus; the halo pass is a wide faint glow
   float core = mix(exp(-r * r * 9.0), 1.0 - smoothstep(0.55, 1.0, r), vSoft * 0.8);
-  float a = (uHaloPass > 0.5 ? exp(-r * r * 2.4) * 0.07 : core) * vA;
+  float a = (uHalo > 0.5 ? exp(-r * r * 2.4) * 0.07 : core) * vA;
   o = vec4(vCol * a, a);
 }`;
+  const VQ = `#version 300 es
+out vec2 vUv;
+void main() { vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0); vUv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`;
+  const FBLUR = `#version 300 es
+precision highp float;
+in vec2 vUv; uniform sampler2D uTex; uniform vec2 uDir; out vec4 o;
+void main() {   // 9-tap gaussian with linear taps
+  vec4 c = texture(uTex, vUv) * 0.2270270270;
+  c += (texture(uTex, vUv + uDir * 1.3846153846) + texture(uTex, vUv - uDir * 1.3846153846)) * 0.3162162162;
+  c += (texture(uTex, vUv + uDir * 3.2307692308) + texture(uTex, vUv - uDir * 3.2307692308)) * 0.0702702703;
+  o = c;
+}`;
+  const FCOMP = `#version 300 es
+precision highp float;
+in vec2 vUv; uniform sampler2D uScene, uB1, uB2, uB3; uniform float uExposure, uBloom; uniform vec2 uFade; out vec4 o;
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+void main() {
+  vec3 hdr = texture(uScene, vUv).rgb + (texture(uB1, vUv).rgb * 0.55 + texture(uB2, vUv).rgb * 0.75 + texture(uB3, vUv).rgb * 1.0) * uBloom;
+  vec3 c = aces(hdr * uExposure);
+  // soft edges, so nothing is ever cut by the canvas
+  vec2 e = smoothstep(vec2(0.0), uFade, vUv) * smoothstep(vec2(0.0), uFade, 1.0 - vUv);
+  float a = clamp(max(c.r, max(c.g, c.b)) * 1.2, 0.0, 1.0) * e.x * e.y;
+  o = vec4(min(c * e.x * e.y, vec3(a)), a);
+}`;
+
+  // ---- the neighbours: the same cell, turned, scaled and placed in the depth around the main one
+  const rotY = (a) => [Math.cos(a), 0, -Math.sin(a), 0, 1, 0, Math.sin(a), 0, Math.cos(a)];
+  const mul3 = (A, B) => { const r = new Array(9).fill(0); for (let c = 0; c < 3; c++) for (let rr = 0; rr < 3; rr++) for (let k = 0; k < 3; k++) r[c * 3 + rr] += A[k * 3 + rr] * B[c * 3 + k]; return r; };
+  const rotX = (a) => [1, 0, 0, 0, Math.cos(a), Math.sin(a), 0, -Math.sin(a), Math.cos(a)];
+  const rotZ = (a) => [Math.cos(a), Math.sin(a), 0, -Math.sin(a), Math.cos(a), 0, 0, 0, 1];
+  const ID = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const NEIGHBOURS = [
+    { rot: mul3(rotY(2.1), rotZ(0.5)), off: [-2.3, 0.8, -1.8], s: 0.72, dim: 0.09, phase: 1.3 },
+    { rot: mul3(rotY(-1.2), rotX(0.7)), off: [2.5, -1.7, -2.4], s: 0.66, dim: 0.07, phase: 3.1 },
+    { rot: mul3(rotY(3.4), rotZ(-0.8)), off: [1.9, 1.6, -1.4], s: 0.5, dim: 0.07, phase: 4.6 },
+    { rot: mul3(rotX(-1.1), rotZ(2.2)), off: [-2.0, -1.7, -1.0], s: 0.48, dim: 0.08, phase: 2.2 },
+  ];
 
   function mount(canvas) {
     const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false });
     if (!gl) return null;
-    const sh = (type, src) => {
-      const s = gl.createShader(type);
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
-      return s;
+    const opts = {
+      scale: Number(canvas.dataset.neuronScale || 2.75),
+      cy: Number(canvas.dataset.neuronCenterY || 0),
+      network: canvas.hasAttribute("data-neuron-network"),
+      callouts: canvas.hasAttribute("data-neuron-callouts"),
     };
-    const prog = gl.createProgram();
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
-    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-    gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
-    const U = {};
-    for (const k of ["uRot", "uView", "uScale", "uDpr", "uTime", "uPulse", "uSize", "uMotion", "uGain", "uHaloPass"]) U[k] = gl.getUniformLocation(prog, k);
+    const compile = (vs, fs) => {
+      const sh = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        return s;
+      };
+      const p = gl.createProgram();
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const u = {};
+      const nu = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+      for (let i = 0; i < nu; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+      return { p, u };
+    };
+    const pts = compile(VS, FS);
+    const hdr = !!gl.getExtension("EXT_color_buffer_float");
+    const blur = hdr ? compile(VQ, FBLUR) : null;
+    const comp = hdr ? compile(VQ, FCOMP) : null;
 
-    let cell = 0, draw = 0, gain = 1, ready = false;
+    // render targets (half-float, linear), rebuilt on resize
+    let T = null;
+    const target = (w, h) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const f = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      return { t, f, w, h };
+    };
+    const free = (x) => { gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); };
+    const targets = (w, h) => {
+      if (T && T.w === w && T.h === h) return T;
+      if (T) for (const k of ["scene", "h1", "h2", "q1", "q2", "e1", "e2"]) free(T[k]);
+      const h2 = (x) => Math.max(1, Math.round(x / 2)), q = (x) => Math.max(1, Math.round(x / 4)), e = (x) => Math.max(1, Math.round(x / 8));
+      T = { w, h, scene: target(w, h), h1: target(h2(w), h2(h)), h2: target(h2(w), h2(h)), q1: target(q(w), q(h)), q2: target(q(w), q(h)), e1: target(e(w), e(h)), e2: target(e(w), e(h)) };
+      return T;
+    };
+    const quad = (prog, dst, tex, setup) => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst ? dst.f : null);
+      gl.viewport(0, 0, dst ? dst.w : canvas.width, dst ? dst.h : canvas.height);
+      gl.useProgram(prog.p);
+      tex.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); });
+      setup(prog.u);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+    const blurInto = (src, a, b, step) => {   // src → a (horizontal) → b (vertical), at a's size
+      quad(blur, a, [src.t], (u) => { gl.uniform1i(u.uTex, 0); gl.uniform2f(u.uDir, step / src.w, 0); });
+      quad(blur, b, [a.t], (u) => { gl.uniform1i(u.uTex, 0); gl.uniform2f(u.uDir, 0, step / a.h); });
+    };
+
+    let cell = 0, draw = 0, gain = 1, ready = false, anchors = null;
     const vao = gl.createVertexArray();
-    load().then(({ n, buf }) => {
+    load().then(({ n, buf, anchors: a }) => {
       // phones draw half the cell (the file is shuffled, so any prefix is even) at double gain
-      cell = matchMedia("(max-width: 720px)").matches ? Math.floor(n / 2) : n;
+      const phone = matchMedia("(max-width: 720px)").matches;
+      cell = phone ? Math.floor(n / 2) : n;
       gain = n / cell;
+      if (phone) opts.callouts = false;
+      anchors = a;
       gl.bindVertexArray(vao);
       const b = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, b);
       gl.bufferData(gl.ARRAY_BUFFER, buf, gl.STATIC_DRAW);
       const at = (name, size, type, norm, off) => {
-        const l = gl.getAttribLocation(prog, name);
+        const l = gl.getAttribLocation(pts.p, name);
         gl.enableVertexAttribArray(l);
         gl.vertexAttribPointer(l, size, type, norm, 12, off);
       };
       at("aPos", 3, gl.SHORT, false, 0);
       at("aNrm", 3, gl.BYTE, true, 6);
       at("aAtt", 3, gl.UNSIGNED_BYTE, false, 9);
-      draw = n; // the dust sits after the cell
+      draw = n;
       ready = true;
       canvas.classList.add("is-ready");
+      if (opts.callouts) buildCallouts();
       kick();
     });
+
+    // ---- callouts: three labels that follow their anchors as the cell turns
+    let labels = null;
+    function buildCallouts() {
+      const box = document.createElement("div");
+      box.className = "neuron-callouts";
+      box.setAttribute("aria-hidden", "true");
+      box.innerHTML = `<svg class="neuron-callouts__lines"></svg>`;
+      const svg = box.firstChild;
+      const make = (key, text) => {
+        const el = document.createElement("span");
+        el.className = `neuron-callout neuron-callout--${key}`;
+        el.textContent = text;
+        box.append(el);
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+        const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+        dot.setAttribute("r", "2.5");
+        svg.append(line, dot);
+        return { key, el, line, dot };
+      };
+      labels = [make("in", "In · the story so far"), make("math", "The math · on chain"), make("out", "Out · the next word")];
+      canvas.parentElement.append(box);
+      setTimeout(() => box.classList.add("is-on"), 1400);
+    }
+    function placeCallouts(R) {
+      if (!labels) return;
+      const w = canvas.clientWidth, h = canvas.clientHeight, a = w / h;
+      const vx = a > 1 ? a : 1, vy = a > 1 ? 1 : 1 / a;
+      const proj = (q) => {
+        const x = R[0] * q[0] + R[3] * q[1] + R[6] * q[2], y = R[1] * q[0] + R[4] * q[1] + R[7] * q[2], z = R[2] * q[0] + R[5] * q[1] + R[8] * q[2];
+        const s = 1 / (2.8 - z);
+        return [((x * s * opts.scale) / vx * 0.5 + 0.5) * w, (1 - ((y * s * opts.scale) / vy + opts.cy) * 0.5 - 0.5) * h, z];
+      };
+      const soma = proj(anchors.math);
+      // each label pushes outward from the cell body along its anchor's direction (smoothed, so
+      // it glides as the cell turns); the body's own label sits up and to the right
+      for (const L of labels) {
+        const p = proj(anchors[L.key]);
+        let dx = 0.76, dy = -0.65, dist = 120;
+        if (L.key !== "math") {
+          dx = p[0] - soma[0]; dy = p[1] - soma[1];
+          const n = Math.hypot(dx, dy) || 1;
+          dx /= n; dy /= n; dist = 64;
+        }
+        L.dx = L.dx === undefined ? dx : L.dx + (dx - L.dx) * 0.12;
+        L.dy = L.dy === undefined ? dy : L.dy + (dy - L.dy) * 0.12;
+        const n2 = Math.hypot(L.dx, L.dy) || 1, ux = L.dx / n2, uy = L.dy / n2;
+        const lx = p[0] + ux * dist, ly = p[1] + uy * dist;
+        L.line.setAttribute("x1", p[0]); L.line.setAttribute("y1", p[1]);
+        L.line.setAttribute("x2", lx); L.line.setAttribute("y2", ly);
+        L.dot.setAttribute("cx", p[0]); L.dot.setAttribute("cy", p[1]);
+        const left = ux < -0.15;
+        L.el.style.transform = `translate(${lx + (left ? -8 : 8)}px, ${ly}px) translate(${left ? "-100%" : "0"}, -50%)`;
+        L.el.style.opacity = String(0.35 + 0.65 * Math.min(1, Math.max(0, (p[2] + 0.6) / 0.9)));   // dim when it turns away
+      }
+    }
 
     // ---- view: yaw and pitch with velocity (the coast), plus a small lean toward the pointer
     let yaw = 0, pitch = 0, vYaw = reduce ? 0 : 0.1, vPitch = 0, leanX = 0, leanY = 0, tLeanX = 0, tLeanY = 0;
     let dragging = false, moved = 0, lastX = 0, lastY = 0, lastT = 0;
     let pulseStart = -1e9, lastFire = 0, active = true, raf = 0, prev = 0;
-    const AUTO = reduce ? 0 : 0.1; // rad/s when nobody is touching it
+    const AUTO = reduce ? 0 : 0.1;
 
     canvas.addEventListener("pointerdown", (e) => {
       dragging = true; moved = 0;
@@ -191,7 +354,7 @@ void main() {
       if (!dragging) return;
       dragging = false;
       canvas.classList.remove("is-dragging");
-      if (moved < 6) fire(true); // a click fires it
+      if (moved < 6) fire(true);
     };
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
@@ -212,6 +375,11 @@ void main() {
     };
     if ("ResizeObserver" in window) new ResizeObserver(() => kick()).observe(canvas);
 
+    const pulseAt = (now, start, period) => {
+      const pt = (now - start) / 2200;
+      return pt >= 0 && pt <= 1.15 ? -1.1 + 2.25 * pt : -9;
+    };
+
     function frame(now) {
       raf = 0;
       if (!ready || !active) return;
@@ -227,38 +395,73 @@ void main() {
       }
       leanX += (tLeanX - leanX) * Math.min(1, dt * 3);
       leanY += (tLeanY - leanY) * Math.min(1, dt * 3);
-      // the action potential: tips → soma → axon end in 2.2 s; on its own every 6 s
       if (!reduce && now - lastFire > 6000) { pulseStart = now; lastFire = now; }
-      const pt = (now - pulseStart) / 2200;
-      const pulse = pt >= 0 && pt <= 1.15 ? -1.1 + 2.25 * pt : -9;
+      const pulse = pulseAt(now, pulseStart);
 
       const dpr = resize();
+      const Y = yaw + leanX, X = pitch + leanY;
+      const cy = Math.cos(Y), sy = Math.sin(Y), cp = Math.cos(X), sp = Math.sin(X);
+      const R = [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy];   // pitch · yaw, column-major
+      const a = canvas.width / canvas.height;
+      const base = Math.min(canvas.clientWidth, canvas.clientHeight) / 420;
+
+      // the points: into the high-range buffer (or straight to the canvas without float targets)
+      const tg = hdr ? targets(canvas.width, canvas.height) : null;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tg ? tg.scene.f : null);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE);
-      gl.useProgram(prog);
+      gl.useProgram(pts.p);
       gl.bindVertexArray(vao);
-      const Y = yaw + leanX, X = pitch + leanY;
-      const cy = Math.cos(Y), sy = Math.sin(Y), cp = Math.cos(X), sp = Math.sin(X);
-      // rotation = pitch (about x) · yaw (about y), column-major
-      gl.uniformMatrix3fv(U.uRot, false, [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy]);
-      const a = canvas.width / canvas.height;
-      gl.uniform2f(U.uView, a > 1 ? a : 1, a > 1 ? 1 : 1 / a);
-      gl.uniform1f(U.uScale, 2.75);
-      gl.uniform1f(U.uDpr, dpr);
-      gl.uniform1f(U.uTime, now / 1000);
-      gl.uniform1f(U.uPulse, pulse);
-      gl.uniform1f(U.uMotion, reduce ? 0 : 1);
-      gl.uniform1f(U.uGain, gain);
-      const base = Math.min(canvas.clientWidth, canvas.clientHeight) / 420;
-      for (const halo of [0, 1]) {
-        gl.uniform1f(U.uHaloPass, halo);
-        gl.uniform1f(U.uSize, (halo ? 12 : 4.6) * base);
+      const u = pts.u;
+      gl.uniformMatrix3fv(u.uRot, false, R);
+      gl.uniform2f(u.uView, a > 1 ? a : 1, a > 1 ? 1 : 1 / a);
+      gl.uniform2f(u.uCenter, 0, opts.cy);
+      gl.uniform1f(u.uScale, opts.scale);
+      gl.uniform1f(u.uDpr, dpr);
+      gl.uniform1f(u.uTime, now / 1000);
+      gl.uniform1f(u.uMotion, reduce ? 0 : 1);
+      gl.uniform1f(u.uHdr, hdr ? 1 : 0);
+      const passes = hdr ? [0] : [0, 1];   // the bloom replaces the halo pass
+      for (const halo of passes) {
+        gl.uniform1f(u.uHalo, halo);
+        gl.uniform1f(u.uSize, (halo ? 12 : 4.6) * base);
+        // neighbours first (far), each with its own pulse; then the main cell and the dust
+        if (opts.network) {
+          for (const nb of NEIGHBOURS) {
+            gl.uniformMatrix3fv(u.uInst, false, nb.rot);
+            gl.uniform3f(u.uOffset, nb.off[0], nb.off[1], nb.off[2]);
+            gl.uniform1f(u.uInstScale, nb.s);
+            gl.uniform1f(u.uGain, gain * nb.dim * 2.5);
+            gl.uniform1f(u.uPulse, reduce ? -9 : pulseAt((now + nb.phase * 1000) % 7000, 0));
+            gl.drawArrays(gl.POINTS, 0, Math.floor(cell * 0.4));
+          }
+        }
+        gl.uniformMatrix3fv(u.uInst, false, ID);
+        gl.uniform3f(u.uOffset, 0, 0, 0);
+        gl.uniform1f(u.uInstScale, 1);
+        gl.uniform1f(u.uGain, gain);
+        gl.uniform1f(u.uPulse, pulse);
         gl.drawArrays(gl.POINTS, 0, cell);
         gl.drawArrays(gl.POINTS, draw, DUST);
       }
+      gl.disable(gl.BLEND);
+
+      if (tg) {
+        // bloom: half, quarter and eighth resolution, each blurred twice as wide as the last
+        blurInto(tg.scene, tg.h1, tg.h2, 1.0);
+        blurInto(tg.h2, tg.q1, tg.q2, 1.0);
+        blurInto(tg.q2, tg.e1, tg.e2, 1.5);
+        quad(comp, null, [tg.scene.t, tg.h2.t, tg.q2.t, tg.e2.t], (cu) => {
+          gl.uniform1i(cu.uScene, 0); gl.uniform1i(cu.uB1, 1); gl.uniform1i(cu.uB2, 2); gl.uniform1i(cu.uB3, 3);
+          gl.uniform1f(cu.uExposure, 1.35);
+          gl.uniform1f(cu.uBloom, 0.7);
+          gl.uniform2f(cu.uFade, opts.network ? 0.1 : 0.04, opts.network ? 0.1 : 0.04);
+        });
+      }
+      if (opts.callouts) placeCallouts(R);
       if (!reduce || dragging || Math.abs(vYaw) > 0.002 || Math.abs(vPitch) > 0.002 || pulse > -9 || Math.abs(tLeanX - leanX) > 0.001) kick();
     }
     function kick() {
@@ -272,6 +475,6 @@ void main() {
 
   window.NeuronViewer = { mount };
   for (const c of document.querySelectorAll("[data-neuron-canvas]")) {
-    try { mount(c); } catch (_) { /* the poster stays */ }
+    try { mount(c); } catch (e) { console.warn("neuron:", e); /* the poster stays */ }
   }
 })();

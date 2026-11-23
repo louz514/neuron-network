@@ -209,15 +209,21 @@
     const local = ["localhost", "127.0.0.1"].includes(location.hostname);
     const es = new EventSource(local ? "http://127.0.0.1:4174/feed" : "/feed");
     const giveUp = setTimeout(() => { if (!connected) es.close(); }, 10000);
+    let started = false;
     es.onmessage = (m) => {
       const ev = JSON.parse(m.data);
       if (!connected) {
         connected = true;
         clearTimeout(giveUp);
+        setTimeout(() => (settled = true), 1500);
+      }
+      // The starting lines stay, labelled "Recent lines", until the story itself arrives: a
+      // story that has just restarted may take a while to write its first line.
+      if (!started && (ev.type === "turn" || ev.type === "end")) {
+        started = true;
         list.textContent = "";
         pill.classList.add("is-live");
         label.textContent = "Live";
-        setTimeout(() => (settled = true), 1500);
       }
       switch (ev.type) {
         case "hello":
@@ -271,7 +277,7 @@
       if (!connected) { clearTimeout(giveUp); es.close(); }
       else { pill.classList.remove("is-live"); label.textContent = "Reconnecting"; }
     };
-    es.onopen = () => { if (connected) { pill.classList.add("is-live"); label.textContent = "Live"; } };
+    es.onopen = () => { if (started) { pill.classList.add("is-live"); label.textContent = "Live"; } };
   }
 
   // ----- How it works: the scroll chapter around FIG. 01 -----

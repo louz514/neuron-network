@@ -39,7 +39,7 @@ Every page follows the brand board, [`docs/brand/neuron-brand-guidelines-v1.png`
 blender -b -P docs/brand/art/neuron.py -- site/brand/neuron-points.bin 76000
 ```
 
-Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
+Drag to spin, click to fire; it pulses on each line of the live story (`neuron:fire` from `home.js`). It renders in a half-float buffer with a three-level bloom and ACES tone mapping (falling back to direct drawing without `EXT_color_buffer_float`). Per canvas: `data-neuron-network` adds the dim neighbour cells, `data-neuron-callouts` the three labels (not on phones), `data-neuron-scale` and `data-neuron-center-y` frame it. Points add up, so keep the per-point brightness low (about 0.06 plus 0.16 at the outline) or dense parts flood to white. `brand/neuron-poster.webp` is a transparent capture of the viewer at 1400 px; it shows until the points are drawn and stays on devices without WebGL2.
 
 ## Preview
 
