@@ -10,9 +10,11 @@ A single-sequencer SVM chain built on Anza's [`solana-svm`](https://docs.rs/sola
 |---|---|
 | Executes Solana transactions with Agave's `TransactionBatchProcessor`: BPF loaders, System and Compute Budget builtins, full standard syscall set | `sequencer/src/rollup.rs` |
 | What a Solana Bank does around the SVM: admission checks (size and shape limits, sanitization, unique account keys, reserved sysvar/builtin accounts demoted to read-only, signature checks, a 150-block recent-blockhash window, duplicate rejection, compute-budget parsing), a per-block compute budget, fee-only rollback for failed transactions, and keeping the program cache in step with program accounts | `sequencer/src/rollup.rs` |
-| Per-block clock (timestamp recorded in the block, so re-execution sees the same time), a **state root** (Merkle over every account) and a chained blockhash that commits to the block's transactions | `rollup.rs`, `state_root.rs` |
+| Per-block clock (timestamp recorded in the block, so re-execution sees the same time), a **state root** (Merkle over every account; each account's leaf is kept until the account is written again, so a block hashes only what it changed) and a chained blockhash that commits to the block's transactions | `rollup.rs`, `state_root.rs` |
 | `sol_infer_matmul_i8`: int8 × int8 → int32 matmul as a native syscall, charged in compute units, exact (no overflow within limits) | `sequencer/src/infer.rs` |
 | `sol_infer_attn_i8`: one attention head of the Neuron LLM, run natively by calling the same `neuron-llm-core` function (`attend_head`) the program's bytecode build runs, so both give identical results. Charged `100 + ⌈t_len · (2·hs + 16) / 64⌉` CU | `sequencer/src/infer.rs`, `llm/core` |
+| `sol_infer_layer_i8`: one whole transformer layer of the Neuron LLM (norms, attention, feed-forward), and `sol_infer_classify_i8`: the final norm, the classifier (in blocks for a big vocabulary) and picking the token. Both run the same `neuron-llm-core` functions as the bytecode build, read the weights where they lie and are charged before any work | `sequencer/src/infer.rs`, `llm/core` |
+| Language models placed in the genesis state, already finalized: no upload, and the genesis state root commits to every weight (`[[genesis.models]]`) | `sequencer/src/models.rs`, `node/src/genesis.rs` |
 | Demo SBF program calling the syscall, plus the same matmul in plain bytecode for comparison | `programs/infer_demo` |
 | The runnable node: block loop, append-only block log, replay, Solana-compatible JSON-RPC + PubSub, settlement checkpoints | `node/` (`neuron-node`) |
 | The bridge's node side: proof snapshots at checkpoint slots, `getAccountProof`, and the deposit relayer for [`neuron_bridge`](../programs/neuron_bridge/README.md) | `node/src/chain.rs`, `rpc.rs`, `bridge.rs` |
@@ -109,11 +111,13 @@ The program cache is checked against each program's deployment slot (`check_prog
 
 `sol_infer_matmul_i8` takes `flags = 0` only and an output of at most 10 MiB, maps the output before doing any work, and computes straight into it.
 
+`sol_infer_classify_i8` takes the address of a 72-byte struct (x, rms, classifier, scales, rng and output addresses; then `dim, vocab, temp_q16, min_p_q16, flags`, and the number of classifier blocks). Flag bit 0 adds a repetition penalty: 16 more bytes, the address and count (at most 256) of recent token ids and the penalty in Q16.
+
 `sol_infer_attn_i8` takes one argument, the address of a 72-byte struct (six u64 VM addresses: query, transposed keys, key scales, values, value scales, output; then `aq: i64`, and `hs, ms, t_len, flags: u32`). It requires `1 ≤ hs ≤ 64`, `1 ≤ t_len ≤ ms ≤ 4096` and `flags = 0`, charges before any work, maps the `hs`-value output first, and copies only the `t_len` attended positions of each key row. The LLM end-to-end tests (`sequencer/tests/llm.rs`) compare the whole session with a host run after every layer.
 
 Timestamps: a block's timestamp is the sequencer's wall clock (never going backwards, with no upper bound), so run NTP on the sequencer.
 
-Known limits, not yet addressed: account scans and the state root are O(all accounts) per call / per block (no owner index, no incremental root); block headers stay in memory for every slot (144 bytes each); landed transactions, and the getSignaturesForAddress index over them (16 bytes per account key per transaction), do too unless `tx_history_slots` is set.
+Known limits, not yet addressed: account scans are O(all accounts) per call (no owner index), and the state root, though it only rehashes the accounts a block wrote, rebuilds its Merkle tree over every account's leaf each block; block headers stay in memory for every slot (144 bytes each); landed transactions, and the getSignaturesForAddress index over them (16 bytes per account key per transaction), do too unless `tx_history_slots` is set.
 
 - `fixtures/spl_token.so`, `fixtures/spl_associated_token_account.so`: dumped from mainnet (`solana program dump`). sha256 `8190d3f7…a697` and `6804554e…374d`.
 - `programs/infer_demo` is its own workspace, resolved for the Rust 1.84 SBF toolchain. Mainnet would reject it at deploy time, because `sol_infer_matmul_i8` only exists here.
@@ -145,5 +149,5 @@ Known limits, not yet addressed: account scans and the state root are O(all acco
 1. **Fraud proofs:** `replay` re-executes from genesis today; next is proving a single disputed block against a posted state root. The bridge is built ([`neuron_bridge`](../programs/neuron_bridge/README.md)), so this is what makes its withdrawals trustless rather than trusted-sequencer.
 2. **Bridge follow-ups:** a proof buffer for rollups past 262,144 accounts (proofs deeper than 18 levels don't fit one transaction), and closing relayed `Deposit` records and old claims to return rent.
 3. **RPC gaps:** versioned (v0) transactions and address lookup tables, parsed (jsonParsed) account and instruction data, memo parsing in getSignaturesForAddress, token balances in transaction meta, and history beyond what's in memory (pruned slots are served only from `blocks.jsonl` by replay).
-4. **More `sol_infer`:** activations and requantize/scale (attention is done: `sol_infer_attn_i8`), then a bigger model (Tier 2), then the GPU path (Tier 3).
+4. **More `sol_infer`:** whole layers and the classifier run natively (`sol_infer_layer_i8`, `sol_infer_classify_i8`), and SmolLM2-360M-Instruct runs on them; next a model in the billions (Tier 2), then the GPU path (Tier 3).
 5. **In-rollup program deploys:** v0 deploys programs at genesis/admin level only, and refuses top-level loader-v3 instructions. The program cache already follows deploys, upgrades and closes (including by CPI), so enabling them is mostly a policy decision (who may deploy, and fees for it).

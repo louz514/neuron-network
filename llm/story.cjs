@@ -136,7 +136,9 @@ class StorySession {
     }
     const temp = Math.round((sampling.temp ?? 1) * 65536);
     const minP = Math.round((sampling.minP ?? 0.1) * 65536);
-    const body = Buffer.concat([u16(info.max_seq), u16(info.part_layers), u16(maxNew), u32(temp), u32(minP), u64(sampling.seed ?? 1), ...prompt.map(u16)]);
+    // The repetition penalty (1.0 or less: none) and how many recent positions it covers.
+    const repeat = sampling.repeat > 1 ? Math.round(sampling.repeat * 65536) : 0;
+    const body = Buffer.concat([u16(info.max_seq), u16(info.part_layers), u16(maxNew), u32(temp), u32(minP), u64(sampling.seed ?? 1), u32(repeat), u16(sampling.repeatWindow ?? 64), ...prompt.map(u16)]);
     const keys = [...s.ownKeys(), ...kv.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true }))];
     const [sig] = await llm.sendAll([() => [[llm.ix(9, body, keys)]]], "start session", { resendMs: 60_000 });
     s.lastTx = sig;

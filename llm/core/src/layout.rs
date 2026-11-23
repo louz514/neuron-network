@@ -592,6 +592,10 @@ mod h {
     pub const RNG: usize = 40;
     /// Layers per cache part (0: the whole cache is in the first account).
     pub const PART_LAYERS: usize = 48;
+    /// The repetition penalty: its strength (Q16; at most 1.0 is none) and how many recent
+    /// positions it looks at.
+    pub const REPEAT: usize = 52;
+    pub const REPEAT_WINDOW: usize = 56;
     /// 64..96: free for the caller (the program stores the model's address here).
     pub const TAG: usize = 64;
 }
@@ -646,13 +650,17 @@ pub struct SessionShape {
     pub part_layers: usize,
     /// Stop after this many new tokens (0: no limit).
     pub max_new: usize,
+    /// The repetition penalty (see `forward::penalize`): strength in Q16, 0 for none, and how
+    /// many recent positions it covers (at most `forward::MAX_REPEAT_WINDOW`).
+    pub repeat_q16: u32,
+    pub repeat_window: usize,
 }
 
 impl<'a> Session<'a> {
     /// Starts a generation in one account: `prompt` must begin with BOS and fit, with room for
     /// one more token.
     pub fn init(cfg: Config, buf: &'a mut [u8], max_seq: usize, prompt: &[u16], sampling: Sampling, tag: &[u8; 32]) -> Result<Session<'a>, Error> {
-        Self::init_with(cfg, buf, SessionShape { max_seq, part_layers: 0, max_new: 0 }, prompt, sampling, tag)
+        Self::init_with(cfg, buf, SessionShape { max_seq, part_layers: 0, max_new: 0, repeat_q16: 0, repeat_window: 0 }, prompt, sampling, tag)
     }
 
     /// [`Session::init`] with a shape: `buf` is the head (`SessionLayout::head_len`), and the
@@ -661,7 +669,7 @@ impl<'a> Session<'a> {
     pub fn init_with(cfg: Config, buf: &'a mut [u8], shape: SessionShape, prompt: &[u16], sampling: Sampling, tag: &[u8; 32]) -> Result<Session<'a>, Error> {
         let max_seq = shape.max_seq;
         let lay = SessionLayout::new(&cfg, max_seq)?;
-        if shape.part_layers > cfg.n_layers || buf.len() != lay.head_len(shape.part_layers) {
+        if shape.part_layers > cfg.n_layers || buf.len() != lay.head_len(shape.part_layers) || shape.repeat_window > crate::forward::MAX_REPEAT_WINDOW {
             return Err(Error::BadSession);
         }
         if sampling.min_p_q16 > 1 << 16 {
@@ -679,6 +687,8 @@ impl<'a> Session<'a> {
         wr_u32(buf, h::MIN_P, sampling.min_p_q16);
         wr_u32(buf, h::STOP_AT, if shape.max_new == 0 { 0 } else { (prompt.len() + shape.max_new) as u32 });
         wr_u32(buf, h::PART_LAYERS, shape.part_layers as u32);
+        wr_u32(buf, h::REPEAT, shape.repeat_q16);
+        wr_u32(buf, h::REPEAT_WINDOW, shape.repeat_window as u32);
         // xorshift needs a non-zero state.
         let seed = if sampling.seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { sampling.seed };
         buf[h::RNG..h::RNG + 8].copy_from_slice(&seed.to_le_bytes());
@@ -712,6 +722,11 @@ impl<'a> Session<'a> {
             }
         }
         Ok(Session { cfg, lay, buf, kv_parts })
+    }
+
+    /// The repetition penalty's strength (Q16) and window.
+    pub fn repeat(&self) -> (u32, usize) {
+        (rd_u32(self.buf, h::REPEAT), (rd_u32(self.buf, h::REPEAT_WINDOW) as usize).min(crate::forward::MAX_REPEAT_WINDOW))
     }
 
     /// Layers per cache part (0: the cache is in the first account).

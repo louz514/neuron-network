@@ -332,6 +332,10 @@ declare_builtin_function!(
 //   out  u32 (written: the token)
 
 pub const CLASSIFY_ARGS_LEN: u64 = 72;
+/// With flag bit 0 (a repetition penalty), the struct goes on: `recent` (u64 VM address of u16
+/// token ids), `n_recent` (u32, at most `MAX_REPEAT_WINDOW`), `repeat_q16` (u32).
+pub const CLASSIFY_ARGS_LEN_REPEAT: u64 = 88;
+pub const CLASSIFY_REPEAT: u32 = 1;
 /// Per vocabulary entry, the equivalent of this many multiply-adds for the rescale, the
 /// exponent and the draw, charged at `MACS_PER_CU` with the classifier's dim·vocab.
 pub const CLASSIFY_TOKEN_MACS: u64 = 16;
@@ -353,6 +357,10 @@ pub struct ClassifyArgs {
     pub flags: u32,
     /// Classifier blocks listed at `w` (0: `w` and `m` are the one block).
     pub reserved: u32,
+    /// The repetition penalty (flag bit 0): recent token ids and its strength.
+    pub recent: u64,
+    pub n_recent: u32,
+    pub repeat_q16: u32,
 }
 
 impl ClassifyArgs {
@@ -372,13 +380,17 @@ impl ClassifyArgs {
             min_p_q16: u32_at(60),
             flags: u32_at(64),
             reserved: u32_at(68),
+            recent: if b.len() >= 88 { u64_at(72) } else { 0 },
+            n_recent: if b.len() >= 88 { u32_at(80) } else { 0 },
+            repeat_q16: if b.len() >= 88 { u32_at(84) } else { 0 },
         }
     }
 
     /// min_p above 1.0 could leave no token with any weight (the pick divides by the total),
     /// so it's refused, as StartSession refuses it.
     pub fn check(&self) -> Result<(), InferError> {
-        let ok = self.flags == 0
+        let ok = self.flags & !CLASSIFY_REPEAT == 0
+            && self.n_recent as usize <= neuron_llm_core::forward::MAX_REPEAT_WINDOW
             && self.reserved as usize <= neuron_llm_core::layout::MAX_EMB_BLOCKS
             && (1..=MAX_CLASSIFY_DIM).contains(&self.dim)
             && (2..=MAX_CLASSIFY_VOCAB).contains(&self.vocab)
@@ -396,6 +408,16 @@ pub fn classify_cost(dim: u32, vocab: u32) -> u64 {
     INFER_BASE_CU + (dim as u64 * vocab as u64 + vocab as u64 * CLASSIFY_TOKEN_MACS).div_ceil(MACS_PER_CU)
 }
 
+/// The repetition penalty's extra work: a pass over the recent tokens, and another over the
+/// vocabulary for the new top token.
+pub fn repeat_cost(vocab: u32, n_recent: u32) -> u64 {
+    if n_recent == 0 {
+        0
+    } else {
+        (n_recent as u64 * n_recent as u64 + vocab as u64).div_ceil(MACS_PER_CU)
+    }
+}
+
 declare_builtin_function!(
     /// A position's final norm, classifier and token pick; see the argument layout above.
     SyscallInferClassifyI8,
@@ -408,10 +430,13 @@ declare_builtin_function!(
         _arg5: u64,
         memory_mapping: &mut MemoryMapping,
     ) -> Result<u64, SyscallError> {
-        let a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN)?);
+        let mut a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN)?);
+        if a.flags & CLASSIFY_REPEAT != 0 {
+            a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN_REPEAT)?);
+        }
         a.check()?;
         // Charge before doing the work.
-        invoke_context.consume_checked(classify_cost(a.dim, a.vocab))?;
+        invoke_context.consume_checked(classify_cost(a.dim, a.vocab) + repeat_cost(a.vocab, a.n_recent))?;
 
         let (dim, vocab) = (a.dim as u64, a.vocab as u64);
         // Map both outputs first: a call whose outputs aren't writable VM memory fails here.
@@ -443,8 +468,9 @@ declare_builtin_function!(
             views.push(MatView { w, m, s: &[], k: dim as usize, n: cols as usize });
         }
 
+        let recent: Vec<u16> = if a.n_recent == 0 { vec![] } else { read_vm(memory_mapping, a.recent, a.n_recent as u64 * 2)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() };
         let (d, v) = (dim as usize, vocab as usize);
-        let input = ClassifyIn { x: &x, rms: &rms, emb: &views, temp_q16: a.temp_q16, min_p_q16: a.min_p_q16 };
+        let input = ClassifyIn { x: &x, rms: &rms, emb: &views, temp_q16: a.temp_q16, min_p_q16: a.min_p_q16, recent: &recent, repeat_q16: a.repeat_q16 };
         let (mut xb, mut qa, mut acc) = (vec![0i32; d], vec![0i8; d], vec![0i32; v]);
         let token = classify_slices(&mut Reference, &input, &mut rng, &mut xb, &mut qa, &mut acc);
         // SAFETY: `map` checked that [out, out+4) and [rng, rng+8) are writable VM regions;
@@ -729,9 +755,11 @@ mod tests {
 
     #[test]
     fn classify_args_are_checked() {
-        let ok = ClassifyArgs { x: 0, rms: 0, w: 0, m: 0, rng: 0, out: 0, dim: 288, vocab: 32000, temp_q16: 52429, min_p_q16: 6554, flags: 0, reserved: 0 };
+        let ok = ClassifyArgs { x: 0, rms: 0, w: 0, m: 0, rng: 0, out: 0, dim: 288, vocab: 32000, temp_q16: 52429, min_p_q16: 6554, flags: 0, reserved: 0, recent: 0, n_recent: 0, repeat_q16: 0 };
         assert!(ok.check().is_ok());
         assert!(ClassifyArgs { min_p_q16: 1 << 16, ..ok }.check().is_ok());
+        // A repetition penalty (flag bit 0) over up to 256 recent tokens.
+        assert!(ClassifyArgs { flags: 1, n_recent: 256, repeat_q16: 72090, ..ok }.check().is_ok());
         for bad in [
             ClassifyArgs { dim: 0, ..ok },
             ClassifyArgs { dim: 4097, ..ok },
@@ -740,7 +768,8 @@ mod tests {
             ClassifyArgs { dim: 4096, vocab: 65535, ..ok },
             // Above 1.0, no token could keep any weight: the pick would divide by zero.
             ClassifyArgs { min_p_q16: (1 << 16) + 1, ..ok },
-            ClassifyArgs { flags: 1, ..ok },
+            ClassifyArgs { flags: 2, ..ok },
+            ClassifyArgs { flags: 1, n_recent: 257, ..ok },
             ClassifyArgs { reserved: 65, ..ok },
         ] {
             assert!(bad.check().is_err(), "{bad:?}");

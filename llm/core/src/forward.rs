@@ -417,6 +417,32 @@ pub struct ClassifyIn<'a> {
     pub emb: &'a [MatView<'a>],
     pub temp_q16: u32,
     pub min_p_q16: u32,
+    /// The repetition penalty: tokens written recently (see [`penalize`]), and its strength in
+    /// Q16 (1.1 is 72,090). At most 1.0 means none.
+    pub recent: &'a [u16],
+    pub repeat_q16: u32,
+}
+
+/// The longest stretch of recent tokens the repetition penalty looks at.
+pub const MAX_REPEAT_WINDOW: usize = 256;
+
+/// The repetition penalty, as llama.cpp applies it: the logit of each token in `recent` is
+/// divided by the penalty when positive and multiplied by it when negative, once however often
+/// the token appears. So a small model is pushed off the words it just used and out of loops.
+pub fn penalize(acc: &mut [i32], recent: &[u16], repeat_q16: u32) {
+    if repeat_q16 <= 1 << 16 {
+        return;
+    }
+    let p = repeat_q16 as i64;
+    for (i, &t) in recent.iter().enumerate() {
+        let t = t as usize;
+        if t >= acc.len() || recent[..i].iter().any(|&u| u as usize == t) {
+            continue;
+        }
+        let l = acc[t] as i64;
+        let v = if l > 0 { (l << 16) / p } else { l * p >> 16 };
+        acc[t] = v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    }
 }
 
 /// Final norm and classifier on plain slices: the logits, in Q16, land in `acc[..vocab]`.
@@ -477,8 +503,18 @@ pub fn pick(acc: &mut [i32], best: usize, best_v: i32, temp: u32, min_p: u32, rn
 /// definition: the bytecode build runs it in the program, and the Neuron rollup's
 /// `sol_infer_classify_i8` syscall runs it natively, so both pick the same token.
 pub fn classify_slices<M: MatMul>(mm: &mut M, c: &ClassifyIn, rng: &mut u64, xb: &mut [i32], qa: &mut [i8], acc: &mut [i32]) -> u32 {
-    let (best, best_v) = logits_slices(mm, c.x, c.rms, c.emb, xb, qa, acc);
+    let (mut best, mut best_v) = logits_slices(mm, c.x, c.rms, c.emb, xb, qa, acc);
     let n: usize = c.emb.iter().map(|e| e.n).sum();
+    if c.repeat_q16 > 1 << 16 && !c.recent.is_empty() {
+        penalize(&mut acc[..n], c.recent, c.repeat_q16);
+        // The top token again (the first maximum wins ties, as in logits_slices).
+        (best, best_v) = (0, i32::MIN);
+        for (j, &v) in acc[..n].iter().enumerate() {
+            if v > best_v {
+                (best, best_v) = (j, v);
+            }
+        }
+    }
     pick(&mut acc[..n], best, best_v, c.temp_q16, c.min_p_q16, rng)
 }
 
@@ -504,7 +540,26 @@ fn classify<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, s: &mut Scratc
     let c = model.cfg;
     let (temp_q16, min_p_q16) = ss.sampling();
     let blocks = classifier_blocks(model);
-    let input = ClassifyIn { x: s.x, rms: model.bytes(model.lay.rms_final, c.dim * 4), emb: &blocks, temp_q16, min_p_q16 };
+    // The tokens the penalty looks at: the session's last `window`, up to this position, less
+    // the start and end-of-turn tokens (every turn has those) and tokens that are only
+    // punctuation or spaces: penalized, they'd push a small model off quotes and full stops,
+    // and its sentences would run on.
+    let (repeat_q16, window) = ss.repeat();
+    let mut recent = [0u16; MAX_REPEAT_WINDOW];
+    let mut n = 0;
+    if repeat_q16 > 1 << 16 {
+        let pos = ss.pos();
+        for i in (pos + 1).saturating_sub(window)..=pos {
+            let t = ss.token(i);
+            let piece = model.piece(t);
+            let mark = !piece.is_empty() && piece.iter().all(|b| b.is_ascii_punctuation() || b.is_ascii_whitespace());
+            if t != c.bos && t != c.eos && !mark {
+                recent[n] = t as u16;
+                n += 1;
+            }
+        }
+    }
+    let input = ClassifyIn { x: s.x, rms: model.bytes(model.lay.rms_final, c.dim * 4), emb: &blocks, temp_q16, min_p_q16, recent: &recent[..n], repeat_q16 };
     let mut rng = ss.rng();
     let t = mm.classify(&input, &mut rng, s.xb, s.qa, s.acc);
     ss.set_rng(rng);

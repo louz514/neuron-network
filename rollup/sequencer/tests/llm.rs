@@ -1137,7 +1137,7 @@ fn judge_on_the_rollup_matches_the_host() {
 
 /// A story session: the head account and its cache parts at their seeded addresses, started
 /// with StartSessionWith.
-fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Config, max_seq: usize, part_layers: usize, max_new: usize, sampling: Sampling, prompt: &[u16]) -> Vec<Pubkey> {
+fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Config, max_seq: usize, part_layers: usize, max_new: usize, sampling: Sampling, repeat: (u32, u16), prompt: &[u16]) -> Vec<Pubkey> {
     let lay = SessionLayout::new(cfg, max_seq).unwrap();
     let head = SESSION_PREFIX + lay.head_len(part_layers);
     let keys: Vec<Pubkey> = (0..lay.n_kv_parts(cfg, part_layers)).map(|j| Pubkey::create_with_seed(&session.pubkey(), &format!("kv{j}"), &e.program).unwrap()).collect();
@@ -1150,6 +1150,8 @@ fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Co
     body.extend_from_slice(&sampling.temp_q16.to_le_bytes());
     body.extend_from_slice(&sampling.min_p_q16.to_le_bytes());
     body.extend_from_slice(&sampling.seed.to_le_bytes());
+    body.extend_from_slice(&repeat.0.to_le_bytes());
+    body.extend_from_slice(&repeat.1.to_le_bytes());
     body.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
     let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
     accts.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
@@ -1199,12 +1201,14 @@ fn llm_story_session_append_and_rewind() {
     let sampling = Sampling { temp_q16: 52429, min_p_q16: 6554, seed: 5 };
     let prompt: Vec<u16> = vec![1, 403, 407, 261];
     let session = keypair(11);
-    let kv = start_story(&mut e, &session, &cfg, max_seq, part_layers, max_new, sampling, &prompt);
+    // A repetition penalty of 1.3 over the last 32 positions.
+    let repeat = (85197u32, 32u16);
+    let kv = start_story(&mut e, &session, &cfg, max_seq, part_layers, max_new, sampling, repeat, &prompt);
     assert_eq!(kv.len(), 3);
 
     let lay = SessionLayout::new(&cfg, max_seq).unwrap();
     let mut host = vec![0u8; lay.len];
-    let mut hs = Session::init_with(cfg, &mut host, SessionShape { max_seq, part_layers: 0, max_new }, &prompt, sampling, &e.model.pubkey().to_bytes()).unwrap();
+    let mut hs = Session::init_with(cfg, &mut host, SessionShape { max_seq, part_layers: 0, max_new, repeat_q16: repeat.0, repeat_window: repeat.1 as usize }, &prompt, sampling, &e.model.pubkey().to_bytes()).unwrap();
     let (ni, nb) = Scratch::sizes(&cfg, max_seq);
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
     let mut scratch = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);
@@ -1256,7 +1260,7 @@ fn llm_story_session_append_and_rewind() {
     let other = keypair(12);
     assert_ok(&one(&[own(&e, 10, (prompt.len() as u32).to_le_bytes().to_vec(), &e.payer.pubkey())], &[], &mut e), 0);
     assert_ok(&one(&[own(&e, 8, append_body(&more), &e.payer.pubkey())], &[], &mut e), 0);
-    let other_kv = start_story(&mut e, &other, &cfg, max_seq, part_layers, max_new, sampling, &prompt);
+    let other_kv = start_story(&mut e, &other, &cfg, max_seq, part_layers, max_new, sampling, repeat, &prompt);
     let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)];
     accts.extend([AccountMeta::new(other_kv[0], false), AccountMeta::new(kv[1], false), AccountMeta::new(kv[2], false)]);
     let step = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), accts)];
@@ -1521,6 +1525,7 @@ fn llm_smollm2_long_story_session() {
     let prompt: Vec<u16> = big.tok.encode(&turn1, true).into_iter().map(|t| t as u16).collect();
     assert!(prompt.len() > 467, "the first prompt alone is longer than a one-account session: {}", prompt.len());
     let sampling = Sampling { temp_q16: 45875, min_p_q16: 6554, seed: 3 };
+    let repeat = (75366u32, 64u16); // a repetition penalty of 1.15 over the last 64 positions
 
     // The session's head, and its cache parts at their seeded addresses.
     let session = keypair(11);
@@ -1540,6 +1545,8 @@ fn llm_smollm2_long_story_session() {
     body.extend_from_slice(&sampling.temp_q16.to_le_bytes());
     body.extend_from_slice(&sampling.min_p_q16.to_le_bytes());
     body.extend_from_slice(&sampling.seed.to_le_bytes());
+    body.extend_from_slice(&repeat.0.to_le_bytes());
+    body.extend_from_slice(&repeat.1.to_le_bytes());
     body.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
     let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
     accts.extend(kv.keys.iter().map(|k| AccountMeta::new(*k, false)));
@@ -1549,7 +1556,7 @@ fn llm_smollm2_long_story_session() {
     let blob = big.blob.clone();
     let model = Model::parse(&blob).unwrap();
     let mut host = vec![0u8; lay.len];
-    let mut hs = Session::init_with(cfg, &mut host, SessionShape { max_seq, part_layers: 0, max_new }, &prompt, sampling, &big.e.model.pubkey().to_bytes()).unwrap();
+    let mut hs = Session::init_with(cfg, &mut host, SessionShape { max_seq, part_layers: 0, max_new, repeat_q16: repeat.0, repeat_window: repeat.1 as usize }, &prompt, sampling, &big.e.model.pubkey().to_bytes()).unwrap();
     let (ni, nb) = Scratch::sizes(&cfg, max_seq);
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
     let mut scratch = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);

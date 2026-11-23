@@ -36,7 +36,7 @@ fn run(model: &Model, ss: &mut Session) -> Vec<u32> {
 fn fresh(model: &Model, max_seq: usize, prompt: &[u16], max_new: usize) -> (Vec<u8>, Vec<u32>, u32) {
     let lay = SessionLayout::new(&model.cfg, max_seq).unwrap();
     let mut buf = vec![0u8; lay.len];
-    let shape = SessionShape { max_seq, part_layers: 0, max_new };
+    let shape = SessionShape { max_seq, part_layers: 0, max_new, repeat_q16: 0, repeat_window: 0 };
     let mut ss = Session::init_with(model.cfg, &mut buf, shape, prompt, Sampling::GREEDY, &[0; 32]).unwrap();
     let out = run(model, &mut ss);
     let done = ss.done();
@@ -107,7 +107,7 @@ fn a_cache_in_parts_computes_the_same() {
     let mut head = vec![0u8; lay.head_len(pl)];
     let mut parts: Vec<Vec<u8>> = (0..3).map(|j| vec![0xAA; lay.kv_part(&c, pl, j).1]).collect(); // stale bytes are harmless
     assert_eq!(lay.kv_part(&c, pl, 2).1, lay.kv_stride);
-    let shape = SessionShape { max_seq, part_layers: pl, max_new: 40 };
+    let shape = SessionShape { max_seq, part_layers: pl, max_new: 40, repeat_q16: 0, repeat_window: 0 };
     Session::init_with(c, &mut head, shape, &prompt, Sampling::GREEDY, &[0; 32]).unwrap();
     let (ni, nb) = Scratch::sizes(&c, max_seq);
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
@@ -139,7 +139,7 @@ fn cache_parts_are_checked() {
     let c = model.cfg;
     let lay = SessionLayout::new(&c, 64).unwrap();
     let mut head = vec![0u8; lay.head_len(2)];
-    Session::init_with(c, &mut head, SessionShape { max_seq: 64, part_layers: 2, max_new: 0 }, &[1], Sampling::GREEDY, &[0; 32]).unwrap();
+    Session::init_with(c, &mut head, SessionShape { max_seq: 64, part_layers: 2, max_new: 0, repeat_q16: 0, repeat_window: 0 }, &[1], Sampling::GREEDY, &[0; 32]).unwrap();
     let mut a = vec![0u8; lay.kv_part(&c, 2, 0).1];
     let mut b = vec![0u8; lay.kv_part(&c, 2, 0).1];
     let mut short = vec![0u8; lay.kv_part(&c, 2, 2).1];
@@ -174,4 +174,26 @@ fn a_rewound_session_continues_like_a_fresh_one() {
     let t3 = run(&model, &mut ss);
     let whole: Vec<u16> = p1.iter().copied().chain(more.iter().copied()).collect();
     assert_eq!(t3, fresh(&model, max_seq, &whole, 10).1);
+}
+
+/// The repetition penalty steers greedy decoding off what it just wrote: fewer repeated
+/// tokens in the same length of text, and 1.0 changes nothing.
+#[test]
+fn the_repetition_penalty_breaks_loops() {
+    let Some(blob) = blob() else { return eprintln!("no weights; skipped") };
+    let model = Model::parse(&blob).unwrap();
+    let max_seq = 200;
+    let lay = SessionLayout::new(&model.cfg, max_seq).unwrap();
+    let run_with = |repeat_q16: u32| {
+        let mut buf = vec![0u8; lay.len];
+        let shape = SessionShape { max_seq, part_layers: 0, max_new: 150, repeat_q16, repeat_window: 64 };
+        let mut ss = Session::init_with(model.cfg, &mut buf, shape, &[1, 403], Sampling::GREEDY, &[0; 32]).unwrap();
+        run(&model, &mut ss)
+    };
+    // Share of tokens that already appeared in the 64 before them.
+    let repeats = |t: &[u32]| (1..t.len()).filter(|&i| t[i.saturating_sub(64)..i].contains(&t[i])).count() as f64 / t.len() as f64;
+    let (plain, same, penalized) = (run_with(0), run_with(1 << 16), run_with(85197));
+    assert_eq!(plain, same, "a penalty of 1.0 is none");
+    assert_ne!(plain, penalized);
+    assert!(repeats(&penalized) < repeats(&plain), "{} vs {}", repeats(&penalized), repeats(&plain));
 }

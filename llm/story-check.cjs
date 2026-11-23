@@ -29,6 +29,8 @@ const script = {
   temp: 1.0,
   min_p: 0.1,
   seed: 11,
+  repeat: 1.15,
+  repeat_window: 64,
 };
 
 async function main() {
@@ -43,7 +45,7 @@ async function main() {
     const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
     const model = await ChatModel.at(info, node.program, address);
     const first = [info.bos, ...(await enc.encode(`system\n${script.system}<|im_end|>\n<|im_start|>user\n${script.turns[0]}<|im_end|>\n<|im_start|>assistant\n`))];
-    const story = await StorySession.create(llm, model, { prompt: first, maxNew: MAX_NEW, sampling: { temp: script.temp, minP: script.min_p, seed: script.seed } });
+    const story = await StorySession.create(llm, model, { prompt: first, maxNew: MAX_NEW, sampling: { temp: script.temp, minP: script.min_p, seed: script.seed, repeat: script.repeat, repeatWindow: script.repeat_window } });
     const onChain = [];
     for (let i = 0; i < script.turns.length; i++) {
       if (i > 0) await story.append(await enc.encode(`<|im_end|>\n<|im_start|>user\n${script.turns[i]}<|im_end|>\n<|im_start|>assistant\n`), MAX_NEW);

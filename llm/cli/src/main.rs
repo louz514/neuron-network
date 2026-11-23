@@ -302,7 +302,7 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
 }
 
 /// `chat --script FILE.json`: `{"system": "...", "turns": ["...", ...], "max_new": 48, "temp": 0.7,
-/// "min_p": 0.1, "seed": 1}`. The system message and first user turn start one session (in the
+/// "min_p": 0.1, "seed": 1, "repeat": 1.1, "repeat_window": 64}` (no "repeat": no penalty). The system message and first user turn start one session (in the
 /// ChatML format SmolLM2-Instruct uses); every later turn is appended to it, so only new tokens
 /// are computed, exactly as a story session runs on chain. Prints each reply and its timing.
 fn chat(a: &Args, ck: &Checkpoint, tok: &dyn TextTokenizer) {
@@ -325,7 +325,8 @@ fn chat(a: &Args, ck: &Checkpoint, tok: &dyn TextTokenizer) {
     let mut buf = vec![0u8; lay.len];
     let ids = |s: &str, bos: bool| -> Vec<u16> { tok.encode(s, bos).into_iter().map(|t| t as u16).collect() };
     let first = ids(&format!("system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n", text("system"), turns[0]), true);
-    let mut ss = Session::init_with(cfg, &mut buf, SessionShape { max_seq, part_layers: 0, max_new }, &first, sampling, &[0; 32]).expect("the first turn fits");
+    let shape = SessionShape { max_seq, part_layers: 0, max_new, repeat_q16: (num("repeat", 0.0) * 65536.0).round() as u32, repeat_window: num("repeat_window", 64.0) as usize };
+    let mut ss = Session::init_with(cfg, &mut buf, shape, &first, sampling, &[0; 32]).expect("the first turn fits");
     let (ni, nb) = Scratch::sizes(&cfg, max_seq);
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
     let mut s = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);

@@ -50,10 +50,12 @@
 //!   compute available for units, 0 for 1.35M); the rollup build reads the compute meter
 //!   (`budget` = minimum compute to keep in reserve). Each generated token is logged.
 //! - `9` StartSessionWith `[max_seq u16][part_layers u16][max_new u16][temp_q16 u32]
-//!   [min_p_q16 u32][seed u64][prompt u16…]`: accounts `[session w, model, authority s, cache
-//!   part 0 w, …]`. StartSession with the cache in parts of `part_layers` layers (0: in the
-//!   session's account, no parts) and a limit of `max_new` new tokens (0: none). Every part
-//!   comes, in order, each sized for its layers.
+//!   [min_p_q16 u32][seed u64][repeat_q16 u32][repeat_window u16][prompt u16…]`: accounts
+//!   `[session w, model, authority s, cache part 0 w, …]`. StartSession with the cache in parts
+//!   of `part_layers` layers (0: in the session's account, no parts), a limit of `max_new` new
+//!   tokens a turn (0: none), and a repetition penalty (`repeat_q16` over 65,536, 0 for none,
+//!   on the tokens of the last `repeat_window` positions, at most 256). Every part comes, in
+//!   order, each sized for its layers.
 //! - `8` Append `[max_new u16][tokens u16…]`: accounts `[session w, model, authority s]`. The
 //!   session's authority adds a turn to a session whose last turn ended (on its end-of-turn
 //!   token, or at its limit), and the model writes again, up to `max_new` new tokens (0: no
@@ -333,13 +335,20 @@ impl MatMul for Kernel {
                 table.extend_from_slice(&(e.n as u32).to_le_bytes());
                 table.extend_from_slice(&0u32.to_le_bytes());
             }
-            let mut args = [0u8; 72];
+            let mut args = [0u8; 88];
             let ptrs = [c.x.as_ptr() as u64, c.rms.as_ptr() as u64, table.as_ptr() as u64, 0, rng as *mut u64 as u64, &mut token as *mut u32 as u64];
             for (i, v) in ptrs.iter().enumerate() {
                 args[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            for (i, v) in [k as u32, n as u32, c.temp_q16, c.min_p_q16, 0, c.emb.len() as u32].iter().enumerate() {
+            // With a repetition penalty, flag bit 0 and the recent tokens after the 72-byte base.
+            let repeat = c.repeat_q16 > 1 << 16 && !c.recent.is_empty();
+            for (i, v) in [k as u32, n as u32, c.temp_q16, c.min_p_q16, repeat as u32, c.emb.len() as u32].iter().enumerate() {
                 args[48 + i * 4..52 + i * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            if repeat {
+                args[72..80].copy_from_slice(&(c.recent.as_ptr() as u64).to_le_bytes());
+                args[80..84].copy_from_slice(&(c.recent.len() as u32).to_le_bytes());
+                args[84..88].copy_from_slice(&c.repeat_q16.to_le_bytes());
             }
             // SAFETY: the table lists live block slices of the lengths the syscall derives from
             // k and each block's columns (asserted above); every other pointer is a live slice of
@@ -997,13 +1006,19 @@ fn start_session(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Pro
     let max_seq = u16_at(d, 0)? as usize;
     let sampling = Sampling { temp_q16: u32_at(d, 2)?, min_p_q16: u32_at(d, 6)?, seed: u64_at(d, 10)? };
     let prompt = tokens_of(&d[18..])?;
-    begin_session(program_id, accounts, SessionShape { max_seq, part_layers: 0, max_new: 0 }, sampling, &prompt)
+    begin_session(program_id, accounts, SessionShape { max_seq, part_layers: 0, max_new: 0, repeat_q16: 0, repeat_window: 0 }, sampling, &prompt)
 }
 
 fn start_session_with(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
-    let shape = SessionShape { max_seq: u16_at(d, 0)? as usize, part_layers: u16_at(d, 2)? as usize, max_new: u16_at(d, 4)? as usize };
+    let shape = SessionShape {
+        max_seq: u16_at(d, 0)? as usize,
+        part_layers: u16_at(d, 2)? as usize,
+        max_new: u16_at(d, 4)? as usize,
+        repeat_q16: u32_at(d, 22)?,
+        repeat_window: u16_at(d, 26)? as usize,
+    };
     let sampling = Sampling { temp_q16: u32_at(d, 6)?, min_p_q16: u32_at(d, 10)?, seed: u64_at(d, 14)? };
-    let prompt = tokens_of(d.get(22..).ok_or(ProgramError::InvalidInstructionData)?)?;
+    let prompt = tokens_of(d.get(28..).ok_or(ProgramError::InvalidInstructionData)?)?;
     begin_session(program_id, accounts, shape, sampling, &prompt)
 }
 
