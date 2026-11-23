@@ -7,6 +7,7 @@
 
 pub mod bank;
 pub mod infer;
+pub mod models;
 pub mod rollup;
 pub mod state_root;
 

@@ -63,6 +63,7 @@ pub fn genesis_config(dir: &PathBuf) -> GenesisConfig {
             GenesisProgram { program_id: ATA.to_string(), path: rollup_dir().join("fixtures/spl_associated_token_account.so"), upgrade_authority: None },
         ],
         faucet_keypair: Some(faucet_path),
+        models: vec![],
     }
 }
 

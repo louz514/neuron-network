@@ -69,6 +69,24 @@ pub struct GenesisConfig {
     pub programs: Vec<GenesisProgram>,
     /// Signs `requestAirdrop` transfers. Must be one of the funded accounts.
     pub faucet_keypair: Option<PathBuf>,
+    /// Language models in the genesis state, finalized: their accounts are part of slot 0, so
+    /// nothing is uploaded and the genesis state root commits to every weight.
+    #[serde(default)]
+    pub models: Vec<GenesisModel>,
+}
+
+/// A model placed at genesis (see `neuron_sequencer::models`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GenesisModel {
+    /// The model blob (`NLM1`, from `neuron-llm convert`).
+    pub path: PathBuf,
+    /// The model account's address (base58). Its parts' addresses follow from it.
+    pub address: String,
+    /// The Neuron LLM program (one of the genesis programs), which owns the accounts.
+    pub program_id: String,
+    /// Recorded as the model's authority (base58). A finalized model can't be changed by anyone.
+    pub authority: String,
 }
 
 /// A funded system account, given by pubkey or by a keypair file.

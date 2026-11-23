@@ -21,6 +21,7 @@ use {
 
 pub const GENESIS_FILE: &str = "genesis.json";
 pub const PROGRAMS_DIR: &str = "programs";
+pub const MODELS_DIR: &str = "models";
 /// Version 2: the genesis hash commits to the genesis state and blockhashes to each
 /// block's transactions. Version 1 data dirs are a different chain.
 pub const GENESIS_VERSION: u32 = 2;
@@ -52,6 +53,23 @@ pub struct Genesis {
     pub genesis_blockhash: String,
     /// State root at slot 0 (hex).
     pub genesis_state_root: String,
+    /// Models in the genesis state. Absent in older genesis files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelRecord {
+    pub address: String,
+    pub program_id: String,
+    pub authority: String,
+    /// Where the blob came from (informational).
+    pub source: String,
+    /// The copy inside the data dir, relative to it.
+    pub file: String,
+    pub sha256: String,
+    /// Each part's length (the first is in the model account itself).
+    pub parts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,6 +184,32 @@ impl Genesis {
 
         sync_dir(&data_dir.join(PROGRAMS_DIR))?;
 
+        let mut models = Vec::new();
+        for m in &config.models {
+            let address = Pubkey::from_str(&m.address).with_context(|| format!("model address {}", m.address))?;
+            Pubkey::from_str(&m.authority).with_context(|| format!("model authority {}", m.authority))?;
+            if !programs.iter().any(|p| p.program_id == m.program_id) {
+                bail!("model {address}: its program {} isn't a genesis program", m.program_id);
+            }
+            let blob = std::fs::read(&m.path).with_context(|| format!("reading model {}", m.path.display()))?;
+            let parts = neuron_sequencer::models::part_lens(&blob).map_err(|e| anyhow::anyhow!("model {}: {e}", m.path.display()))?;
+            std::fs::create_dir_all(data_dir.join(MODELS_DIR))?;
+            let file = format!("{MODELS_DIR}/{address}.nllm");
+            write_synced(&data_dir.join(&file), &blob)?;
+            models.push(ModelRecord {
+                address: address.to_string(),
+                program_id: m.program_id.clone(),
+                authority: m.authority.clone(),
+                source: m.path.display().to_string(),
+                file,
+                sha256: hex::encode(Sha256::digest(&blob)),
+                parts,
+            });
+        }
+        if !models.is_empty() {
+            sync_dir(&data_dir.join(MODELS_DIR))?;
+        }
+
         let mut genesis = Genesis {
             version: GENESIS_VERSION,
             genesis_time: config.genesis_time.unwrap_or_else(now_unix),
@@ -174,6 +218,7 @@ impl Genesis {
             faucet,
             genesis_blockhash: String::new(),
             genesis_state_root: String::new(),
+            models,
         };
         let rollup = genesis.build(data_dir)?;
         genesis.genesis_blockhash = rollup.latest_blockhash().to_string();
@@ -208,6 +253,21 @@ impl Genesis {
         rollup.deploy_programs_with_authority(programs.iter().map(|(id, elf, authority)| (*id, elf.as_slice(), *authority)));
         for a in &self.accounts {
             rollup.airdrop(&Pubkey::from_str(&a.pubkey)?, a.lamports);
+        }
+        for m in &self.models {
+            let path = data_dir.join(&m.file);
+            let blob = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let sha = hex::encode(Sha256::digest(&blob));
+            if sha != m.sha256 {
+                bail!("{} has sha256 {sha}, genesis says {}", path.display(), m.sha256);
+            }
+            let (program, address, authority) = (Pubkey::from_str(&m.program_id)?, Pubkey::from_str(&m.address)?, Pubkey::from_str(&m.authority)?);
+            let accounts = neuron_sequencer::models::model_accounts(&program, &address, &authority, &blob, &m.parts)
+                .map_err(|e| anyhow::anyhow!("model {address}: {e}"))?;
+            drop(blob);
+            for (key, account) in accounts {
+                rollup.set_account(key, account);
+            }
         }
         Ok(rollup)
     }

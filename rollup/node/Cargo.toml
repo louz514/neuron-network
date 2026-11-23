@@ -62,3 +62,5 @@ tower-http = { version = "0.6", features = ["cors"] }
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"
+# A model at genesis (tests/models.rs): converting stories260K and the host reference.
+neuron-llm-core = { path = "../../llm/core", features = ["host"] }
