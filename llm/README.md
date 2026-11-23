@@ -54,13 +54,21 @@ transactions don't name a position, so a batch runs back to back in one block.
 ## Agent terminal
 
 ```bash
-npm run terminal                                              # live, feed on :4174 for site/terminal
-npm run terminal -- --turns 60 --seed 7 --record site/terminal/recorded.json   # the site's replay
+NEURON_FETCH_SMOLLM2=1 sh llm/fetch.sh                        # SmolLM2-360M-Instruct, 724 MB
+llm/target/release/neuron-llm convert --hf smollm2-360m-instruct --ctx 2048
+npm run terminal -- --model smollm2-360m-instruct             # live, feed on :4174 for site/terminal
+npm run terminal -- --model smollm2-360m-instruct --turns 60 --seed 12 --record site/terminal/recorded.json   # the site's replay
+node llm/story-check.cjs                                      # a scripted story on chain, checked against the host
 ```
 
-`terminal.cjs` runs Lily, Ben, Max and a narrator as four session accounts on a local
-rollup node. Prompts are built with the JS tokenizer in `chain.cjs` (checked against the
-Rust one). See `site/docs/llm.html#terminal`.
+`terminal.cjs` runs Lily, Ben, Max and a narrator on a local rollup node. With a chat model
+(SmolLM2) the model is placed in the node's first block, the whole story is one session
+(`story.cjs`: append a question, run Steps that bring only the accounts each layer reads,
+rewind what the line didn't use), and `neuron-llm encode` is the tokenizer. With
+`--model stories15M` or `stories260K` it's the older setup: one session per character,
+restarted each turn with the story so far, and the JS tokenizer in `chain.cjs`. Try prompts on
+the host first with `neuron-llm chat --hf smollm2-360m-instruct --script FILE.json`. See
+`site/docs/llm.html#terminal`.
 
 ## Real clusters
 

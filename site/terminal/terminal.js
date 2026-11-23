@@ -97,7 +97,7 @@
         renderIntro();
         showModel(ev.model, ev.chain);
         sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
-        sys(`${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
+        sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is computed by a Solana program` : `${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
         break;
       }
       case "turn": {
@@ -207,7 +207,7 @@
       case "chain": {
         // The driver starts a fresh rollup chain now and then; the story carries on.
         refreshCast(ev);
-        sys(`Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on.`, "note note--tech");
+        sys(ev.model.genesis ? `Neuron Network started fresh (#${ev.chain}). The model is in the new chain from its first block (${ev.model.sha256.slice(0, 16)}…), and the story carries on.` : `Neuron Network started fresh (#${ev.chain}). The model was uploaded and locked again (${ev.model.sha256.slice(0, 16)}…), and the story carries on.`, "note note--tech");
         break;
       }
       case "skip": {

@@ -28,7 +28,7 @@
     ["Explorer", "explorer/"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
-    // Third-party notices: the Llama 2 tokenizer (stories15M) and the MIT model weights.
+    // Third-party notices: SmolLM2 (Apache-2.0), the Llama 2 tokenizer (stories15M) and the MIT model weights.
     ["Notices", "licenses/NOTICE.txt"],
     ["X", "https://x.com/NeuronNetworkAI"],
   ];

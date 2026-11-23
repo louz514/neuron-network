@@ -14,6 +14,7 @@
       "color": "amber",
       "pronoun": "She",
       "persona": "Lily was a curious girl who loved the stars.",
+      "about": "a curious girl who loves the stars",
       "loves": ["the stars"]
     },
     {
@@ -23,6 +24,7 @@
       "color": "cyan",
       "pronoun": "He",
       "persona": "Ben was a brave boy who liked to build things.",
+      "about": "a brave boy who likes to build things",
       "loves": []
     },
     {
@@ -32,6 +34,7 @@
       "color": "pink",
       "pronoun": "He",
       "persona": "Max was a funny dog who loved to play.",
+      "about": "a funny dog who loves to play",
       "loves": []
     }
   ],
@@ -89,5 +92,11 @@
     "pirates": ["pirate", "pirates"],
     "hats": ["hat", "hats"]
   },
-  "openings": ["The next day,", "One sunny morning,", "One snowy morning,", "One rainy day,", "One night,", "At the beach,", "In the park,", "In the garden,", "On the way to school,", "At the zoo,", "In the forest,", "On a windy day,", "After lunch,", "On a hot summer day,", "At bedtime,"]
+  "openings": ["The next day,", "One sunny morning,", "One snowy morning,", "One rainy day,", "One night,", "At the beach,", "In the park,", "In the garden,", "On the way to school,", "At the zoo,", "In the forest,", "On a windy day,", "After lunch,", "On a hot summer day,", "At bedtime,"],
+  "narration": [
+    "What happens next? Describe what they do, not what they say.",
+    "What do the friends do now? Tell it without anyone speaking.",
+    "Something new happens. What is it? Describe it, with no talking.",
+    "Then what happens? One or two sentences about what they do."
+  ]
 }

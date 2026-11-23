@@ -189,7 +189,7 @@
     // The LLM's own accounts say what their authority can do (decodeLlmAccount).
     restart_authority: "Can restart it", upload_authority: "Uploaded and locked by",
     parts: "Stored in", fingerprint: "Fingerprint", part: "Part", starts_at: "Starts at byte",
-    sampling: "How it picks words", size: "Size", sha256: "Fingerprint (SHA-256)", prompt_tokens: "Prompt length",
+    sampling: "How it picks words", repetition: "Repeating itself", size: "Size", memory: "Memory", turn_limit: "Longest line", back_to: "Keeps", sha256: "Fingerprint (SHA-256)", prompt_tokens: "Prompt length",
     max_units: "Most units per Step", budget: "Compute budget", offset: "Offset", length: "Length",
     lamports: "Amount (lamports)", space: "Space (bytes)", units: "Compute units", microLamports: "Priority fee (micro-lamports per unit)",
   };
@@ -220,7 +220,12 @@
     5: ["CloseModel", "Delete an unfinished model upload and return its deposit", ["model", "authority", "recipient"]],
     6: ["CloseSession", "Close a story session and return its deposit", ["session", "authority", "recipient"]],
     7: ["SealModel", "Hash and check part of a big model before it's locked", ["model", "authority"]],
+    8: ["Append", "Ask the model the next question in the story", ["session", "model", "authority"]],
+    9: ["StartSessionWith", "Start a story session that keeps its memory in parts", ["session", "model", "authority"]],
+    10: ["Rewind", "Take back the words a line didn't use", ["session", "model", "authority"]],
   };
+  // Accounts past the named ones: a model's later parts, or a session's memory parts.
+  const LLM_EXTRA = { 4: "model or memory part", 6: "memory part", 9: "memory part" };
   const LLM_SUMMARY = /^units (\d+) tokens (\d+) pos (\d+) done (\d+)$/;
   const LLM_NOT_TEXT = /^(sha256 [0-9a-f]{64}|fingerprint [0-9a-f]{64}.*|Neuron LLM model: .*|prof\|.*)$/;
 
@@ -252,8 +257,7 @@
     const def = LLM_IX[data[0]];
     if (!def) { out.name = `instruction ${data[0] ?? "?"}`; return out; }
     [out.name, out.plain] = def;
-    // Accounts past the named ones are the model's later parts (a model bigger than one account).
-    out.accounts = accountKeys.map((key, i) => ({ key, name: def[2][i] ?? "model part" }));
+    out.accounts = accountKeys.map((key, i) => ({ key, name: def[2][i] ?? LLM_EXTRA[data[0]] ?? "model part" }));
     try {
       const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
       if (data[0] === 0) out.args = { size: `${num(dv.getUint32(1, true))} bytes` };
@@ -267,6 +271,23 @@
           prompt_tokens: `${num((data.length - 19) / 2)} word pieces`,
         };
       }
+      if (data[0] === 8) {
+        out.prompt = Array.from({ length: Math.floor((data.length - 3) / 2) }, (_, i) => dv.getUint16(3 + i * 2, true));
+        out.args = { turn_limit: `${num(dv.getUint16(1, true))} word pieces`, prompt_tokens: `${num(out.prompt.length)} word pieces` };
+      }
+      if (data[0] === 9) {
+        const temp = dv.getUint32(7, true);
+        out.prompt = Array.from({ length: Math.floor((data.length - 29) / 2) }, (_, i) => dv.getUint16(29 + i * 2, true));
+        out.args = {
+          max_length: `${num(dv.getUint16(1, true))} word pieces`,
+          memory: `In parts of ${plural(dv.getUint16(3, true), "layer")}`,
+          turn_limit: `${num(dv.getUint16(5, true))} word pieces`,
+          sampling: temp === 0 ? "Greedy: always the likeliest next word" : `Temperature ${(temp / 65536).toFixed(2)}, min-p ${(dv.getUint32(11, true) / 65536).toFixed(2)}, seed ${dv.getBigUint64(15, true)}`,
+          repetition: dv.getUint32(23, true) > 65536 ? `Recent words count ${(dv.getUint32(23, true) / 65536).toFixed(2)} times less (the last ${num(dv.getUint16(27, true))} word pieces)` : "No penalty",
+          prompt_tokens: `${num(out.prompt.length)} word pieces`,
+        };
+      }
+      if (data[0] === 10) out.args = { back_to: `The first ${num(dv.getUint32(1, true))} word pieces` };
       if (data[0] === 4) {
         const budget = dv.getUint32(3, true);
         out.args = { max_units: dv.getUint16(1, true) === 0xffff ? "As many as fit" : num(dv.getUint16(1, true)), budget: budget === 0 ? "Default" : num(budget) };
@@ -309,18 +330,28 @@
         size: `${num(dv.getUint32(12, true))} bytes`,
       } };
     }
+    if (data.length >= 48 && ascii(0, 4) === "NSKV") {
+      learnLlm(owner);
+      return { kind: "memory", index: dv.getUint32(4, true), fields: {
+        part: `Part ${dv.getUint32(4, true) + 1} of a story session's memory (the key/value cache of a few layers)`,
+        session: { pubkey: b58encode(data.slice(16, 48)) },
+        size: `${num(data.length - 48)} bytes`,
+      } };
+    }
     if (data.length >= 128 && ascii(32, 36) === "NSS1") {
       learnLlm(owner);
       const u32 = (o) => dv.getUint32(32 + o, true);
-      const temp = u32(28), done = u32(24), written = u32(16) - u32(20);
-      return { kind: "session", written, done, fields: {
-        status: done === 1 ? "Finished. The model ended the story." : done === 2 ? "Finished. It reached its length limit." : "Being written now",
+      const temp = u32(28), done = u32(24), written = u32(16) - u32(20), partLayers = u32(48);
+      const fields = {
+        status: done === 1 ? "Finished. The model ended its line." : done === 2 ? "Finished. It ran out of room." : done === 3 ? "Paused. The line reached its length limit." : "Being written now",
         written: `${num(written)} word pieces`,
         model: { pubkey: b58encode(data.slice(96, 128)) },
         restart_authority: { pubkey: b58encode(data.slice(0, 32)) },
         max_length: `${num(u32(4))} word pieces`,
         sampling: temp === 0 ? "Greedy: always the likeliest next word" : `Temperature ${(temp / 65536).toFixed(2)}, seeded`,
-      } };
+      };
+      if (partLayers) fields.memory = `Kept in parts of ${plural(partLayers, "layer")} each, beside this account`;
+      return { kind: "session", written, done, fields };
     }
     return null;
   }
@@ -373,7 +404,14 @@
       case "Step":
         if (said?.tokens > 0) return { kind: "Wrote", tone: "ok", html: said.text.trim() ? quote(said.text) : plural(said.tokens, "word piece") };
         if (said?.done) return { kind: "Finished", tone: "muted", html: '<span class="muted">Nothing left to write. The line was already finished.</span>' };
-        return { kind: "Working", tone: "muted", html: `<span class="muted">${endpoint === DEVNET ? "Ran part of the model. Each word piece takes about three of these on Solana." : "Read the prompt into the model. No new word yet."}</span>` };
+        return { kind: "Working", tone: "muted", html: `<span class="muted">${endpoint === DEVNET ? "Ran part of the model. Each word piece takes about three of these on Solana." : live?.shared ? "Ran part of the model's layers. A word takes about eight of these, and only the last one writes it." : "Read the prompt into the model. No new word yet."}</span>` };
+      case "Append":
+      case "StartSessionWith": {
+        const q = chatQuestion(promptText(ix));
+        const first = ix.name === "StartSessionWith" ? "Started the story session and asked" : "Asked the model";
+        return { kind: "Asked", tone: "neuron", html: q ? `${first} <span class="said">“${esc(q)}”</span>` : `${first} the next question <span class="muted">(${plural(ix.prompt?.length || 0, "word piece")})</span>` };
+      }
+      case "Rewind": return { kind: "Trimmed", tone: "muted", html: "Took back the words the line didn't use, so the story keeps only what was shown" };
       case "CloseSession": return { kind: "Closed", tone: "muted", html: "Closed a story session and returned its deposit" };
       case "CloseModel": return { kind: "Closed", tone: "muted", html: "Deleted an unfinished model upload and returned its deposit" };
       case "InitModel": return { kind: "Setup", tone: "muted", html: "Created the model account" };
@@ -680,8 +718,13 @@
     learnLlm(info.program);
     LABELS[info.model] = "Neuron LLM model";
     (info.parts || []).forEach((p, i) => { LABELS[p] = `Neuron LLM model, part ${i + 2}`; });
-    live.bySession = new Map(info.cast.map((c) => [c.session, c]));
-    for (const c of info.cast) LABELS[c.session] = `${c.name}'s session`;
+    // One session per character, or (a chat model) one story session they all share.
+    live.shared = Boolean(info.session);
+    live.bySession = live.shared ? new Map() : new Map(info.cast.map((c) => [c.session, c]));
+    if (live.shared) {
+      LABELS[info.session] = "The story session";
+      (info.cacheParts || []).forEach((p, i) => { LABELS[p] = `The story's memory, part ${i + 1}`; });
+    } else for (const c of info.cast) LABELS[c.session] = `${c.name}'s session`;
     // The sessions' authority is the terminal: it signs every prompt and pays every fee.
     if (terminalChain !== info.chain && info.cast[0]) {
       try {
@@ -699,8 +742,9 @@
    *  slot; the terminal reports the slots up to the line's last word, and its remaining Steps
    *  spill into the next block or two. The next turn starts five blocks after the first, so
    *  they never overlap. Callers check for empty blocks (the pause) first. */
-  const TAIL = 2;
-  const turnAt = (slot) => (endpoint === LIVE && live ? live.turns.find((t) => t.slots && slot >= t.slots[0] && slot <= t.slots[1] + TAIL) : null);
+  // A chat-model terminal reports a line's blocks through its last transaction, so nothing spills.
+  const tail = () => (live?.shared ? 0 : 2);
+  const turnAt = (slot) => (endpoint === LIVE && live ? live.turns.find((t) => t.slots && slot >= t.slots[0] && slot <= t.slots[1] + tail()) : null);
 
   // Recent blocks, cached by slot (a confirmed block never changes), so a refresh only fetches new ones.
   const blockCache = new Map();
@@ -729,6 +773,11 @@
     const c = info.cast[i];
     let text = "";
     try { text = (await storyText(c.session, info.model, { session: head })).text; } catch { /* shown without text */ }
+    if (live.shared && c.id !== "narrator") {
+      // A chat model's answer: the line is what it puts in quotes (chatLine in llm/characters.cjs).
+      const q = text.indexOf('"');
+      text = q < 0 ? "" : text.slice(q + 1).split('"')[0];
+    }
     // Cut where the terminal cuts (cutSpeech in llm/terminal.cjs): a character's line ends at
     // the closing quote or the first line break, whichever comes first.
     const end = c.id === "narrator" ? text.indexOf("\n") : text.search(/["\n]/);
@@ -742,7 +791,7 @@
   async function turnPhases(t, my = gen) {
     const key = `${live.chain}:${t.n}`;
     if (turnCache.has(key)) return turnCache.get(key);
-    const lastSlot = t.slots[1] + TAIL;
+    const lastSlot = t.slots[1] + tail();
     const slots = [];
     for (let s = t.slots[0]; s <= lastSlot; s++) slots.push(s);
     const [tipR, ...got] = await rpcBatch([
@@ -750,7 +799,7 @@
       ...slots.map((s) => ["getBlock", [s, { encoding: "json", transactionDetails: "full", rewards: false, maxSupportedTransactionVersion: MAX_TX_VERSION }]]),
     ]);
     guard(my);
-    const phases = { prompt: [], reading: [], writing: [], finished: [] };
+    const phases = { prompt: [], reading: [], writing: [], finished: [], trimmed: [] };
     got.forEach((r, i) => {
       for (const tx of r.result?.transactions || []) {
         const { keys } = txKeys(tx);
@@ -758,7 +807,8 @@
         if (!ix || ix.accounts?.[0]?.key !== t.session) continue;
         const said = llmSaid(tx.meta?.logMessages);
         const item = { sig: tx.transaction.signatures[0], slot: slots[i], said, ix };
-        if (ix.name === "StartSession") phases.prompt.push(item);
+        if (["StartSession", "StartSessionWith", "Append"].includes(ix.name)) phases.prompt.push(item);
+        else if (ix.name === "Rewind") phases.trimmed.push(item);
         else if (ix.name === "Step") (said?.tokens > 0 ? phases.writing : said?.done ? phases.finished : phases.reading).push(item);
       }
     });
@@ -780,14 +830,20 @@
     const tokens = phases.writing.reduce((n, x) => n + (x.said?.tokens || 0), 0);
     const p = phases.prompt[0]?.ix;
     const prompt = p ? promptText(p) : null;
+    const question = p && p.name !== "StartSession" ? chatQuestion(prompt) : null;
     const stages = [
-      ["Prompt", "neuron", phases.prompt, `Sent the story so far to the model${p?.prompt ? `, ${esc(plural(p.prompt.length, "word piece"))} long` : ""}.${prompt ? ` <span class="said muted">“…${esc(prompt.replace(/\s+/g, " ").slice(-60))}”</span>` : ""}`],
-      ["Reading", "muted", phases.reading, "Ran the prompt through the model's layers. No words come out yet."],
+      question
+        ? ["Asked", "neuron", phases.prompt, `Asked the model <span class="said">“${esc(question)}”</span>. Only the question is new: the story before it is already in the session.`]
+        : ["Prompt", "neuron", phases.prompt, `Sent the story so far to the model${p?.prompt ? `, ${esc(plural(p.prompt.length, "word piece"))} long` : ""}.${prompt ? ` <span class="said muted">“…${esc(prompt.replace(/\s+/g, " ").slice(-60))}”</span>` : ""}`],
+      ["Reading", "muted", phases.reading, live?.shared ? "Ran the model's layers, on the question and then on each new word. A word takes about eight of these, and only the last one writes it." : "Ran the prompt through the model's layers. No words come out yet."],
       ["Writing", "ok", phases.writing, `Wrote ${esc(plural(tokens, "word piece"))}: ${quote(written, 400)}`],
       ["Done", "muted", phases.finished, "The line was already finished, so these did nothing."],
+      ["Trimmed", "muted", phases.trimmed, "Took back the words the line didn't use (or a draw that came out empty or repeated a line), so the story the model reads holds only what was shown."],
     ].filter(([, , items]) => items.length);
     const rows = stages.map(([kind, tone, items, what]) => `<tr>${td("Stage", `<span class="pill pill--${tone} kind">${kind}</span>`)}${td("Transactions", esc(num(items.length)), "num")}${td("Blocks", range(items))}${td("What happened", what, "wide")}${td("First one", txLink(items[0].sig, 4))}</tr>`).join("");
-    const note = phases.finished.length ? `<p class="fine panel__pad">The terminal sends the same number of Steps every turn. Once the line is finished, the rest have nothing left to do. The model also writes a few words past the closing quote, which the story leaves out.</p>` : "";
+    const note = !phases.finished.length ? "" : live?.shared
+      ? `<p class="fine panel__pad">A Step that lands after the answer is finished finds nothing to do. Words the model wrote past the line are taken back (Trimmed).</p>`
+      : `<p class="fine panel__pad">The terminal sends the same number of Steps every turn. Once the line is finished, the rest have nothing left to do. The model also writes a few words past the closing quote, which the story leaves out.</p>`;
     return table(["Stage", { text: "Transactions", cls: "num" }, "Blocks", "What happened", "First one"], rows, "This line's transactions aren't available yet.") + note;
   }
 
@@ -826,11 +882,12 @@
     const slot = slotR.result;
     try { await llmVocab(info.model); } catch { /* prompts shown as counts */ }
     const last = info.turns[0];
-    const lastEnd = last?.slots ? last.slots[1] + TAIL : -1;
+    const lastEnd = last?.slots ? last.slots[1] + tail() : -1;
     const lastSlots = lastR.map((r) => r.result?.[0]?.slot ?? -1);
-    const active = lastSlots.indexOf(Math.max(...lastSlots));
-    // A session written to after the last published line belongs to a line that's still being written.
-    const inProgress = active >= 0 && lastSlots[active] > lastEnd;
+    // One story session: the terminal says whose turn it is. One per character: whoever's session
+    // was written to after the last published line is mid-line.
+    const active = live.shared ? info.cast.findIndex((c) => c.id === info.now?.who) : lastSlots.indexOf(Math.max(...lastSlots));
+    const inProgress = active >= 0 && (live.shared ? info.now.n > (last?.n ?? 0) : lastSlots[active] > lastEnd);
     const [blocks, now, phases] = await Promise.all([
       recentBlocks(slot, 60, my),
       inProgress ? nowWriting(info, headsR.result?.value, active) : null,
@@ -888,7 +945,7 @@
     // The cast, each with their latest line.
     const cards = info.cast.map((c) => {
       const said = info.turns.find((t) => t.who === c.id);
-      return `<a class="ex-card" href="#/address/${encodeURIComponent(c.session)}"><span class="ex-card__k">${esc(c.name)}${writer?.id === c.id ? ' <span class="pill pill--now">writing</span>' : ""}</span><strong>${esc(castLines(c))}</strong>${said ? `<span class="ex-card__said">${esc(said.line)}</span>` : ""}<span class="mono">session ${esc(short(c.session, 4))}</span></a>`;
+      return `<a class="ex-card" href="#/address/${encodeURIComponent(c.session)}"><span class="ex-card__k">${esc(c.name)}${writer?.id === c.id ? ' <span class="pill pill--now">writing</span>' : ""}</span><strong>${esc(castLines(c))}</strong>${said ? `<span class="ex-card__said">${esc(said.line)}</span>` : ""}<span class="mono">${live.shared ? "the story session" : "session"} ${esc(short(c.session, 4))}</span></a>`;
     }).join("");
 
     // The story, newest line first.
@@ -913,7 +970,7 @@
       <p class="ex-lead">Neuron Network is our own chain, made to run the Neuron LLM fast. Four characters are writing a story on it together, one line at a time, and every word is computed on chain. This page reads the chain and updates every few seconds.</p>
       ${section("Activity", "How busy the chain is. Each bar is one block, and taller bars hold more transactions.", pulse)}
       ${section("Right now", "The newest line, read from the chain. While a character is mid-line, it shows here as it's written.", nowHtml)}
-      ${section("The cast", "Four characters share the story. Each has a session account where its turns are written.", `<div class="ex-cards">${cards}</div>`)}
+      ${section("The cast", live.shared ? "Four characters share the story, and one session account holds all of it. Each turn, the terminal asks the model what a character says next." : "Four characters share the story. Each has a session account where its turns are written.", `<div class="ex-cards">${cards}</div>`)}
       ${section("Latest lines", "The story so far, newest first, with the prompt that started each line and the blocks that wrote it.", panel(story ? `<ol class="lines">${story}</ol>` : '<p class="empty">The first line on this chain is being written.</p>'))}
       ${section("Latest blocks", "The newest blocks and the line each one worked on.", panel(table(["Block", "When", { text: "Transactions", cls: "num" }, "What it worked on"], blockRows, "No blocks yet.")))}
       ${last && phases ? section("How the latest line was written", `Every transaction behind turn ${esc(num(last.n))}, ${esc(last.name)}'s line, grouped by what it did.`, panel(phasesTable(last, phases)), `<a class="ex-section__more" href="#/address/${encodeURIComponent(info.program)}">All transactions →</a>`) : ""}`);
@@ -1299,8 +1356,8 @@
   // dozens of transactions, and exactly what the program wrote.
   const align8 = (x) => (x + 7) & ~7;
   const vocabs = new Map();
-  // Model header, part table (up to 7 addresses) and config; or a session's header.
-  const HEAD = { encoding: "base64", dataSlice: { offset: 0, length: 96 + 32 * 7 + 64 } };
+  // Model header, part table (up to 63 addresses) and config; or a session's header.
+  const HEAD = { encoding: "base64", dataSlice: { offset: 0, length: 96 + 32 * 63 + 64 } };
   async function llmVocab(model, head) {
     if (vocabs.has(model)) return vocabs.get(model);
     head ||= b64bytes((await rpc("getAccountInfo", [model, HEAD])).value.data[0]);
@@ -1310,7 +1367,7 @@
     const nParts = Math.max(1, dv.getUint32(12, true));
     const ds = 96 + 32 * (nParts - 1);
     const u = (o) => dv.getUint32(ds + o, true);
-    const c = { dim: u(4), hidden: u(8), layers: u(12), heads: u(16), kvHeads: u(20), vocab: u(24), seq: u(28), bos: u(36) };
+    const c = { dim: u(4), hidden: u(8), layers: u(12), heads: u(16), kvHeads: u(20), vocab: u(24), seq: u(28), bos: u(36), embCols: u(44) };
     const hs = c.dim / c.heads, kv = c.kvHeads * hs;
     let cur = 0;
     const take = (n) => { const o = cur; cur = align8(o + n); return o; };
@@ -1319,7 +1376,11 @@
     take(c.dim * 4); mat(c.dim, c.hidden); mat(c.dim, c.hidden); mat(c.hidden, c.dim);
     const stride = cur;
     cur = 64; // model blob header
-    take(stride * c.layers); take(c.dim * 4); mat(c.dim, c.vocab); take(c.seq * (hs / 2) * 8);
+    // The classifier, in blocks of embCols columns when it's too big for one account.
+    const cols = c.embCols || c.vocab;
+    take(stride * c.layers); take(c.dim * 4);
+    for (let b = 0; b * cols < c.vocab; b++) mat(c.dim, Math.min(cols, c.vocab - b * cols));
+    take(c.seq * (hs / 2) * 8);
     const vocabOff = take((c.vocab + 1) * 4), piecesAt = cur - vocabOff;
     // The vocabulary is the blob's last region, so it's in the last part that starts at or
     // before it (each part's header says where it starts).
@@ -1386,10 +1447,27 @@
     const dec = (b) => new TextDecoder().decode(Uint8Array.from(b));
     return { prompt: dec(parts[0]), text: dec(parts[1]) };
   }
+  /** A chat model's session (`<|im_start|>role\ntext<|im_end|>`, the start token not shown)
+   *  as [role, text] messages, or null for a story session. */
+  function chatMessages(all) {
+    if (!all.includes("<|im_end|>")) return null;
+    return all.split("<|im_end|>").map((m) => m.replace(/^\n/, "")).filter(Boolean).map((m) => {
+      const nl = m.indexOf("\n");
+      return nl < 0 ? [m, ""] : [m.slice(0, nl), m.slice(nl + 1)];
+    });
+  }
+  /** The question an Append (or StartSessionWith) asked, from its decoded tokens. */
+  const chatQuestion = (text) => /user\n([\s\S]*?)<\|im_end\|>/.exec(text || "")?.[1] ?? null;
   async function storyPanel(sess, model, isCharacter) {
     try {
       const { prompt, text } = await storyText(sess, model);
       if (!prompt && !text) return "";
+      const chat = chatMessages(prompt + text);
+      if (chat) {
+        const who = { system: "Setup", user: "Asked", assistant: "Answered" };
+        const rows = chat.map(([role, t]) => `<p class="story"><span class="muted">${esc(who[role] || role)}:</span> ${esc(t.trim())}</p>`).join("");
+        return section("What this session holds", "The whole story so far, as the model reads it: the setup, then each question the terminal asked and the model's answer. Only the part of an answer that made it into a line is kept.", panel(`<div class="panel__pad">${rows}<p class="fine">Read from this account's word pieces and the model's vocabulary, exactly as the program stored them.</p></div>`));
+      }
       const desc = `${prompt ? "The prompt is in grey, and what the model wrote is in white." : "What the model wrote."}${isCharacter ? " The terminal shows the line up to its closing quote. The model can write a few words past it before the Steps stop." : ""}`;
       return section("What this session holds", desc, panel(`<div class="panel__pad"><p class="story">${prompt ? `<span class="muted">${esc(prompt)}</span>` : ""}${esc(text)}</p><p class="fine">Read from this account's word pieces and the model's vocabulary, exactly as the program stored them.</p></div>`));
     } catch { return ""; }

@@ -3,7 +3,7 @@
 The always-on Neuron Terminal: the Railway service `terminal` in the `neuron-network` project.
 
 **What runs.** One container holds two things:
-- A Neuron rollup node (`neuron-node`), with the LLM program at genesis and the model uploaded and locked on chain.
+- A Neuron rollup node (`neuron-node`), with the LLM program and the model (SmolLM2-360M-Instruct, locked) in its first block.
 - `llm/terminal.cjs`, which keeps Lily, Ben, Max and the narrator talking on that node. Every word is computed by the program.
 
 The node's RPC listens only inside the container. Only the story feed and the read-only `/rpc` window below leave it.
@@ -13,21 +13,21 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/health` reports the run, the turn, the chain and the client count.
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
-- `/rpc/info` names the program, the model and each character's session account, plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character; both restart at 0 on each fresh chain).
+- `/rpc/info` names the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character; both restart at 0 on each fresh chain).
 
 **It never stops, but stays small.**
 - Turns are paced 2.5 s apart, so a story is readable.
-- Every 2,000 turns (several hours) the driver starts a fresh rollup chain: the model is uploaded and locked again, and every voice gets a new session. The story continues, and viewers see one line about it. Memory and disk stay bounded.
+- Every 2,000 turns (several hours) the driver starts a fresh rollup chain, with the model in its first block again and a new story session. The story continues, and viewers see one line about it. Memory and disk stay bounded.
 - A failed turn starts a fresh chain instead of crashing. After five failures in a row the process exits and Railway restarts it.
 - Every event has an id, so a viewer who reconnects gets only what they missed.
 
-**What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. Pacing keeps it to a fraction of a vCPU.
+**What it costs.** It's an always-on, CPU-bound Railway service, billed by usage. A line keeps one vCPU busy for several seconds, so with the pause between lines it uses most of one vCPU.
 
 ## The program binary
 
 Railway builds the node and the model tool from source. It doesn't have the Solana SBF toolchain, so the LLM program's rollup build is checked in here.
 
-- `neuron_llm_rollup.so` sha256: `d03fe6ea386e7ffade9dfd1054df0dbc8fb52ac1e65f6de341870756a38963f1` (models in parts, SealModel, `sol_infer_classify_i8`).
+- `neuron_llm_rollup.so` sha256: `28cab0b04e4d871aaab98bf585a9434a673c42cf34cd503843c31fbf9167f59e` (story sessions: Append, Rewind, cache parts, the repetition penalty; `sol_infer_layer_i8`; Steps that bring only the parts they read).
 - To refresh it after changing `rollup/programs/neuron_llm` or `llm/core`:
 
 ```bash
@@ -38,11 +38,16 @@ shasum -a 256 deploy/terminal/neuron_llm_rollup.so   # update the line above
 
 ## The model
 
-The characters run on **stories15M** (`NEURON_MODEL` in the Dockerfile; `stories260K` is the
-other choice). It's 15.96 MB, so it's stored in two accounts (the model and one part). On every
-fresh chain it's uploaded in ~270 big transactions (the rollup admits 64 KiB), sealed and locked
-in about 10 seconds. Its 32,000-token vocabulary is Meta's Llama 2 tokenizer: the image carries
-`NOTICE` and `LICENSES/` next to the weights (see the repo's `NOTICE`).
+The characters run on **SmolLM2-360M-Instruct** (`NEURON_MODEL` in the Dockerfile; `stories15M`
+and `stories260K` still work, with the older one-session-per-character setup). The image
+downloads it at a pinned revision (`llm/fetch.sh`) and converts it while building, with a
+context of 2,048 positions: 365.7 MB in 40 accounts, which the node puts in each fresh chain's
+first block, already locked, so nothing is uploaded. Converting takes about 3 GB of memory, once,
+in the build. It's Apache-2.0: the image carries `NOTICE` and `LICENSES/` next to the weights
+(see the repo's `NOTICE`).
+
+**Memory.** The node holds the model's accounts (366 MB) and the story session (46 MB) in memory,
+and each Step loads up to 60 MB of them, so the service needs about 1.5 GB; give it 2 GB.
 
 ## Deploy
 

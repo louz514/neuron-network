@@ -1,9 +1,21 @@
 Neuron Network: third-party notices
 ===================================
 
+SmolLM2
+-------
+The characters on Neuron Network run SmolLM2-360M-Instruct by Hugging Face
+(huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct, revision a10cc15), released
+under the Apache License, Version 2.0. Neuron Network changes it: its weights are
+converted to whole numbers (8-bit integers with scales) and stored on chain, in
+the model's accounts. llm/fetch.sh downloads the original files, and the terminal
+service's container holds the converted model.
+
+  The license: LICENSES/APACHE-2.0.txt
+               (https://neuronnetwork.dev/licenses/apache-2.0.txt)
+
 Llama 2 tokenizer
 -----------------
-The stories15M model that runs on Neuron Network uses a 32,000-token vocabulary,
+The stories15M model, which ran on Neuron Network before SmolLM2, uses a 32,000-token vocabulary,
 tokenizer.bin from github.com/karpathy/llama2.c, which is the tokenizer of Meta's
 Llama 2. Neuron Network distributes it as part of that model: on chain, in the
 model's accounts; in llm/weights when llm/fetch.sh downloads it; and in the

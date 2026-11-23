@@ -61,8 +61,8 @@
 node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a verified story</code></pre>
 
       <h2 id="terminal">The agent terminal</h2>
-      <p><a href="../terminal/">Neuron Terminal</a> runs a cast of characters on the model. Each character is its own session account. A turn restarts the speaker's session with the story so far and a cue (<code>Lily said to Ben, "</code>), then streams Step transactions until the model closes the quote; every third turn the narrator continues the story instead. Every six turns, topics a character keeps bringing up become their likes ("She also liked kites."), which the model reads on their next turn. The topics come from a list of things the model knows (<code>llm/cast.json</code>), no two characters share a like, and a like fades when they stop mentioning it. On this website it runs around the clock. The same driver runs on our server beside its own copy of Neuron Network, and the page streams its feed. It starts Neuron Network fresh every 2,000 turns so the server stays small, and the story carries on. <code>npm run terminal</code> runs your own copy on your computer. If the live feed is ever down, the page replays a recorded session instead.</p>
-      <p>The characters run on <a href="#models">stories15M</a>. Every line on the feed is the model's own: a turn whose text cuts to nothing (the model ended the story straight away) is written again with another seed, up to three times, and if it's still empty the turn passes with nothing shown. A line that repeats one of the last few is written again the same way. When the narrator ends the story, the next turn starts a new chapter.</p>
+      <p><a href="../terminal/">Neuron Terminal</a> runs a cast of characters on the model. The whole story is one session account. It starts with a setup that says who is in the story, then each turn adds a question (<code>What does Ben say to Lily?</code>) and the model writes the answer. Only the new words are computed: the session keeps the model's memory of everything before (its key/value cache, 2,048 positions in eight parts). The line is the answer's first quoted speech, or for the narrator its first sentences. Whatever the line doesn't use is taken back off the session (Rewind), so the story the model reads holds only what viewers saw. Every third turn the narrator says what happens next. Every six turns, topics a character keeps bringing up become their likes, and each new chapter mentions them. The topics come from a list in <code>llm/cast.json</code>, no two characters share a like, and a like fades when they stop mentioning it. On this website it runs around the clock. The same driver runs on our server beside its own copy of Neuron Network, and the page streams its feed. It starts Neuron Network fresh every 2,000 turns so the server stays small, and the story carries on. <code>npm run terminal</code> runs your own copy on your computer. If the live feed is ever down, the page replays a recorded session instead.</p>
+      <p>The characters run on <a href="#smollm2">SmolLM2-360M-Instruct</a>. Every line on the feed is the model's own. An answer with no line in it, or one that repeats a recent line, is rewound and drawn again from the same place, up to three times; if it still has no line, the turn passes with nothing shown. A chapter lasts 16 turns, then the session rewinds to the end of its setup and the next chapter starts from a new opening.</p>
 
       <h2 id="models">The models</h2>
       <p>A locked model never changes; that's what lets anyone check every word. So the model gets better by new versions, each locked with its own fingerprint and measured the same way (<a href="#scorecard">scorecard</a>).</p>
@@ -78,7 +78,7 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
       </table>
       <p><code>llm/fetch.sh</code> downloads the checkpoint and checks its SHA-256. The host tools reproduce llama2.c's reference output word for word in float, then convert it to the on-chain format.</p>
       <h3 id="stories15m">v1: stories15M, on Neuron Network</h3>
-      <p><a href="https://huggingface.co/karpathy/tinyllamas">stories15M</a>, from the same family and license, is 58 times bigger and writes much better stories. It's what the live characters run on.</p>
+      <p><a href="https://huggingface.co/karpathy/tinyllamas">stories15M</a>, from the same family and license, is 58 times bigger and writes much better stories. The live characters ran on it before v2.</p>
       <table>
         <tbody>
           <tr><td>Weights</td><td>15.2M (dim 288, 6 layers, 6 heads, feed-forward 768)</td></tr>
@@ -91,31 +91,45 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
       </table>
       <p>Most of a token's cost is the per-element work between the matrix multiplies (rescaling, normalizing, activations), which runs in bytecode across vectors of 288 and 768. Moving it into native operations is the next speedup. It can't run on Solana as it is: picking a token from 32,000 takes more compute than one transaction allows there, and its deposit would be about 111 SOL. The model for Solana's main network will be our own (see <a href="#next">Next</a>).</p>
 
+      <h3 id="smollm2">v2: SmolLM2-360M-Instruct, on Neuron Network</h3>
+      <p><a href="https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct">SmolLM2-360M-Instruct</a> is Hugging Face's small chat model (Apache 2.0, <a href="../licenses/NOTICE.txt">notice</a>), trained on general text and tuned to follow instructions. It's 24 times bigger than stories15M and knows far more than children's stories. It's what the live characters run on.</p>
+      <table>
+        <tbody>
+          <tr><td>Weights</td><td>362M (dim 960, 32 layers, 15 heads sharing 5 key/value heads, feed-forward 2,560)</td></tr>
+          <tr><td>Vocabulary</td><td>49,152 tokens, a byte-level BPE</td></tr>
+          <tr><td>Context</td><td>2,048 positions per story session, its memory kept in 8 accounts of 4 layers each</td></tr>
+          <tr><td>On chain</td><td>365,666,711 bytes in 40 accounts: one per layer, the classifier in 6 blocks, and the tables. It's placed in each chain's first block, already locked, so nothing is uploaded</td></tr>
+          <tr><td>Per position</td><td>About 7 Step transactions and 6.4M compute units. Each Step brings only the accounts its next layers read, at most 60 MB (a transaction may load 64 MiB)</td></tr>
+        </tbody>
+      </table>
+      <p>Every token it writes on chain matches the host's integer run. The tests check a 2,048-position session with three turns, about 1,000 positions, token for token.</p>
+
       <h2 id="scorecard">Scorecard</h2>
       <p><code>npm run llm:eval</code> measures every model the same way, on the whole-number path the program runs (the same <code>logits</code> code), with llama2.c's float32 reference beside it.</p>
       <table>
-        <thead><tr><th>Model</th><th>Bits per byte (on chain)</th><th>Bits per byte (float)</th><th>Stories that end on their own</th><th>Repeated 4-word runs</th></tr></thead>
+        <thead><tr><th>Model</th><th>Kids' stories: bits per byte, on chain (float)</th><th>General English: bits per byte, on chain (float)</th><th>Stories that end on their own</th><th>Repeated 4-word runs</th></tr></thead>
         <tbody>
-          <tr><td>stories260K</td><td>0.895</td><td>0.893</td><td>13%</td><td>2.7%</td></tr>
-          <tr><td>stories15M</td><td><strong>0.403</strong></td><td>0.402</td><td><strong>58%</strong></td><td>2.6%</td></tr>
+          <tr><td>stories260K</td><td>0.895 (0.893)</td><td>3.784 (3.784)</td><td>13%</td><td>2.7%</td></tr>
+          <tr><td>stories15M</td><td><strong>0.403</strong> (0.402)</td><td>2.861 (2.860)</td><td><strong>58%</strong></td><td>2.6%</td></tr>
+          <tr><td>SmolLM2-360M-Instruct</td><td>0.621 (0.617)</td><td><strong>1.092</strong> (1.077)</td><td>54%</td><td>16.6%</td></tr>
         </tbody>
       </table>
-      <p><strong>Bits per byte</strong> is how much information the model needs, on average, to predict each byte of 300 stories it never saw in training (TinyStories' official validation split). Lower is better, and it's per byte rather than per token, so models with different vocabularies compare fairly. The gap between the two columns is what the on-chain whole-number math costs. <strong>Stories that end on their own</strong> counts how many of 24 stories, from 8 fixed prompts and 3 seeds at the terminal's settings, finished before running out of room.</p>
+      <p><strong>Bits per byte</strong> is how much information the model needs, on average, to predict each byte of text it never saw in training. Lower is better, and it's per byte rather than per token, so models with different vocabularies compare fairly. Kids' stories are 300 stories from TinyStories' official validation split, the story models' own domain. General English is 200 paragraphs of Wikipedia articles (WikiText-2's test split), which shows what a model knows beyond children's stories. The number in brackets is the float reference; the gap is what the on-chain whole-number math costs. Full table: <code>llm/scorecard</code>. <strong>Stories that end on their own</strong> counts how many of 24 stories, from 8 fixed prompts and 3 seeds at the terminal's settings, finished before running out of room.</p>
 
       <h2 id="integer-math">Integer-only inference</h2>
       <p>Solana has no floating point, and two validators must never disagree. Every step uses whole numbers, in <code>llm/core</code>, a <code>no_std</code> crate compiled into both the program and the host tools:</p>
       <ul>
         <li><strong>Weights</strong> are int8, with one scale per output column. <strong>Activations</strong> are 16.16 fixed point and are quantized to int8 before each matrix multiply.</li>
         <li><strong>RMSNorm</strong> uses an integer square root. <strong>Softmax and SiLU</strong> use a fixed-point <code>2<sup>x</sup></code> lookup table. <strong>RoPE</strong> reads precomputed tables stored in the model account.</li>
-        <li><strong>The key/value cache</strong> is int8 with one scale per head vector, stored in the session account.</li>
-        <li><strong>Sampling</strong> is greedy, or seeded: softmax at a temperature with a min-p cutoff, drawn by a xorshift generator whose seed is stored in the session, so anyone can replay a story.</li>
+        <li><strong>The key/value cache</strong> is int8 with one scale per head vector, stored layer by layer in the session account, or for a long session in parts of a few layers each.</li>
+        <li><strong>Sampling</strong> is greedy, or seeded: softmax at a temperature with a min-p cutoff, drawn by a xorshift generator whose seed is stored in the session, so anyone can replay a story. A session can also set a repetition penalty: a word used in its last few dozen positions scores lower (positive scores divided by the penalty, negative ones multiplied, as llama.cpp does), with punctuation left alone. The terminal uses 1.25 over 64 positions, which keeps SmolLM2 out of loops.</li>
       </ul>
       <p>The integer path writes the same text as the float model: identical for 71 of the first 255 tokens of the reference story, and for all 118 tokens of another prompt. After that, small rounding differences change a few words, and the story stays coherent.</p>
 
       <h2 id="builds">Two builds</h2>
       <ul>
         <li><strong>Default (plain bytecode):</strong> matrix multiplies use a packed kernel. Values are biased to unsigned so each 64-bit register holds two 32-bit lanes, and one multiply instruction does two multiply-adds. This is the build that runs on Solana devnet today, and the one mainnet will get.</li>
-        <li><strong><code>sol-infer</code>:</strong> matrix multiplies call <code>sol_infer_matmul_i8</code>, each attention head calls <code>sol_infer_attn_i8</code>, which runs the very same core function (<code>attend_head</code>) natively, and a position's final step (norm, classifier, picking the token) calls <code>sol_infer_classify_i8</code>, which runs <code>classify_slices</code> natively. With a 32,000-token vocabulary that step alone is more than a transaction in bytecode. These syscalls only exist on <a href="rollup.html">Neuron Network</a>.</li>
+        <li><strong><code>sol-infer</code>:</strong> matrix multiplies call <code>sol_infer_matmul_i8</code>, each attention head calls <code>sol_infer_attn_i8</code>, which runs the very same core function (<code>attend_head</code>) natively, and a position's final step (norm, classifier, picking the token) calls <code>sol_infer_classify_i8</code>, which runs <code>classify_slices</code> natively. With a 32,000-token vocabulary that step alone is more than a transaction in bytecode. A whole layer can also run natively in one call (<code>sol_infer_layer_i8</code>, the same <code>layer_slices</code> function), which is how a 32-layer model fits a few layers into each transaction. These syscalls only exist on <a href="rollup.html">Neuron Network</a>.</li>
       </ul>
       <p>All three kernels (reference, packed, syscall) give bit-identical results; the tests check it.</p>
 
@@ -124,7 +138,8 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
       <ul>
         <li><strong>Model</strong> (owned by the program): a 96-byte header (magic <code>NMDL</code>, state, blob length, number of parts, authority, fingerprint, sealing progress), the addresses of its later parts (none for a one-part model), then the blob or its first part.</li>
         <li><strong>Part</strong> (owned by the program), for a model bigger than one account: a 48-byte header (magic <code>NMPT</code>, index, where it starts in the blob, length, the model's address), then its bytes. Parts are cut only between whole matrices and tables, so no read ever crosses two accounts.</li>
-        <li><strong>Session</strong> (owned by the program): the session's authority (32 bytes), then position, tokens, sampling settings, the residual vector between layers, and the int8 key/value cache (keys stored transposed). A 256-token session is 144,256 bytes for stories260K, 997,120 for stories15M.</li>
+        <li><strong>Session</strong> (owned by the program): the session's authority (32 bytes), then position, tokens, sampling settings, the residual vector between layers, and the int8 key/value cache, layer by layer (keys stored transposed). A 256-token session is 144,256 bytes for stories260K, 997,120 for stories15M.</li>
+        <li><strong>Cache part</strong> (owned by the program), for a long session: a 48-byte header (magic <code>NSKV</code>, index, the session's address), then the cache of a few layers. Part <em>j</em> lives at <code>create_with_seed(session, "kv<em>j</em>", program)</code>, so only the session's own key can make it. SmolLM2's 2,048-position session is an 8 KB account and 8 parts of 5.7 MB.</li>
       </ul>
       <h3 id="instructions">Instructions</h3>
       <table>
@@ -137,6 +152,9 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
           <tr><td>4</td><td>Step</td><td>Runs layers until the story ends, the unit limit is hit, or the compute left can't fit the costliest unit so far. Anyone can call it, passing the model's parts in order. Each generated token is written to the log. A 32,000-token vocabulary needs a 256 KB heap (ComputeBudget RequestHeapFrame).</td></tr>
           <tr><td>5</td><td>CloseModel</td><td>Deletes a model that is still loading or sealing, and every part, and returns their deposits. Authority only. A finalized model can't be closed.</td></tr>
           <tr><td>6</td><td>CloseSession</td><td>Deletes a session and returns its deposit, at any point. The session's authority only. The story stays in the transaction logs.</td></tr>
+          <tr><td>8</td><td>Append</td><td>Adds a turn to a session whose last turn is over, and the model writes again, up to a limit. Only the new tokens are computed. The session's authority only.</td></tr>
+          <tr><td>9</td><td>StartSessionWith</td><td>StartSession with the cache in parts, a limit on each turn's length, and a repetition penalty.</td></tr>
+          <tr><td>10</td><td>Rewind</td><td>Takes a finished turn back to an earlier token, keeping the cache before it, so the next Append continues from there. The session's authority only.</td></tr>
           <tr><td>7</td><td>SealModel</td><td>For a model in parts: stops writes, then hashes the blob 1 MiB per step (fingerprint <code>h = SHA-256(h ‖ chunk)</code> from 32 zero bytes) and checks the vocabulary 8,192 entries per step, because neither fits one transaction at this size.</td></tr>
         </tbody>
       </table>
@@ -149,7 +167,8 @@ npm run llm -- int --kernel packed --temp 0.8 --min-p 0.1 --seed 7
 npm run llm:build-programs      # neuron_llm.so and neuron_llm_rollup.so
 npm run llm:test                # host tests, then the model on the real SVM
 npm run llm:eval                # the scorecard: every model, measured the same way
-npm run llm:live -- --model stories15M   # the bigger model on a throwaway node</code></pre>
+npm run llm:live -- --model stories15M   # the bigger model on a throwaway node
+node llm/story-check.cjs        # SmolLM2 at genesis, a scripted story checked against the host</code></pre>
 
       <h2 id="mainnet-cost">Mainnet costs (estimate)</h2>
       <p>From the measured transaction counts and Solana's current rent and fee rules:</p>
@@ -167,9 +186,8 @@ npm run llm:live -- --model stories15M   # the bigger model on a throwaway node<
       <h2 id="next">Next</h2>
       <ul>
         <li>Deploy to mainnet, then make the program immutable. (Devnet is done, with a first story verified token for token.)</li>
-        <li>Move the per-element work between matrix multiplies into native operations: it's most of stories15M's cost per token.</li>
-        <li>Train our own model for Solana's main network: our own vocabulary, fewer bits per weight, small enough for one account, and scored against these two before it ships.</li>
-        <li>Then a 1B-class model on Neuron Network.</li>
+        <li>Train our own model for Solana's main network: our own vocabulary, fewer bits per weight, small enough for one account, and scored against these before it ships.</li>
+        <li>Then a model in the billions on Neuron Network.</li>
       </ul>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>

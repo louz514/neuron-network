@@ -128,7 +128,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <ul>
         <li>Fraud proofs against posted checkpoints</li>
         <li>Deploying the bridge to devnet</li>
-        <li>More <code>sol_infer</code> operations (rescaling, normalization, activations): matrix math, attention and the classifier (<code>sol_infer_classify_i8</code>) are built, and the 15M-parameter <a href="llm.html#stories15m">stories15M</a> runs from weights in two accounts. The per-element work between them is now most of its cost.</li>
+        <li>Bigger models. Whole layers (<code>sol_infer_layer_i8</code>) and the classifier (<code>sol_infer_classify_i8</code>) run natively, and the 362M-parameter <a href="llm.html#smollm2">SmolLM2-360M-Instruct</a> runs from weights in 40 accounts. A model in the billions is next.</li>
         <li>An owner index for account scans; snapshots so restarts don't replay from genesis</li>
       </ul>
     </main>
