@@ -99,6 +99,20 @@ function storyIntro(chars) {
   return `Once upon a time, there were ${n} friends: ${list(chars.map((c) => c.name))}. ${chars.map(storyPersona).join(" ")}`;
 }
 
+/**
+ * The opening of chapter `chapter` (2 onwards; the first starts with the intro alone): one of
+ * `openings`, stepping through all of them before any repeats, from a place set by `seed`.
+ */
+function chapterOpening(openings, chapter, seed) {
+  if (chapter < 2 || !openings || !openings.length) return null;
+  const n = openings.length;
+  // A step that shares no factor with n visits every opening once per n chapters.
+  let step = 7;
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  while (gcd(step, n) !== 1) step += 1;
+  return openings[(((seed % n) + (chapter - 2) * step) % n + n) % n];
+}
+
 // ---- echoes -------------------------------------------------------------------------
 
 const words = (s) => s.toLowerCase().match(/[a-z']+/g) || [];
@@ -119,4 +133,4 @@ function isEcho(line, recent) {
   });
 }
 
-module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, isEcho };
+module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, chapterOpening, isEcho };

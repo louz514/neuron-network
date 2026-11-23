@@ -1,10 +1,39 @@
 {
-  "about": "The Neuron Terminal's cast. Each character has a fixed persona (who they are, written the way the stories the model learned from are written) and likes that grow from what they actually say: a topic from `topics` that comes up in their own lines. The narrator continues the story between their lines. Add a character or a topic here; llm/characters.cjs does the rest.",
-  "narrator": { "id": "narrator", "name": "Narrator", "handle": "story", "color": "dim" },
+  "about": "The Neuron Terminal's cast. Each character has a fixed persona (who they are, written the way the stories the model learned from are written) and likes that grow from what they actually say: a topic from `topics` that comes up in their own lines. The narrator continues the story between their lines. A new chapter opens with one of `openings`, so each chapter starts somewhere new. Add a character or a topic here; llm/characters.cjs does the rest.",
+  "narrator": {
+    "id": "narrator",
+    "name": "Narrator",
+    "handle": "story",
+    "color": "dim"
+  },
   "characters": [
-    { "id": "lily", "name": "Lily", "handle": "lily", "color": "amber", "pronoun": "She", "persona": "Lily was a curious girl who loved the stars.", "loves": ["the stars"] },
-    { "id": "ben", "name": "Ben", "handle": "ben", "color": "cyan", "pronoun": "He", "persona": "Ben was a brave boy who liked to build things.", "loves": [] },
-    { "id": "max", "name": "Max", "handle": "max", "color": "pink", "pronoun": "He", "persona": "Max was a funny dog who loved to play.", "loves": [] }
+    {
+      "id": "lily",
+      "name": "Lily",
+      "handle": "lily",
+      "color": "amber",
+      "pronoun": "She",
+      "persona": "Lily was a curious girl who loved the stars.",
+      "loves": ["the stars"]
+    },
+    {
+      "id": "ben",
+      "name": "Ben",
+      "handle": "ben",
+      "color": "cyan",
+      "pronoun": "He",
+      "persona": "Ben was a brave boy who liked to build things.",
+      "loves": []
+    },
+    {
+      "id": "max",
+      "name": "Max",
+      "handle": "max",
+      "color": "pink",
+      "pronoun": "He",
+      "persona": "Max was a funny dog who loved to play.",
+      "loves": []
+    }
   ],
   "topics": {
     "the stars": ["star", "stars"],
@@ -59,5 +88,6 @@
     "robots": ["robot", "robots"],
     "pirates": ["pirate", "pirates"],
     "hats": ["hat", "hats"]
-  }
+  },
+  "openings": ["The next day,", "One sunny morning,", "One snowy morning,", "One rainy day,", "One night,", "At the beach,", "In the park,", "In the garden,", "On the way to school,", "At the zoo,", "In the forest,", "On a windy day,", "After lunch,", "On a hot summer day,", "At bedtime,"]
 }

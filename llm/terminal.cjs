@@ -25,7 +25,7 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { loadInfo, Tokenizer, startLocalNode, Llm, stream, ROLLUP, REPO } = require("./chain.cjs");
-const { loadCast, updateLikes, storyPersona, storyIntro, isEcho } = require("./characters.cjs");
+const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, isEcho } = require("./characters.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -344,6 +344,23 @@ async function main() {
   let last = null;
   let chapter = 1;
   let chapterStart = 0;
+  // How the current chapter opens ("One snowy morning,"): it stays at the top of the
+  // chapter's story in the prompt, so each chapter starts somewhere new. The model writes the
+  // rest; the opening is shown on the page as part of the chapter heading.
+  let opening = null;
+  const newChapter = () => {
+    chapter += 1;
+    chapterStart = lines.length;
+    opening = chapterOpening(CAST_FILE.openings, chapter, SEED);
+    emit({ type: "chapter", chapter, opening });
+  };
+  // Personalities: every six turns, topics a character keeps bringing up become their likes,
+  // distinct from everyone else's (llm/characters.cjs).
+  const growLikes = (n) => {
+    if (n % 6 !== 0) return;
+    const changed = updateLikes(cast, CAST_FILE.topicOf);
+    if (changed.length) emit({ type: "cast", changed, cast: hello().cast });
+  };
   let failures = 0;
   for (let n = 1; n <= TURNS; n++) {
     turnNow = n;
@@ -356,7 +373,7 @@ async function main() {
     // Speak to whoever spoke last, so characters answer each other (not themselves).
     const to = last && last !== who ? last : cast.find((c) => c !== who);
     const cue = narrate ? "" : `${who.name} said to ${to.name}, "`;
-    const story = n - chapterStart <= 1 && chapter > 1 ? [{ who: "narrator", text: "The next day," }] : [];
+    const story = opening ? [{ who: "narrator", text: opening }] : [];
     const { ids, text: promptText } = buildPrompt(tok, intro, [...story, ...lines.slice(chapterStart)], cue);
     const seed = (SEED * 1000003 + n * 7919) >>> 0;
     emit({ type: "turn", n, chapter, who: who.id, kind: narrate ? "narration" : "speech", seed, promptTokens: ids.length });
@@ -395,11 +412,9 @@ async function main() {
       // so the next turn starts a new chapter.
       emit({ type: "pass", n, who: who.id, stepTxs: r.sent, slots: r.slots, session: who.session.toBase58(), promptTx });
       console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} (no line after 3 tries)`);
-      if (narrate) {
-        chapter += 1;
-        chapterStart = lines.length;
-        emit({ type: "chapter", chapter });
-      }
+      // Likes still grow on a turn that passes (every sixth turn is the narrator's).
+      growLikes(n);
+      if (narrate) newChapter();
       if (PAUSE_MS) await sleep(PAUSE_MS);
       continue;
     }
@@ -418,20 +433,11 @@ async function main() {
     if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}`);
 
-    // Personalities: every six turns, topics a character keeps bringing up become their
-    // likes, distinct from everyone else's (llm/characters.cjs).
-    if (n % 6 === 0) {
-      const changed = updateLikes(cast, CAST_FILE.topicOf);
-      if (changed.length) emit({ type: "cast", changed, cast: hello().cast });
-    }
+    growLikes(n);
     // Chapters keep the story going without the context filling with old lines. A narrator
     // line that ends the story ("...happily ever after.") starts the next one too: the bigger
     // model likes to finish its stories.
-    if (lines.length - chapterStart >= 24 || (narrate && /happily ever after|\bthe end\b/i.test(line))) {
-      chapter += 1;
-      chapterStart = lines.length;
-      emit({ type: "chapter", chapter });
-    }
+    if (lines.length - chapterStart >= 24 || (narrate && /happily ever after|\bthe end\b/i.test(line))) newChapter();
     // Only recent lines are ever read back (the prompt holds ~14); keep memory flat.
     if (lines.length > 400) {
       const drop = lines.length - 200;

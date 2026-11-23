@@ -122,7 +122,7 @@
         const t = turns.get(ev.n);
         if (!t) break;
         t.raw = "";
-        $(".l__body", t.el).textContent = "";
+        $(".l__body", t.el).textContent = "(rewriting)";
         break;
       }
       case "pass": {
@@ -195,7 +195,8 @@
         break;
       }
       case "chapter":
-        sys(`chapter ${ev.chapter}`, "l--chapter");
+        // The opening ("One snowy morning,") goes into the prompt; the model writes the rest.
+        sys(ev.opening ? `chapter ${ev.chapter} · ${ev.opening.replace(/,$/, "")}` : `chapter ${ev.chapter}`, "l--chapter");
         break;
       case "chain": {
         // The driver starts a fresh rollup chain now and then; the story carries on.
