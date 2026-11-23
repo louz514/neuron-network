@@ -7,9 +7,14 @@
 //!   neuron-llm compare [--prompt TEXT] [--steps N]          where float and integer diverge
 //!   neuron-llm eval    [--stories N] [--max-chars N] [--no-float]
 //!                                                           the scorecard (llm/scorecard/<model>.json)
+//!   neuron-llm judge   [--show-test|--show-hand-dev] [--no-write]
+//!                                                           the spend judge's scorecard (llm/judge/scorecard.json)
+//!   neuron-llm judge-prompts [--file judge/handwritten-dev.tsv]
+//!                                                           requests as prompts, for on-chain runs
 //!
 //! Defaults read llm/weights/stories260K.bin and tok512.bin (see llm/fetch.sh); pick another
-//! model with `--ckpt stories15M.bin --tok tokenizer.bin`.
+//! model with `--ckpt stories15M.bin --tok tokenizer.bin`. A name with a `/` is a path under
+//! llm/ (`judge` reads judge/model/judge.bin and judge-tok.bin by default).
 
 use neuron_llm_core::{
     host::{
@@ -25,8 +30,15 @@ use neuron_llm_core::{
 };
 use std::{path::PathBuf, time::Instant};
 
+mod judge;
+
 fn weights(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../weights").join(name)
+    let llm = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    if name.contains('/') {
+        llm.join(name)
+    } else {
+        llm.join("weights").join(name)
+    }
 }
 
 fn read(path: &PathBuf) -> Vec<u8> {
@@ -259,10 +271,12 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let a = Args(argv);
-    let ck_name = a.get("--ckpt").unwrap_or("stories260K.bin").to_string();
+    let is_judge = cmd.starts_with("judge");
+    let ck_name = a.get("--ckpt").unwrap_or(if is_judge { "judge/model/judge.bin" } else { "stories260K.bin" }).to_string();
     let ck_bytes = read(&weights(&ck_name));
     let ck = Checkpoint::parse(&ck_bytes).expect("checkpoint");
-    let tok = Tokenizer::parse(&read(&weights(a.get("--tok").unwrap_or("tok512.bin"))), ck.shape.vocab).expect("tokenizer");
+    let tok_bytes = read(&weights(a.get("--tok").unwrap_or(if is_judge { "judge/model/judge-tok.bin" } else { "tok512.bin" })));
+    let tok = Tokenizer::parse(&tok_bytes, ck.shape.vocab).expect("tokenizer");
     let stem = ck_name.trim_end_matches(".bin").to_string();
     let prompt_text = a.get("--prompt").unwrap_or("");
     let prompt = tok.encode(prompt_text, true);
@@ -369,6 +383,8 @@ fn main() {
             );
         }
         "eval" => eval(&a, &stem, &ck_bytes, &ck, &tok),
-        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval [--ckpt FILE --tok FILE] [--prompt TEXT] [--steps N]"),
+        "judge" => judge::run(&a, &ck_bytes, &ck, &tok, &tok_bytes),
+        "judge-prompts" => judge::prompts(&a, &ck, &tok),
+        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval|judge [--ckpt FILE --tok FILE] [--prompt TEXT] [--steps N]"),
     }
 }
