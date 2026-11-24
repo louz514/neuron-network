@@ -189,7 +189,7 @@
 
   // Field names as people read them. Anything not listed is turned from snake_case into words.
   const FIELD = {
-    status: "Status", written: "Written so far", model: "Model", authority: "Authority", max_length: "Longest story",
+    status: "Status", holds: "Holds", written: "This answer so far", model: "Model", authority: "Authority", max_length: "Longest story",
     // The LLM's own accounts say what their authority can do (decodeLlmAccount).
     restart_authority: "Can restart it", upload_authority: "Uploaded and locked by",
     parts: "Stored in", fingerprint: "Fingerprint", part: "Part", starts_at: "Starts at byte",
@@ -345,9 +345,12 @@
     if (data.length >= 128 && ascii(32, 36) === "NSS1") {
       learnLlm(owner);
       const u32 = (o) => dv.getUint32(32 + o, true);
-      const temp = u32(28), done = u32(24), written = u32(16) - u32(20), partLayers = u32(48);
+      // total: every word piece in the session (the prompt, which on the shared story session
+      // holds the whole chapter so far, and the answer); written: the answer after the prompt.
+      const temp = u32(28), done = u32(24), total = u32(16), written = total - u32(20), partLayers = u32(48);
       const fields = {
         status: done === 1 ? "Finished. The model ended its line." : done === 2 ? "Finished. It ran out of room." : done === 3 ? "Paused. The line reached its length limit." : "Being written now",
+        holds: `${num(total)} word pieces`,
         written: `${num(written)} word pieces`,
         model: { pubkey: b58encode(data.slice(96, 128)) },
         restart_authority: { pubkey: b58encode(data.slice(0, 32)) },
@@ -355,7 +358,7 @@
         sampling: temp === 0 ? "Greedy: always the likeliest next word" : `Temperature ${(temp / 65536).toFixed(2)}, seeded`,
       };
       if (partLayers) fields.memory = `Kept in parts of ${plural(partLayers, "layer")} each, beside this account`;
-      return { kind: "session", written, done, fields };
+      return { kind: "session", written, total, done, fields };
     }
     return null;
   }
@@ -1322,9 +1325,12 @@
     let body = "";
     if (llmAcc?.kind === "session") {
       title = name || "Story session";
-      const state = llmAcc.done === 0 ? `It's being written right now, ${esc(plural(llmAcc.written, "word piece"))} so far.`
-        : llmAcc.done === 1 ? `The model ended this story after ${esc(plural(llmAcc.written, "word piece"))}.`
-        : `This turn is finished: ${esc(plural(llmAcc.written, "word piece"))}, up to its length limit.`;
+      const all = esc(plural(llmAcc.total, "word piece"));
+      const state = llmAcc.done === 0 ? `Right now it has ${all}, and the model is writing the next answer: ${esc(num(llmAcc.written))} so far.`
+        : llmAcc.written === 0 ? `Right now it has ${all}, ready for the next turn.`
+        : llmAcc.done === 1 ? `It has ${all}. The model ended its last answer after ${esc(plural(llmAcc.written, "word piece"))}.`
+        : llmAcc.done === 2 ? `It has ${all}, as many as it has room for. The model wrote ${esc(num(llmAcc.written))} of them.`
+        : `It has ${all}. Its last answer stopped at its length limit, ${esc(plural(llmAcc.written, "word piece"))}.`;
       text = `${who ? `${esc(who.name)}'s story session. Every turn, the terminal writes ${esc(who.name)}'s prompt here and the model adds the line.` : "A story session. It holds a prompt, the words the model wrote after it and the model's working memory."} ${state}`;
       body += await storyPanel(addr, llmAcc.fields.model.pubkey, Boolean(who));
       body += section("Details", "", panel(fieldList(llmAcc.fields)));
