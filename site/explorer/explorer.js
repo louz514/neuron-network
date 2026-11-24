@@ -871,6 +871,7 @@
       if (g && g.key === key) g.n += 1;
       else groups.push({ key, x, d, who, n: 1 });
     });
+    withWho = withWho && groups.some((g) => g.who);
     const rows = groups.slice(0, max).map(({ x, d, who, n }) => `<tr class="${mark ? mark.isNew(x.signature) : ""}">
       ${td("When", when(x.blockTime))}
       ${withWho ? td("Who", who ? esc(who.name) : '<span class="muted">—</span>') : ""}
@@ -1146,17 +1147,33 @@
       if (llmCount < txs.length) parts.push(`${esc(plural(llmCount, "of its transactions", "of its transactions"))} came from the Neuron LLM.`);
       text = parts.join(" ");
     }
-    const rows = decoded.map((d, i) => {
+    const each = decoded.map((d, i) => {
       const desc = d.ix ? describe({ ix: d.ix, said: d.said }) : { kind: "Other", tone: "muted", html: `<span class="muted">${esc(d.programs.filter((p) => p !== "Compute Budget").join(", ") || d.programs.join(", "))}</span>` };
-      const w = speaker(d.ix?.accounts?.[0]?.key);
-      return `<tr>${td("#", esc(i + 1))}${td("What it did", `${kindPill(desc)}${d.t.meta?.err ? `${failedPill} ` : ""}${desc.html}`, "wide")}${endpoint === LIVE ? td("Who", w ? esc(w.name) : '<span class="muted">—</span>') : ""}${td("Compute used", esc(num(d.t.meta?.computeUnitsConsumed ?? 0)), "num")}${td("Transaction", txLink(d.t.transaction.signatures[0]))}</tr>`;
-    }).join("");
-    const heads = ["#", "What it did", ...(endpoint === LIVE ? ["Who"] : []), { text: "Compute used", cls: "num" }, "Transaction"];
+      return { d, i, desc, w: speaker(d.ix?.accounts?.[0]?.key), cu: d.t.meta?.computeUnitsConsumed ?? 0 };
+    });
+    // A block of Steps is dozens of transactions that each did the same thing: consecutive ones
+    // fold into one row, and every one of them is a click away below. "Who" only when someone
+    // is named (on the shared story session nobody is).
+    const groups = [];
+    for (const e of each) {
+      const key = [e.desc.kind, e.desc.html, e.w?.id, Boolean(e.d.t.meta?.err)].join("|");
+      const g = groups[groups.length - 1];
+      if (g && g.key === key) { g.n += 1; g.last = e.i; g.cu += e.cu; }
+      else groups.push({ key, ...e, first: e.i, last: e.i, n: 1 });
+    }
+    const withWho = endpoint === LIVE && each.some((e) => e.w);
+    const what = (e) => `${kindPill(e.desc)}${e.d.t.meta?.err ? `${failedPill} ` : ""}${e.desc.html}`;
+    const whoCell = (e) => (withWho ? td("Who", e.w ? esc(e.w.name) : '<span class="muted">—</span>') : "");
+    const rows = groups.map((g) => `<tr>${td("#", g.n > 1 ? `${esc(g.first + 1)}–${esc(g.last + 1)}` : esc(g.first + 1))}${td("What it did", what(g), "wide")}${whoCell(g)}${td("Compute used", esc(num(g.cu)), "num")}${td("Transaction", `${txLink(g.d.t.transaction.signatures[0])}${g.n > 1 ? `<span class="sub">and ${plural(g.n - 1, "more like it", "more like it")}</span>` : ""}`)}</tr>`).join("");
+    const heads = ["#", "What it did", ...(withWho ? ["Who"] : []), { text: "Compute used", cls: "num" }, "Transaction"];
+    const everyRow = each.map((e) => `<tr>${td("#", esc(e.i + 1))}${td("What it did", what(e), "wide")}${whoCell(e)}${td("Compute used", esc(num(e.cu)), "num")}${td("Transaction", txLink(e.d.t.transaction.signatures[0]))}</tr>`).join("");
+    const everyOne = groups.length < each.length ? folded("Every transaction, one by one", each.length, table(heads, everyRow, "")) : "";
     guard(my);
     render(`${crumbs(`Block ${num(slot)}`)}
       <div class="ex-title"><h1>Block ${esc(num(slot))}</h1><span class="ex-title__nav">${slot > 0 ? `<a href="#/block/${slot - 1}">← ${esc(num(slot - 1))}</a>` : ""}<a href="#/block/${slot + 1}">${esc(num(slot + 1))} →</a></span></div>
       ${summary(text, [["When", when(b.blockTime)], ["Transactions", esc(num(txs.length))], ["Compute used", esc(num(compute))], ...(turn ? [["Part of", `turn ${esc(num(turn.n))}, ${esc(turn.name)}'s line`]] : [])])}
-      ${section("Transactions", "Every transaction in this block, in the order they ran.", panel(table(heads, rows, "No transactions in this block.")))}
+      ${section("Transactions", groups.length < each.length ? "What this block's transactions did, in the order they ran. A run of the same thing is one row." : "Every transaction in this block, in the order they ran.", panel(table(heads, rows, "No transactions in this block.")))}
+      ${everyOne}
       ${folded("Block details", null, `<dl class="kvs">
         <dt>Time</dt><dd>${fullTime(b.blockTime)}</dd>
         <dt>Block hash</dt><dd class="mono">${esc(b.blockhash)}</dd>
