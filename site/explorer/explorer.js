@@ -107,6 +107,10 @@
     constructor(message, code) { super(message); this.code = code; }
   }
   class Unreachable extends Error {}
+  /** The network answered, but has no such thing to show; `to` is a block worth offering instead. */
+  class Missing extends Error {
+    constructor(message, to) { super(message); this.to = to; }
+  }
 
   // Every navigation or network switch starts a new generation. A view still loading from an
   // older one (a refresh cut off by a click, or by a network switch) stops before it renders
@@ -698,6 +702,7 @@
       const who = onDevnet ? "Solana's devnet is busy." : `<span class="mono">${esc(labelFor(endpoint))}</span> is busy.`;
       return notice(`<p><strong>${who}</strong> Try again in a few seconds.</p>${actions(button("data-retry", "Try again", true), toDevnet())}<p class="notice__tech">The server answered HTTP ${esc(e.code)}.</p>`);
     }
+    if (e instanceof Missing) return notice(`<p><strong>${esc(e.message)}</strong></p>${actions(e.to ? `<a class="btn btn--small btn--primary" href="#/block/${esc(encodeURIComponent(e.to))}">Go to block ${esc(num(e.to))}</a>` : "", `<a class="btn btn--small btn--secondary" href="#/">Back to ${esc(networkName())}</a>`)}`);
     if (e instanceof RpcError) return notice(`<p><strong>${esc(e.message || String(e))}</strong></p>${actions(button("data-retry", "Try again", true))}`);
     return notice(`<p><strong>${esc(e.message || String(e))}</strong></p>${actions(`<a class="btn btn--small btn--secondary" href="#/">Back to ${esc(networkName())}</a>`)}`);
   }
@@ -1101,9 +1106,19 @@
       b = await rpc("getBlock", [slot, { encoding: "json", transactionDetails: "full", rewards: false, maxSupportedTransactionVersion: MAX_TX_VERSION }]);
     } catch (e) {
       if (methodMissing(e)) throw new Error("This network doesn't support getBlock.");
+      // Solana's answers for a block a node doesn't have (the network itself is fine).
+      if (e instanceof RpcError && e.code === -32001) {
+        // The oldest block goes within seconds (the live chain keeps its last ~5,000), so offer
+        // one a little newer, which is still there a minute from now.
+        const first = Number((/first available block:\s*(\d+)/i.exec(e.message) || [])[1]);
+        throw new Missing(`Block ${num(slot)} is too old to show here.${first ? ` ${networkName()} keeps only its recent blocks, from about ${num(first)} on.` : ""}`, first ? first + 120 : null);
+      }
+      if (e instanceof RpcError && e.code === -32004) throw new Missing(`Block ${num(slot)} isn't available. It may not have been made yet.`);
+      if (e instanceof RpcError && e.code === -32007) throw new Missing(`There's no block ${num(slot)}. That slot was skipped.`);
+      if (e instanceof RpcError && e.code === -32009) throw new Missing(`Block ${num(slot)} is too old for this network's server to show.`);
       throw e;
     }
-    if (!b) throw new Error(`There's no block ${num(slot)} on ${networkName()}.`);
+    if (!b) throw new Missing(`There's no block ${num(slot)} on ${networkName()}.`);
     const txs = b.transactions || [];
     const decoded = txs.map((t) => {
       const said = llmSaid(t.meta?.logMessages); // also recognizes the LLM program on a Neuron chain
@@ -1534,8 +1549,9 @@
     } catch (e) {
       // A newer navigation took over: it draws its own page.
       if (e instanceof Stale || my !== gen) return;
-      // The network failed or refused; anything else (not found, a bad search) means it answered.
-      if (e instanceof Unreachable || e instanceof RpcError) setConn("bad");
+      // The network failed or refused the request (no answer, or an HTTP error); an error inside
+      // its answer (a block it no longer keeps, a bad search) means it's reachable.
+      if (e instanceof Unreachable || (e instanceof RpcError && (e.code > 0 || e.code === -1))) setConn("bad");
       else connected();
       render(failure(e));
       releaseHeight();
