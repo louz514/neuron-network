@@ -102,7 +102,19 @@
       $(".who__meta", d).textContent = `session ${short(c.session)} · ${fmt(c.tokens)} word pieces`;
       castEl.append(d);
     }
+    // Where the cast is a row that scrolls (narrow screens), keep whoever is writing in view.
+    const speaking = castEl.querySelector(".who.is-speaking");
+    if (castBox && speaking && castBox.scrollWidth > castBox.clientWidth + 4) {
+      const b = castBox.getBoundingClientRect();
+      const r = speaking.getBoundingClientRect();
+      if (r.left < b.left || r.right > b.right) castBox.scrollBy({ left: r.left < b.left ? r.left - b.left - 16 : r.right - b.right + 48, behavior: lessMotion ? "auto" : "smooth" });
+    }
+    castEdge();
   }
+  const castBox = castEl.closest(".cast");
+  const castEdge = () => castBox && castBox.classList.toggle("has-more", castBox.scrollWidth - castBox.clientWidth - castBox.scrollLeft > 4);
+  if (castBox) castBox.addEventListener("scroll", castEdge, { passive: true });
+  window.addEventListener("resize", castEdge);
 
   function updateFoot() {
     footStats.textContent = `${fmt(totals.lines)} lines · ${fmt(totals.tokens)} word pieces worked out on chain · ${fmt(totals.slots.size)} blocks`;

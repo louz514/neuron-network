@@ -29,6 +29,10 @@ body { overflow: hidden; }
 .who__meta { display: none; margin-top: var(--space-2); font: 12px/1.5 var(--font-mono); color: var(--color-text-faint); overflow-wrap: anywhere; }
 .show-details .who__meta { display: block; }
 /* Phones: the cast becomes one row of compact cards, so the story keeps the screen. */
+/* The cast row scrolls on narrow screens; a fade at the edge says there's more. */
+@media (max-width: 860px) {
+  .cast.has-more { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
+}
 @media (max-width: 860px) {
   .cast { grid-auto-flow: column; padding: var(--space-3) var(--space-4); border-right: 0; border-bottom: 1px solid var(--color-border); overflow-x: auto; overflow-y: hidden; }
   .cast > .hud, .cast__note { display: none; }
@@ -64,6 +68,18 @@ body { overflow: hidden; }
 .switch:hover { color: var(--color-text-primary); }
 @media (pointer: coarse) { .switch { min-height: var(--target); } }
 @media (max-width: 560px) { .story__tools .btn { display: none; } }
+/* On a phone the story gets the room: the live pill and the details switch share a row, with
+   the sentence under them, and the status line is one row (the counts give way to the links). */
+@media (max-width: 560px) {
+  .story__bar { flex-wrap: wrap; gap: 2px var(--space-3); }
+  .story__intro { display: contents; }
+  .story__intro > .pill { order: 1; flex: none; }
+  .story__tools { order: 2; flex: 1 1 0; min-width: 0; justify-content: flex-end; }
+  .story__intro > span:last-child { order: 3; flex: 1 1 100%; font-size: 14px; line-height: 1.45; }
+  .switch { font-size: 13px; line-height: 1.25; text-wrap: balance; }
+  .status { flex-wrap: nowrap; gap: var(--space-3); padding: 0 var(--space-4); }
+  [data-foot-stats] { display: block; flex: 1 1 0; width: 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
 
 /* The lines: name, then what they said, at a reading size. */
 .log { overflow-y: auto; padding: var(--space-6) var(--space-8) var(--space-12); }
