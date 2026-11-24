@@ -640,6 +640,13 @@
   // ---------------------------------------------------------------- page pieces
   const view = $("[data-view]");
   const render = (html) => { view.innerHTML = html; };
+  // The page area never collapses while a page loads, so the glossary and footer below it
+  // don't jump into view and back. It keeps the last page's height until the next one is drawn,
+  // and always reaches at least the bottom of the screen.
+  const screenFloor = () => Math.max(0, Math.round(innerHeight - (view.getBoundingClientRect().top + scrollY)));
+  const holdHeight = () => { view.style.minHeight = `${Math.max(view.offsetHeight, screenFloor())}px`; };
+  const releaseHeight = () => { view.style.minHeight = `${screenFloor()}px`; };
+  releaseHeight();
   /** An outlined section: a title, one sentence saying what it shows, then the body. */
   let sectionN = 0;
   const section = (title, desc, body, more = "") => {
@@ -1497,7 +1504,10 @@
     const my = ++gen;
     clearTimeout(refreshTimer);
     sectionN = 0;
-    if (r.name !== "home" || !view.innerHTML.trim() || view.querySelector(".notice")) render('<p class="loading">Loading…</p>');
+    if (r.name !== "home" || !view.innerHTML.trim() || view.querySelector(".notice")) {
+      holdHeight();
+      render('<p class="loading">Loading…</p>');
+    }
     if (!lastOk) setConn("wait");
     try {
       if (endpoint === LIVE) {
@@ -1518,6 +1528,7 @@
       else if (endpoint === LIVE) await viewLive(my);
       else await viewHome(my);
       if (my !== gen) return;
+      releaseHeight();
       connected(true);
       focusHeading();
     } catch (e) {
@@ -1527,6 +1538,7 @@
       if (e instanceof Unreachable || e instanceof RpcError) setConn("bad");
       else connected();
       render(failure(e));
+      releaseHeight();
       focusNext = false;
     }
   }
@@ -1638,6 +1650,7 @@
     gen += 1;
     blockCache.clear();
     turnCache.clear();
+    holdHeight();
     render('<p class="loading">Loading…</p>');
     if (hasCredentials(endpoint)) {
       session.set("neuron-explorer-endpoint", endpoint);
@@ -1654,7 +1667,8 @@
     go();
   }
 
-  window.addEventListener("hashchange", () => { window.scrollTo(0, 0); focusNext = true; go(); });
+  // Straight to the top: the site scrolls smoothly, which here would sweep through the old page.
+  window.addEventListener("hashchange", () => { window.scrollTo({ top: 0, behavior: "instant" }); focusNext = true; go(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && route().name === "home") scheduleRefresh(); });
 
   syncEndpointUi();
