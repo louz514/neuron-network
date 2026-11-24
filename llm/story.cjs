@@ -289,11 +289,13 @@ class StorySession {
 
   /**
    * Runs Steps until the turn is over (the model ended it, or it reached its limit), keeping
-   * WINDOW of them in flight. `onTokens(tokens)` hears each new token as it lands. Returns the
+   * WINDOW of them in flight. `onTokens(tokens)` hears each new token as it lands, and
+   * `onProgress({ sent, writing })` hears how many Steps have gone out and whether the model has
+   * moved on from reading the prompt to writing, each time the session is read. Returns the
    * turn's tokens, how many Steps were sent, how often the plan had to start again from the
    * chain (a Step did less than planned, or wasn't taken), and the blocks they landed in.
    */
-  async run({ onTokens, timeoutMs = 900_000 } = {}) {
+  async run({ onTokens, onProgress, timeoutMs = 900_000 } = {}) {
     const conn = this.llm.connection;
     const t0 = Date.now();
     let st = await this.read();
@@ -317,6 +319,7 @@ class StorySession {
         seen = st.tokens.length;
       }
       while (flight.length && !before(st, flight[0])) flight.shift();
+      if (onProgress) onProgress({ sent, writing: st.pos + 1 >= st.nPrompt });
     };
     // Plan again from where the chain is.
     const replan = () => {

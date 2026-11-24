@@ -136,6 +136,16 @@ function saveState(state) {
   }
 }
 
+// Live-only: how a line's work is going, about once a second. Viewers who connect later don't
+// need it, and kept in the backlog it would crowd out real lines; it has no id, so a reconnect
+// resumes from the last real event.
+function emitLive(ev) {
+  ev.t = Date.now() - feed.started;
+  if (RECORD) recorded.push(ev);
+  const line = `data: ${JSON.stringify(ev)}\n\n`;
+  for (const res of feed.clients) res.write(line);
+}
+
 function emit(ev) {
   ev.t = Date.now() - feed.started;
   ev.seq = ++feed.seq;
@@ -825,7 +835,13 @@ async function runChat() {
         const decoder = new TextDecoder("utf-8");
         let raw = "";
         let shown = "";
+        let workAt = 0;
         r = await story.run({
+          onProgress: ({ sent, writing }) => {
+            if (Date.now() - workAt < 1000) return;
+            workAt = Date.now();
+            emitLive({ type: "work", n, phase: writing ? "writing" : "reading", txs: steps + sent, again: attempt > 0 });
+          },
           onTokens: (ts) => {
             raw += decoder.decode(Buffer.concat(ts.map((t) => chain.model.vocab[t])), { stream: true });
             const { line: so } = chatLine(raw, kind, who.name, false);

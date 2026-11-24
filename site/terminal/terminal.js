@@ -126,11 +126,20 @@
         break;
       }
       case "retry": {
-        // The model's text for this turn cut to nothing; it's being written again.
+        // The model's text for this turn cut to nothing, or repeated a line: it's being written again.
         const t = turns.get(ev.n);
         if (!t) break;
         t.raw = "";
-        $(".l__body", t.el).textContent = "(rewriting)";
+        $(".l__body", t.el).textContent = "";
+        showWork(t, `Writing it again${t.txs ? ` · ${fmt(t.txs)} transactions on chain` : ""}`);
+        break;
+      }
+      case "work": {
+        // Live only: the line's work so far, until its words arrive and after.
+        const t = turns.get(ev.n);
+        if (!t) break;
+        t.txs = ev.txs;
+        showWork(t, `${ev.again ? "Writing it again" : ev.phase === "reading" ? "Reading the story so far" : "Writing"} · ${fmt(ev.txs)} transactions on chain`);
         break;
       }
       case "pass": {
@@ -139,6 +148,7 @@
         if (t) {
           const body = $(".l__body", t.el);
           body.classList.remove("thinking");
+          showWork(t, null);
           body.textContent = "Nothing to add this turn.";
           t.el.classList.add("l--pass");
           turns.delete(ev.n);
@@ -155,6 +165,7 @@
         if (!t) break;
         const body = $(".l__body", t.el);
         body.classList.remove("thinking");
+        showWork(t, null);
         body.textContent = t.kind === "speech" ? `"${ev.line}"` : ev.line;
         const meta = document.createElement("span");
         meta.className = "l__meta";
@@ -231,6 +242,7 @@
         if (t) {
           const body = $(".l__body", t.el);
           body.classList.remove("thinking");
+          showWork(t, null);
           body.textContent = "This turn didn't finish. It's being written again.";
           t.el.classList.add("l--pass");
           turns.delete(ev.n);
@@ -243,6 +255,22 @@
         break;
       }
     }
+  }
+
+  /** The quiet status under a line being worked out ("Reading the story so far · 214
+   *  transactions on chain"), or none. */
+  function showWork(t, text) {
+    let w = $(".l__work", t.el);
+    if (!text) {
+      if (w) keepScrolled(() => w.remove());
+      return;
+    }
+    if (!w) {
+      w = document.createElement("span");
+      w.className = "l__work";
+      keepScrolled(() => t.el.append(w));
+    }
+    w.textContent = text;
   }
 
   function showModel(model, chain) {
