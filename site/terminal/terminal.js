@@ -378,7 +378,8 @@
   // and the technical notes. Off by default; remembered on this device.
   const details = $("[data-details]");
   const setDetails = (on) => {
-    document.body.classList.toggle("show-details", on);
+    // Every line grows or shrinks at once: a reader following the newest line keeps following.
+    keepScrolled(() => document.body.classList.toggle("show-details", on));
     try { localStorage.setItem("terminal-details", on ? "1" : "0"); } catch (_) {}
   };
   if (details) {
