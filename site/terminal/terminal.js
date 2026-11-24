@@ -23,10 +23,43 @@
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
   const nameOf = (c, id) => (id === "narrator" ? "Narrator" : c ? c.name || cap(c.handle) : cap(id));
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  // Following the newest line: on until the reader scrolls up, and on again once they scroll
+  // back down to it. Only the reader's own scrolling changes it, so a glide in progress (which
+  // is briefly more than 80 px from the bottom) doesn't. New lines glide into view rather than
+  // jump (instantly, for anyone who asked their system for less motion).
+  let follow = true;
+  let readerAt = -1e9;
+  let gliding = 0;
+  const lessMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const reader = () => {
+    readerAt = performance.now();
+    cancelAnimationFrame(gliding);
+    gliding = 0;
+  };
+  for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) log.addEventListener(type, reader, { passive: true });
+  log.addEventListener("scroll", () => { if (performance.now() - readerAt < 1200) follow = nearBottom(); }, { passive: true });
+  // An ease-out over 380 ms to the bottom, aimed again each frame (text keeps arriving), and
+  // restarted from where it is when more comes; a reader's own scrolling stops it.
+  const glide = () => {
+    if (lessMotion) {
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
+    cancelAnimationFrame(gliding);
+    const from = log.scrollTop;
+    const start = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - start) / 380);
+      const to = log.scrollHeight - log.clientHeight;
+      log.scrollTop = from + (to - from) * (1 - (1 - k) ** 3);
+      gliding = k < 1 ? requestAnimationFrame(step) : 0;
+    };
+    gliding = requestAnimationFrame(step);
+  };
   const keepScrolled = (fn) => {
-    const stick = nearBottom();
+    const stick = follow || nearBottom();
     fn();
-    if (stick) log.scrollTop = log.scrollHeight;
+    if (stick) glide();
   };
 
   // A note in the log: "note" (shown), "note note--tech" (only with details on), "chapter".
@@ -260,9 +293,13 @@
   /** The quiet status under a line being worked out ("Reading the story so far · 214
    *  transactions on chain"), or none. */
   function showWork(t, text) {
-    let w = $(".l__work", t.el);
+    let w = $(".l__work:not(.is-gone)", t.el);
     if (!text) {
-      if (w) keepScrolled(() => w.remove());
+      // Folds away (CSS) rather than vanishing, so the story doesn't drop a row in one frame.
+      if (w) {
+        w.classList.add("is-gone");
+        setTimeout(() => w.remove(), 400);
+      }
       return;
     }
     if (!w) {
@@ -297,6 +334,7 @@
 
   function reset() {
     log.textContent = "";
+    follow = true;
     turns.clear();
     totals = { lines: 0, tokens: 0, slots: new Set() };
   }

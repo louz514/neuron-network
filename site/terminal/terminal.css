@@ -80,7 +80,8 @@ body { overflow: hidden; }
 .show-details .l__meta { display: block; }
 .l__meta a { color: var(--color-text-secondary); text-decoration-color: var(--color-border-strong); text-underline-offset: 2px; }
 .l__meta a:hover { color: var(--color-text-primary); }
-.l__work { grid-column: 2; margin-top: var(--space-1); font: 12px/1.6 var(--font-mono); color: var(--color-text-faint); }
+.l__work { grid-column: 2; margin-top: var(--space-1); max-height: 4em; overflow: hidden; font: 12px/1.6 var(--font-mono); color: var(--color-text-faint); transition: max-height 0.3s ease, margin-top 0.3s ease, opacity 0.2s ease; }
+.l__work.is-gone { max-height: 0; margin-top: 0; opacity: 0; }
 .thinking::after { content: ""; display: inline-block; width: 0.09em; height: 1em; margin-left: 0.12em; vertical-align: -0.14em; background: var(--color-accent); animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 @media (max-width: 560px) {
@@ -106,6 +107,7 @@ body { overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   .thinking::after, .pill.is-live i { animation: none; }
+  .l__work { transition: none; }
 }
 .l--pass .l__body { color: var(--color-text-faint); font-style: italic; }
 
