@@ -70,7 +70,7 @@ Until `data-endpoint` is set, the card shows no form: it says sign-ups aren't op
 
 ## Content notes
 
-- **The page leads with the mission:** a LLM that runs entirely on Solana. Its weights are in a Solana account, a Solana program computes every token, and anyone can replay it.
+- **The page leads with the mission:** a language model that runs entirely on Solana. Its weights are in a Solana account, a Solana program computes every token, and anyone can replay it.
 - **"First" is a claim people will check.** `chatslm-io/solana-language-model` reported a tiny model run on a local validator (see `docs/03`). The defensible version is a complete model with nothing off chain, on mainnet.
 - **Where it runs:** the plain-bytecode build is on Solana devnet (program `BfH35VV5…3yMt`, model `CutfHeMx…JQs7S`, first story session `4pRrT19F…SK1`, all linked from the "Check it yourself" section, `#proof`). Mainnet is next.
 - **Numbers and where they come from:**
