@@ -93,8 +93,11 @@ void main() { float a = vCol.a * uFace; o = vec4(vCol.rgb * a, a); }`;
   // the model plate: the weights texture, coloured, with a light running through it and the
   // cells' edges showing once they're big enough to see
   const PLATE_VS = `#version 300 es
-in vec2 aUv; uniform mat4 uVP; uniform vec2 uSize; out vec2 vUv;
-void main() { vUv = aUv; gl_Position = uVP * vec4((aUv.x - 0.5) * uSize.x, (0.5 - aUv.y) * uSize.y, 0.0, 1.0); }`;
+in vec2 aUv; uniform mat4 uVP; uniform vec2 uSize; uniform float uZ, uFlip; out vec2 vUv;
+void main() {
+  gl_Position = uVP * vec4((aUv.x - 0.5) * uSize.x, (0.5 - aUv.y) * uSize.y, uZ, 1.0);
+  vUv = uFlip > 0.5 ? vec2(1.0 - aUv.x, aUv.y) : aUv;   // the far face reads the right way round
+}`;
   const PLATE_FS = `#version 300 es
 precision highp float;
 in vec2 vUv; uniform sampler2D uTex; uniform vec2 uTexSize, uClip; uniform float uSweep, uSweepAmp, uAlpha; out vec4 o;
@@ -391,6 +394,7 @@ void main() {
   // 3: the plate. The patch the last level zooms to: layer 1's query weights, inputs 0-7 x
   // outputs 0-11 (atlas pixels x 142-153, y 0-7).
   const PW = 1, PH = PW * (TH / TW);
+  const SLAB = 0.08;   // the slab's depth at the plate's scale (a transaction is 0.012 deep and 0.15 wide)
   const patch = { x0: 142, y0: 0, w: 12, h: 8 };
 
   let L = 0, Lv = 0, prev = 0, raf = 0, visible = false, plateDim = 1, stepVis = [1, 0, 0, 0, 0], spinYaw = 0, lineIn = [0, 1, 1, 0, 0];
@@ -486,18 +490,34 @@ void main() {
         out.boxes.push({ c: slabPos(i), s: 1, col: col.map((x) => x * g), scale: [SW, SH, 0.012], a: 1 });
       }
     } else {
-      // the transaction's face: the model's numbers; zoom to the patch until cells are big
+      // The transaction's face: the model's numbers. The camera holds on it while step 4 reads,
+      // swings half way round the slab (rising a little and easing back so the whole of it stays
+      // in view), and dives into the patch of numbers from the far side. The far side shows the
+      // numbers the right way round, so the patch lands under the grid of values exactly as it
+      // would from the front.
+      const f = clamp(L - lvl), sm = (a, b, x) => { const q = clamp((x - a) / (b - a)); return q * q * (3 - 2 * q); };
       const start = fillDist(PW / 2 * 1.04, PH / 2 * 1.04, aspect);
       const px = (patch.x0 + patch.w / 2) / TW, py = (patch.y0 + patch.h / 2) / TH;
-      const tp = [(px - 0.5) * PW, (0.5 - py) * PH, 0];
+      const tpBack = [-(px - 0.5) * PW, (0.5 - py) * PH, -SLAB];   // the patch, on the far face
       const end = fillDist((patch.w / TW) * PW / 2 / 0.58, (patch.h / TH) * PH / 2 / 0.58, aspect);
-      const dist = start * Math.pow(end / start, u);
-      const look0 = lerp3([0, 0, 0], tp, u);
-      const eye = [look0[0], look0[1], look0[2] + dist];
+      const k = ease(clamp((f - 0.15) / 0.47));   // the half turn
+      const z = ease(clamp((f - 0.58) / 0.42));   // the dive
+      const yaw = Math.PI * k, el = 0.22 * Math.sin(Math.PI * k);
+      const base = start * (1 - 0.05 * sm(0, 0.15, f));   // a slight push in while step 4 reads
+      const dist = base * (1 + 0.2 * Math.sin(Math.PI * k)) * Math.pow(end / base, z);
+      const look0 = lerp3([0, 0, -SLAB * k], tpBack, z);
+      const dir = [Math.sin(yaw) * Math.cos(el), Math.sin(el), Math.cos(yaw) * Math.cos(el)];
+      const eye = [look0[0] + dir[0] * dist, look0[1] + dir[1] * dist, look0[2] + dir[2] * dist];
       out.vp = mul(proj(aspect, dist * 0.01, dist * 10), look(eye, look0, [0, 1, 0]));
-      // the light sweep reads across the whole plate; zoomed in it would cover the screen and
-      // strobe, so it fades out as the camera closes in
-      out.plate = { alpha: plateDim, sweep: ((t * 0.18) % 1.3) - 0.15, sweepAmp: 1 - clamp((u - 0.12) / 0.3) };
+      out.look = look0;
+      // the slab's body shows only while it turns (face on, it is just the face, as before)
+      const body = Math.sin(Math.PI * Math.min(1, k * 1.15)) * (1 - z);
+      if (body > 0.002) out.slab = { c: [0, 0, -SLAB / 2], s: 1, col: PINK.map((x) => x * 0.3), scale: [PW, PH, SLAB], a: body };
+      // the face toward the camera (only one: the light adds up, so both would show through);
+      // the light sweep reads across the whole plate, but fades before the dive, where it would
+      // cover the screen and strobe
+      const back = eye[2] < -SLAB / 2;
+      out.plate = { alpha: plateDim, sweep: ((t * 0.18) % 1.3) - 0.15, sweepAmp: 1 - sm(0.5, 0.66, f), flip: back ? 1 : 0, z: back ? -SLAB : 0 };
     }
     return out;
   }
@@ -539,8 +559,9 @@ void main() {
     const p = clamp((64 - r.top) / Math.max(1, run));
     // scroll -> zoom level, paced so a steady scroll gives steady motion: each stretch gets scroll
     // in proportion to how much the picture changes over it (measured frame by frame), with a
-    // hold only on the landing and for reading the math at the end
-    const KEY = [[0.0,  0],  [0.0435,  0],  [0.1259,  0.1148],  [0.188,  0.2295],  [0.2096,  0.3],  [0.21401,  0.3188],  [0.21842,  0.3404],  [0.22283,  0.3626],  [0.22723,  0.3835],  [0.23164,  0.4012],  [0.23605,  0.4159],  [0.24046,  0.4291],  [0.24486,  0.4411],  [0.24927,  0.4526],  [0.25368,  0.4638],  [0.25808,  0.4754],  [0.26249,  0.4876],  [0.2669,  0.5011],  [0.27131,  0.5157],  [0.27571,  0.5313],  [0.28012,  0.5475],  [0.28453,  0.5643],  [0.28894,  0.5813],  [0.29334,  0.5984],  [0.29775,  0.6153],  [0.30216,  0.632],  [0.30657,  0.6481],  [0.31097,  0.6635],  [0.31538,  0.6778],  [0.31979,  0.6911],  [0.3242,  0.704],  [0.3286,  0.7166],  [0.33301,  0.7293],  [0.33742,  0.7426],  [0.34183,  0.7567],  [0.34623,  0.7719],  [0.35064,  0.7887],  [0.35505,  0.8073],  [0.35946,  0.8265],  [0.36386,  0.8468],  [0.36827,  0.8693],  [0.37268,  0.8949],  [0.37709,  0.9246],  [0.38149,  0.9593],  [0.3859,  1.0],  [0.393,  1.1191],  [0.4044,  1.245],  [0.4088,  1.2799],  [0.4423,  1.4076],  [0.5019,  1.5802],  [0.5108,  1.6031],  [0.5241,  1.6488],  [0.5342,  1.6945],  [0.5406,  1.7174],  [0.5456,  1.7402],  [0.5588,  1.833],  [0.5625,  1.8793],  [0.5641,  1.9135],  [0.5717,  1.9916],  [0.5758,  2.0833],  [0.5781,  2.1204],  [0.6041,  2.3495],  [0.6586,  2.7491],  [0.6689,  2.8501],  [0.672,  2.8915],  [0.6735,  2.9482],  [0.6761,  2.9911],  [0.6772,  3.0],  [0.6852,  3.1953],  [0.6933,  3.2539],  [0.7014,  3.2984],  [0.7094,  3.336],  [0.7175,  3.3691],  [0.7256,  3.3989],  [0.7337,  3.4259],  [0.7417,  3.4507],  [0.7498,  3.4736],  [0.7579,  3.4946],  [0.7659,  3.5148],  [0.774,  3.5365],  [0.7821,  3.5599],  [0.7902,  3.585],  [0.7982,  3.6123],  [0.8063,  3.6418],  [0.8144,  3.6742],  [0.8224,  3.7101],  [0.8305,  3.751],  [0.8386,  3.8],  [0.8448,  3.8333],  [0.851,  3.8667],  [0.8572,  3.9],  [0.8634,  3.9333],  [0.8696,  3.9667],  [0.8758,  4.0],  [1,  4]];
+    // hold only on the landing and for reading the math at the end. The last level (the model's
+    // numbers: a hold, a half turn round the slab, a dive) runs evenly; its own easing paces it.
+    const KEY = [[0.0,  0],  [0.0435,  0],  [0.1259,  0.1148],  [0.188,  0.2295],  [0.2096,  0.3],  [0.21401,  0.3188],  [0.21842,  0.3404],  [0.22283,  0.3626],  [0.22723,  0.3835],  [0.23164,  0.4012],  [0.23605,  0.4159],  [0.24046,  0.4291],  [0.24486,  0.4411],  [0.24927,  0.4526],  [0.25368,  0.4638],  [0.25808,  0.4754],  [0.26249,  0.4876],  [0.2669,  0.5011],  [0.27131,  0.5157],  [0.27571,  0.5313],  [0.28012,  0.5475],  [0.28453,  0.5643],  [0.28894,  0.5813],  [0.29334,  0.5984],  [0.29775,  0.6153],  [0.30216,  0.632],  [0.30657,  0.6481],  [0.31097,  0.6635],  [0.31538,  0.6778],  [0.31979,  0.6911],  [0.3242,  0.704],  [0.3286,  0.7166],  [0.33301,  0.7293],  [0.33742,  0.7426],  [0.34183,  0.7567],  [0.34623,  0.7719],  [0.35064,  0.7887],  [0.35505,  0.8073],  [0.35946,  0.8265],  [0.36386,  0.8468],  [0.36827,  0.8693],  [0.37268,  0.8949],  [0.37709,  0.9246],  [0.38149,  0.9593],  [0.3859,  1.0],  [0.393,  1.1191],  [0.4044,  1.245],  [0.4088,  1.2799],  [0.4423,  1.4076],  [0.5019,  1.5802],  [0.5108,  1.6031],  [0.5241,  1.6488],  [0.5342,  1.6945],  [0.5406,  1.7174],  [0.5456,  1.7402],  [0.5588,  1.833],  [0.5625,  1.8793],  [0.5641,  1.9135],  [0.5717,  1.9916],  [0.5758,  2.0833],  [0.5781,  2.1204],  [0.6041,  2.3495],  [0.6586,  2.7491],  [0.6689,  2.8501],  [0.672,  2.8915],  [0.6735,  2.9482],  [0.6761,  2.9911],  [0.6772,  3.0],  [0.8758,  4.0],  [1,  4]];
     let target = 4;
     for (let i = 1; i < KEY.length; i++) if (p <= KEY[i][0]) { const [p0, l0] = KEY[i - 1], [p1, l1] = KEY[i]; target = lerp(l0, l1, (p - p0) / Math.max(1e-6, p1 - p0)); break; }
     // a critically damped spring: the zoom accelerates and settles softly, however the page scrolls
@@ -640,6 +661,7 @@ void main() {
       const x0 = lvl === 0 ? 0.48 : 0.72;   // the block's transactions show as soon as its walls clear
       const kx = frac > x0 && lvl < 2 ? ease((frac - x0) / (1 - x0)) : 0;
       const keep = lvl === 1 ? 1 - kx : 1;
+      if (S.slab) drawBoxes(S.vp, [S.slab], 0.12);   // the slab's body, while it turns
       if (S.plate) drawPlate(S.vp, S.plate);
       else drawBoxes(S.vp, keep < 1 ? S.boxes.map((b) => ({ ...b, col: b.col.map((x) => x * keep) })) : S.boxes, (lvl === 0 ? 0.05 : 0.12) * keep);
       if (lvl === 0) drawCloud("blocks", S.vp, S.eye, { k: 3.5, size: 0.034, alpha: 1 - clamp((S.u - 0.5) / 0.3), t, near: S.dist * 0.05, expand: 1, wave: S.wave, iso: S.iso });
@@ -749,10 +771,7 @@ void main() {
     const ours = slabPos(OURS[0]), oursFace = [ours[0], ours[1], 0.006];
     if (shown === 2 && lvl === 0) return (S.next && project(S.next.vp, oursFace)) || project(S.vp, cellPos(TARGET));   // as the next view draws it
     if ((shown === 2 || shown === 3) && lvl === 1) return project(S.vp, oursFace);
-    if (shown === 3 && lvl === 2) {                                        // the model's numbers, where the camera is heading
-      const px = (patch.x0 + patch.w / 2) / TW, py = (patch.y0 + patch.h / 2) / TH, u = ease(clamp(Lc - 3));
-      return project(S.vp, [(px - 0.5) * PW * u, (0.5 - py) * PH * u, 0]);
-    }
+    if (shown === 3 && lvl === 2) return S.look ? project(S.vp, S.look) : null;   // the model's numbers, where the camera is looking
     return null;
   }
   function pointer(now, S, shown, Lc) {
@@ -801,9 +820,10 @@ void main() {
     const lin = Math.min(sv, lineEased[st], dw ? sm01(clamp((Lc - dw[0]) / dw[1])) : 1);
     // a step's line pulls back along its arc into the words as the scene moves on (the nucleus
     // gathering and bursting; the camera leaving the chain for the lit block; the numbers filling
-    // the transaction as the camera closes in; the camera reaching the numbers), and its marker
-    // fades, so what happens next plays clear of it; scrolling back draws it out again
-    const RETRACT = [[0.44, 0.12], [1.44, 0.14], [2.38, 0.2], [3.68, 0.14]];
+    // the transaction as the camera closes in; the camera starting its half turn round the
+    // numbers), and its marker fades, so what happens next plays clear of it; scrolling back
+    // draws it out again
+    const RETRACT = [[0.44, 0.12], [1.44, 0.14], [2.38, 0.2], [3.12, 0.1]];
     const rw = RETRACT[st];
     const retract = rw ? sm01(clamp((Lc - rw[0]) / rw[1])) : 0;
     const want = hold ? 0 : sm01(clamp((lin - 0.15) / 0.85)) * (1 - retract);
@@ -845,6 +865,8 @@ void main() {
     gl.uniform1f(plateP.u.uSweep, pl.sweep);
     gl.uniform1f(plateP.u.uSweepAmp, pl.sweepAmp ?? 1);
     gl.uniform1f(plateP.u.uAlpha, pl.alpha);
+    gl.uniform1f(plateP.u.uZ, pl.z ?? 0);
+    gl.uniform1f(plateP.u.uFlip, pl.flip ?? 0);
     const cx = (1 - VIEW.f) * canvas.width;   // where the subject's side of the screen starts
     gl.uniform2f(plateP.u.uClip, VIEW.f < 1 ? cx * 1.06 : -2, VIEW.f < 1 ? cx * 1.24 : -1);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(plateP.u.uTex, 0);
