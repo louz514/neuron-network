@@ -735,10 +735,8 @@ void main() {
     // in canvas pixels; null if there's nothing to point at
     if (shown === 4) return "math";
     const lvl = Lc < 1 ? -1 : Math.min(2, Math.floor(Lc - 1));
-    const eye = S.eye || [0, 0, 1];
     if (shown === 0) return project(S.vp, [0, 0, 0]);                    // the nucleus (on the origin)
-    if (shown === 1 && lvl <= 0)                                           // the cube's nearest vertical edge
-      return project(S.vp, [Math.sign(eye[0] || 1) * 2.39, 0, Math.sign(eye[2] || 1) * 2.39]);
+    if (shown === 1 && lvl <= 0) return project(S.vp, cellPos(TARGET));    // the lit block, the one the camera flies to next
     if (shown === 2 && lvl === 0) {                                        // the block, then what's inside it
       // during the cross-fade, move with it: from the block in this view to the transactions in the next
       const blk = project(S.vp, cellPos(TARGET));
@@ -788,9 +786,15 @@ void main() {
     } else lastTx = null;
     if (shown !== ptrShown) { ptrShown = shown; ptrNum.textContent = String(shown + 1); }
     const sv = stepVis[shown] || 0;
-    const draw = sm01(clamp((sv - 0.15) / 0.85));   // the line draws out of the words with the step
+    // a step's line pulls back along its arc into the words as the scene moves on (the nucleus
+    // gathering and bursting; the camera leaving the chain for the lit block), and its marker
+    // fades, so what happens next plays clear of it; scrolling back draws it out again
+    const RETRACT = [[0.44, 0.12], [1.44, 0.14]];
+    const rw = RETRACT[shown];
+    const retract = rw ? sm01(clamp((Lc - rw[0]) / rw[1])) : 0;
+    const draw = sm01(clamp((sv - 0.15) / 0.85)) * (1 - retract);   // the line draws out of the words with the step
     for (const pp of ptrPaths) pp.style.strokeDashoffset = String(1 - draw);
-    ptrMark.style.opacity = String(sm01(clamp((sv - 0.55) / 0.45)));
+    ptrMark.style.opacity = String(sm01(clamp((sv - 0.55) / 0.45)) * (1 - retract));
     ptrStart.style.opacity = String(sm01(clamp(sv / 0.4)));
     ptr.style.opacity = String(inside && vis > 0.05 ? vis : 0);
     if (mx === null) return;
