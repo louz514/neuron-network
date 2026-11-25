@@ -737,19 +737,12 @@ void main() {
     const lvl = Lc < 1 ? -1 : Math.min(2, Math.floor(Lc - 1));
     if (shown === 0) return project(S.vp, [0, 0, 0]);                    // the nucleus (on the origin)
     if (shown === 1 && lvl <= 0) return project(S.vp, cellPos(TARGET));    // the lit block, the one the camera flies to next
-    if (shown === 2 && lvl === 0) {                                        // the block, then what's inside it
-      // during the cross-fade, move with it: from the block in this view to the transactions in the next
-      const blk = project(S.vp, cellPos(TARGET));
-      if (!S.next || !blk) return blk;
-      const a = slabPos(OURS[0]), b = slabPos(OURS[1]), tr = project(S.next.vp, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0.006]);
-      if (!tr) return blk;
-      const q = clamp((S.nextK - 0.02) / 0.28), w = q * q * (3 - 2 * q);
-      return [blk[0] + (tr[0] - blk[0]) * w, blk[1] + (tr[1] - blk[1]) * w];
-    }
-    if ((shown === 2 || shown === 3) && lvl === 1) {                       // the model's transactions
-      const a = slabPos(OURS[0]), b = slabPos(OURS[1]);
-      return project(S.vp, shown === 2 ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, 0.006] : [a[0], a[1], 0.006]);
-    }
+    // Steps 3 and 4: the left one of the model's two transactions, the one the camera flies into.
+    // It holds still on screen from the moment it fades in until step 4 hands over to the numbers,
+    // so the line draws to it and pulls back from it without chasing a moving point.
+    const ours = slabPos(OURS[0]), oursFace = [ours[0], ours[1], 0.006];
+    if (shown === 2 && lvl === 0) return (S.next && project(S.next.vp, oursFace)) || project(S.vp, cellPos(TARGET));   // as the next view draws it
+    if ((shown === 2 || shown === 3) && lvl === 1) return project(S.vp, oursFace);
     if (shown === 3 && lvl === 2) {                                        // the model's numbers, where the camera is heading
       const px = (patch.x0 + patch.w / 2) / TW, py = (patch.y0 + patch.h / 2) / TH, u = ease(clamp(Lc - 3));
       return project(S.vp, [(px - 0.5) * PW * u, (0.5 - py) * PH * u, 0]);
@@ -787,9 +780,11 @@ void main() {
     if (shown !== ptrShown) { ptrShown = shown; ptrNum.textContent = String(shown + 1); }
     const sv = stepVis[shown] || 0;
     // a step's line pulls back along its arc into the words as the scene moves on (the nucleus
-    // gathering and bursting; the camera leaving the chain for the lit block), and its marker
-    // fades, so what happens next plays clear of it; scrolling back draws it out again
-    const RETRACT = [[0.44, 0.12], [1.44, 0.14]];
+    // gathering and bursting; the camera leaving the chain for the lit block; the numbers filling
+    // the transaction as the camera closes in), and its marker fades, so what happens next plays
+    // clear of it; scrolling back draws it out again. Step 3's runs over about the same stretch of
+    // scrolling as its line took to draw, so it leaves as gently as it came.
+    const RETRACT = [[0.44, 0.12], [1.44, 0.14], [2.38, 0.2]];
     const rw = RETRACT[shown];
     const retract = rw ? sm01(clamp((Lc - rw[0]) / rw[1])) : 0;
     const draw = sm01(clamp((sv - 0.15) / 0.85)) * (1 - retract);   // the line draws out of the words with the step
