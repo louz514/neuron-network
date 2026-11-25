@@ -393,7 +393,7 @@ void main() {
   const PW = 1, PH = PW * (TH / TW);
   const patch = { x0: 142, y0: 0, w: 12, h: 8 };
 
-  let L = 0, Lv = 0, prev = 0, raf = 0, visible = false, plateDim = 1, stepVis = [1, 0, 0, 0, 0], spinYaw = 0;
+  let L = 0, Lv = 0, prev = 0, raf = 0, visible = false, plateDim = 1, stepVis = [1, 0, 0, 0, 0], spinYaw = 0, lineIn = [0, 1, 1, 0, 0];
   let asmStart = 0, pulseStart = -1e9, lastFire = 0, dragging = false, lx = 0, ly = 0, lt = 0;
   const html = document.documentElement;
   const heroText = section.querySelector("[data-journey-hero]"), stepsText = section.querySelector("[data-journey-steps]"), hint = section.querySelector("[data-zoom-hint]");
@@ -697,6 +697,12 @@ void main() {
       else hud.textContent = hudText;
       hud._shown = shown;
     }
+    // Steps 1, 4 and 5 draw their lines with the scroll itself rather than the zoom: step 1's words
+    // come in before the zoom starts (over 0.032–0.060, below), step 4's where the zoom races
+    // through the transaction's face, and step 5's as it ends, where the scene holds for the math.
+    lineIn[0] = clamp((p * 0.80535 - 0.05) / 0.022);
+    lineIn[3] = clamp((p - 0.648) / 0.028);
+    lineIn[4] = clamp((p - 0.858) / 0.025);
     pointer(now, S, shown, Lc);
     mathEl.classList.toggle("is-on", mathOn);
     plateDim += ((mathOn ? 0.25 : 1) - plateDim) * 0.08;   // the cells step back for the numbers
@@ -723,7 +729,7 @@ void main() {
   ptr.innerHTML = `<path class="zp-halo" pathLength="1"/><path class="zp-line" pathLength="1"/><circle class="zp-start" r="2.5"/><g class="zp-marker"><circle class="zp-pulse" r="9"/><circle class="zp-ring" r="9"/><circle class="zp-dot" r="2.5"/><g class="zp-badge" transform="translate(17 -17)"><circle r="10"/><text>1</text></g></g>`;
   pin.append(ptr);
   const ptrPaths = [...ptr.querySelectorAll("path")], ptrStart = ptr.querySelector(".zp-start"), ptrMark = ptr.querySelector(".zp-marker"), ptrNum = ptr.querySelector("text");
-  let ptrShown = -1, mx = null, my = null, ptrPrev = 0, offX = 0, offY = 0, lastTx = null, lastTy = null;
+  let ptrShown = -1, mx = null, my = null, ptrPrev = 0, offX = 0, offY = 0, lastTx = null, lastTy = null, lineEased = [0, 1, 1, 0, 0], lineStep = -1, lineAmt = 0, ptrInside = false;
   const sm01 = (q) => q * q * (3 - 2 * q);
   const project = (vp, q) => {
     const x = vp[0] * q[0] + vp[4] * q[1] + vp[8] * q[2] + vp[12], y = vp[1] * q[0] + vp[5] * q[1] + vp[9] * q[2] + vp[13];
@@ -752,46 +758,63 @@ void main() {
   function pointer(now, S, shown, Lc) {
     const pr = pin.getBoundingClientRect(), cr = canvas.getBoundingClientRect();
     const vis = stepsText ? parseFloat(stepsText.style.opacity || "0") : 1;
-    const li = levels[shown];
-    let a = S.vp || shown === 4 ? anchorFor(S, shown, Lc) : null, tx, ty;
-    if (a === "math") {   // the lit column (or, where the grid is hidden, the equation)
-      const cells = mathEl.querySelectorAll(".zm-grid .is-col");
-      let r = cells.length ? cells[Math.floor(cells.length / 2)].getBoundingClientRect() : null;
-      let side = false;
-      if (!r || !r.width) { const e = mathEl.querySelector(".zm-eq"); r = e && e.getBoundingClientRect(); side = true; }
-      // on the lit column; or, where the grid is hidden, just above the equation's box
-      if (r && r.width) { tx = r.left + r.width / 2 - pr.left; ty = side ? r.top - 22 - pr.top : r.top + r.height / 2 - pr.top; } else a = null;
-    } else if (a) { tx = a[0] + cr.left - pr.left; ty = a[1] + cr.top - pr.top; }
-    const inside = a && tx > cr.left - pr.left + 8 && tx < cr.right - pr.left - 8 && ty > cr.top - pr.top + 8 && ty < cr.bottom - pr.top - 8;
     const dt = ptrPrev ? Math.min(0.05, (now - ptrPrev) / 1000) : 1;
     ptrPrev = now;
-    // The marker sits exactly on its target, so it moves with the image. Only when the target
-    // itself changes (a new step, or the view handing over) does it glide there from where it was,
-    // settling in about half a second.
-    if (inside) {
-      if (mx === null) { mx = tx; my = ty; }
-      if (shown !== ptrShown) { offX = 0; offY = 0; }   // a new step: it starts on its target (it's faded out at the switch)
-      else if (lastTx !== null && Math.hypot(tx - lastTx, ty - lastTy) > 40) { offX = mx - tx; offY = my - ty; }   // the view handed over: glide
-      const k = Math.exp(-dt * 7.5);
-      offX *= k; offY *= k;
-      mx = tx + offX; my = ty + offY;
-      lastTx = tx; lastTy = ty;
-    } else lastTx = null;
-    if (shown !== ptrShown) { ptrShown = shown; ptrNum.textContent = String(shown + 1); }
-    const sv = stepVis[shown] || 0;
+    // One step's line is on screen at a time. When the page moves on faster than the line can
+    // pull back, the next step's line waits until it has, and meanwhile the marker stays put.
+    const hold = lineStep >= 0 && lineStep !== shown && lineAmt > 0.01;
+    if (!hold) lineStep = shown;
+    const st = lineStep, li = levels[st];
+    if (!hold) {
+      let a = S.vp || st === 4 ? anchorFor(S, st, Lc) : null, tx, ty;
+      if (a === "math") {   // the lit column (or, where the grid is hidden, the equation)
+        const cells = mathEl.querySelectorAll(".zm-grid .is-col");
+        let r = cells.length ? cells[Math.floor(cells.length / 2)].getBoundingClientRect() : null;
+        let side = false;
+        if (!r || !r.width) { const e = mathEl.querySelector(".zm-eq"); r = e && e.getBoundingClientRect(); side = true; }
+        // on the lit column; or, where the grid is hidden, just above the equation's box
+        if (r && r.width) { tx = r.left + r.width / 2 - pr.left; ty = side ? r.top - 22 - pr.top : r.top + r.height / 2 - pr.top; } else a = null;
+      } else if (a) { tx = a[0] + cr.left - pr.left; ty = a[1] + cr.top - pr.top; }
+      ptrInside = !!a && tx > cr.left - pr.left + 8 && tx < cr.right - pr.left - 8 && ty > cr.top - pr.top + 8 && ty < cr.bottom - pr.top - 8;
+      // The marker sits exactly on its target, so it moves with the image. Only when the target
+      // itself changes (a new step, or the view handing over) does it glide there from where it was,
+      // settling in about half a second.
+      if (ptrInside) {
+        if (mx === null) { mx = tx; my = ty; }
+        if (st !== ptrShown) { offX = 0; offY = 0; }   // a new step: it starts on its target (its line has pulled back)
+        else if (lastTx !== null && Math.hypot(tx - lastTx, ty - lastTy) > 40) { offX = mx - tx; offY = my - ty; }   // the view handed over: glide
+        const k = Math.exp(-dt * 7.5);
+        offX *= k; offY *= k;
+        mx = tx + offX; my = ty + offY;
+        lastTx = tx; lastTy = ty;
+      } else lastTx = null;
+    }
+    if (st !== ptrShown) { ptrShown = st; ptrNum.textContent = String(st + 1); }
+    const sv = stepVis[st] || 0;
+    // Every line draws out of its step's words and pulls back into them, never popping in or out,
+    // each over about the same stretch of scrolling (roughly a second at a steady pace). Steps 2
+    // and 3 draw with the zoom, over a little more of it than their words take to arrive; steps
+    // 1, 4 and 5 draw with the scroll (lineIn), eased after it so a jump of the page still draws them.
+    lineEased[st] += (lineIn[st] - lineEased[st]) * (1 - Math.exp(-dt * 7.5));
+    const DRAW = [null, [0.6, 0.13], [1.62, 0.16], null, null];
+    const dw = DRAW[st];
+    const lin = Math.min(sv, lineEased[st], dw ? sm01(clamp((Lc - dw[0]) / dw[1])) : 1);
     // a step's line pulls back along its arc into the words as the scene moves on (the nucleus
     // gathering and bursting; the camera leaving the chain for the lit block; the numbers filling
-    // the transaction as the camera closes in), and its marker fades, so what happens next plays
-    // clear of it; scrolling back draws it out again. Step 3's runs over about the same stretch of
-    // scrolling as its line took to draw, so it leaves as gently as it came.
-    const RETRACT = [[0.44, 0.12], [1.44, 0.14], [2.38, 0.2]];
-    const rw = RETRACT[shown];
+    // the transaction as the camera closes in; the camera reaching the numbers), and its marker
+    // fades, so what happens next plays clear of it; scrolling back draws it out again
+    const RETRACT = [[0.44, 0.12], [1.44, 0.14], [2.38, 0.2], [3.68, 0.14]];
+    const rw = RETRACT[st];
     const retract = rw ? sm01(clamp((Lc - rw[0]) / rw[1])) : 0;
-    const draw = sm01(clamp((sv - 0.15) / 0.85)) * (1 - retract);   // the line draws out of the words with the step
-    for (const pp of ptrPaths) pp.style.strokeDashoffset = String(1 - draw);
-    ptrMark.style.opacity = String(sm01(clamp((sv - 0.55) / 0.45)) * (1 - retract));
-    ptrStart.style.opacity = String(sm01(clamp(sv / 0.4)));
-    ptr.style.opacity = String(inside && vis > 0.05 ? vis : 0);
+    const want = hold ? 0 : sm01(clamp((lin - 0.15) / 0.85)) * (1 - retract);
+    // the line follows the scroll, but never draws or pulls back faster than a whole line in
+    // about half a second, so even a flick of the page shows it flowing
+    const most = 2.2 * Math.min(dt, 0.05);
+    lineAmt += clamp(want - lineAmt, -most, most);
+    for (const pp of ptrPaths) pp.style.strokeDashoffset = String(1 - lineAmt);
+    ptrMark.style.opacity = String(sm01(clamp((lineAmt - 0.46) / 0.54)));   // the marker shows once the line is about halfway there
+    ptrStart.style.opacity = String(hold ? sm01(clamp(lineAmt / 0.1)) : sm01(clamp(lin / 0.4)));
+    ptr.style.opacity = String(ptrInside && vis > 0.05 ? vis : 0);
     if (mx === null) return;
     ptrMark.setAttribute("transform", `translate(${mx.toFixed(1)} ${my.toFixed(1)})`);
     // the line: starts where the label's words end and arcs out to the marker
