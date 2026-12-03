@@ -250,11 +250,16 @@ async function chainMismatch(work, programSo, models) {
  * and `[settlement]` (checkpoints posted to Solana) sections, as given. Without `settlement`
  * the node runs `--no-settlement`.
  *
+ * `postQuantumKeys` asks the node for post-quantum keys (`[upgrades]`): a new chain has them
+ * from genesis, and a kept chain takes them on from its next block and keeps them for good,
+ * whatever later runs ask for. `postQuantumFrom` in the result is the slot they start at
+ * (null: this chain has none).
+ *
  * Returns the RPC url and connection, the payer, the program, the models' addresses, whether
  * the chain is new (`fresh`, and why), and `stop()` / `done` to shut the node down: it saves a
  * snapshot on the way out (with `storage`), so wait for `done`.
  */
-async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null, models = [], keep = false, storage = null, settlement = null }) {
+async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = null, corsOrigins = [], txHistorySlots = null, models = [], keep = false, storage = null, settlement = null, postQuantumKeys = false }) {
   for (const [f, how] of [
     [NODE_BIN, "cargo build --release --manifest-path rollup/Cargo.toml -p neuron-node"],
     [programSo, "npm run llm:build-programs"],
@@ -296,6 +301,8 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
     ...(txHistorySlots ? { tx_history_slots: txHistorySlots } : {}),
     ...(storage ? { storage } : {}),
     ...(settlement ? { settlement } : {}),
+    // Only when asked for: a neuron-node from before upgrades doesn't know the section.
+    ...(postQuantumKeys ? { upgrades: { post_quantum_keys: true } } : {}),
     genesis: {
       accounts: [
         { keypair: path.join(work, "payer.json"), lamports: 100_000 * LAMPORTS_PER_SOL },
@@ -344,9 +351,12 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
     if (i > limit) throw new Error("neuron-node did not start");
     await sleep(100);
   }
+  // Read once the node is up: it has written an upgrade's first slot there by now.
   const genesis = JSON.parse(fs.readFileSync(path.join(work, "data", "genesis.json"), "utf8"));
+  const from = genesis.upgrades ? genesis.upgrades.post_quantum_keys : null;
+  const postQuantumFrom = from === undefined ? null : from;
   // `done` resolves once the node process has exited (after `stop()`, or a crash).
-  return { url, connection, payer, program, models: modelAddresses, genesis, fresh, reason: fresh ? reason : null, stop, done, isRunning: () => !exited };
+  return { url, connection, payer, program, models: modelAddresses, genesis, postQuantumFrom, fresh, reason: fresh ? reason : null, stop, done, isRunning: () => !exited };
 }
 
 class Llm {

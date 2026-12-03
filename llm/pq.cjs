@@ -21,6 +21,7 @@ const fs = require("fs");
 const { PublicKey, SystemProgram, TransactionInstruction } = require("@solana/web3.js");
 
 const PROGRAM_ID = new PublicKey("NeuronPostQuantumKeys1111111111111111111111");
+const NATIVE_LOADER = new PublicKey("NativeLoader1111111111111111111111111111111");
 const RECORD_SEED = "pq";
 const SCHEME_ML_DSA_44 = 1;
 const PUBLIC_KEY_LEN = 1312;
@@ -112,9 +113,14 @@ async function readRecord(connection, owner, commitment = "processed") {
   };
 }
 
-/** Whether the chain at `connection` has post-quantum keys switched on. */
+/**
+ * Whether the chain at `connection` has post-quantum keys switched on: the program is there.
+ * Lamports alone don't count. Before the switch the address is an ordinary one that anyone
+ * can pay.
+ */
 async function isActive(connection) {
-  return (await connection.getAccountInfo(PROGRAM_ID, "processed")) !== null;
+  const a = await connection.getAccountInfo(PROGRAM_ID, "processed");
+  return a !== null && a.executable && a.owner.equals(NATIVE_LOADER);
 }
 
 const ix = (keys, data) => new TransactionInstruction({ programId: PROGRAM_ID, keys, data });
@@ -139,17 +145,24 @@ function attestIx(signer, key) {
  */
 async function registerIxs(connection, payer, owner, key) {
   const record = await recordAddress(owner);
+  const rent = await connection.getMinimumBalanceForRentExemption(RECORD_SIZE);
+  const there = await connection.getAccountInfo(record, "processed");
+  const register = ix(recordAndOwner(record, owner), Buffer.concat([Buffer.from([TAG.register, key.scheme]), key.publicKey]));
+  if (!there) {
+    return [SystemProgram.createAccountWithSeed({ fromPubkey: payer, newAccountPubkey: record, basePubkey: owner, seed: RECORD_SEED, lamports: rent, space: RECORD_SIZE, programId: PROGRAM_ID }), register];
+  }
+  if (there.owner.equals(PROGRAM_ID)) {
+    // The record was made and never filled (an earlier run stopped in between).
+    if (there.data.length !== RECORD_SIZE || there.data[0] !== 0) throw new Error(`pq: ${owner.toBase58()} already has a record`);
+    return [register];
+  }
+  // Someone sent lamports to the record's address, where anyone can: creating an account
+  // there would fail, so top it up and make it the record in place. Only `owner` can.
+  if (!there.owner.equals(SystemProgram.programId) || there.data.length !== 0) throw new Error(`pq: the record address of ${owner.toBase58()} is taken`);
   return [
-    SystemProgram.createAccountWithSeed({
-      fromPubkey: payer,
-      newAccountPubkey: record,
-      basePubkey: owner,
-      seed: RECORD_SEED,
-      lamports: await connection.getMinimumBalanceForRentExemption(RECORD_SIZE),
-      space: RECORD_SIZE,
-      programId: PROGRAM_ID,
-    }),
-    ix(recordAndOwner(record, owner), Buffer.concat([Buffer.from([TAG.register, key.scheme]), key.publicKey])),
+    ...(there.lamports < rent ? [SystemProgram.transfer({ fromPubkey: payer, toPubkey: record, lamports: rent - there.lamports })] : []),
+    SystemProgram.allocate({ accountPubkey: record, basePubkey: owner, seed: RECORD_SEED, space: RECORD_SIZE, programId: PROGRAM_ID }),
+    register,
   ];
 }
 
@@ -244,6 +257,67 @@ function signedWire(tx, signers) {
   return Buffer.concat([shortvec(sigs.length), ...sigs, message]);
 }
 
+/** Whether `signature` is `key`'s (its public key bytes) over a digest from `signingDigest`. */
+function verify(publicKey, digest, signature) {
+  try {
+    return lib().verify(Uint8Array.from(signature), Uint8Array.from(digest), Uint8Array.from(publicKey), { context: SIGNING_CONTEXT });
+  } catch (_) {
+    return false; // a key or signature of the wrong length
+  }
+}
+
+/**
+ * The attestations in a transaction as it went on the wire (what getTransaction returns with
+ * `encoding: "base64"`), read straight from its bytes: for each, the signer, the key's hash
+ * and the signature, plus the digest they all sign. Nothing here trusts the node: check each
+ * against the signer's registered public key with `verify`.
+ */
+function attestationsOf(wire) {
+  let at = 0;
+  const byte = () => wire[at++];
+  const vec = () => {
+    let n = 0;
+    for (let shift = 0; ; shift += 7) {
+      const b = byte();
+      n |= (b & 0x7f) << shift;
+      if (!(b & 0x80)) return n;
+    }
+  };
+  // (`at += vec()` would add to the position from before the count was read.)
+  const signatures = vec();
+  at += signatures * 64; // the Ed25519 signatures
+  const message = Buffer.from(wire.subarray(at));
+  const start = at;
+  const signers = byte();
+  at += 2;
+  const keys = [];
+  for (let n = vec(); n > 0; n--) keys.push(new PublicKey(wire.subarray(at, (at += 32))));
+  at += 32; // the blockhash
+  const found = [];
+  for (let n = vec(); n > 0; n--) {
+    const program = keys[byte()];
+    const accounts = vec();
+    at += accounts; // their indexes, one byte each
+    const len = vec();
+    const data = wire.subarray(at, at + len);
+    if (program.equals(PROGRAM_ID) && data[0] === TAG.attest && len > ATTEST_HEADER_LEN) {
+      const signer = new PublicKey(data.subarray(2, 34));
+      found.push({
+        signer,
+        scheme: data[1],
+        keyHash: Buffer.from(data.subarray(34, ATTEST_HEADER_LEN)),
+        signature: Buffer.from(data.subarray(ATTEST_HEADER_LEN)),
+        signsTheTransaction: keys.slice(0, signers).some((k) => k.equals(signer)),
+      });
+      // What was signed has every attestation's signature zero.
+      message.fill(0, at - start + ATTEST_HEADER_LEN, at - start + len);
+    }
+    at += len;
+  }
+  if (at !== wire.length) throw new Error("pq: not a legacy transaction");
+  return { digest: sha256(MESSAGE_DOMAIN, message), attestations: found };
+}
+
 module.exports = {
   PROGRAM_ID,
   SCHEME_ML_DSA_44,
@@ -265,4 +339,6 @@ module.exports = {
   signingDigest,
   attest,
   signedWire,
+  verify,
+  attestationsOf,
 };

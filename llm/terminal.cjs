@@ -91,6 +91,11 @@ function settlementConfig() {
   };
 }
 const SETTLEMENT = settlementConfig();
+// Post-quantum keys (POST_QUANTUM_KEYS=1 on the server): the node switches them on, from
+// genesis on a new chain and from the next block on a kept one, where they then stay for good
+// (the slot is written into the chain's genesis.json). On a chain that has them, the story
+// key and every voice sign with an ML-DSA-44 key next to the Ed25519 one (see bootKeys).
+const POST_QUANTUM_KEYS = arg("post-quantum-keys", null) !== null || process.env.POST_QUANTUM_KEYS === "1";
 const MAX_FAILURES = 5;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TURNS = arg("turns", null) === null ? Infinity : Number(arg("turns"));
@@ -579,6 +584,7 @@ async function bootChatChain(info) {
     keep: KEEP_CHAIN,
     storage: KEEP_CHAIN ? STORAGE : null,
     settlement: SETTLEMENT,
+    postQuantumKeys: POST_QUANTUM_KEYS,
   });
   const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
   const keys = await bootKeys(node, llm, work, [...CAST.map((c) => c.id), NARRATOR.id]);
@@ -596,7 +602,11 @@ async function bootChatChain(info) {
  * The keys live beside the chain (and go when it does). Null where the chain has no such keys.
  */
 async function bootKeys(node, llm, work, voiceIds) {
-  if (!(await pq.isActive(node.connection))) return null;
+  if (node.postQuantumFrom === null) return null;
+  // A chain that has just taken the keys on has them from its next block: wait for it
+  // (an empty one comes within seconds), since the program isn't there before.
+  while ((await node.connection.getSlot("processed")) < node.postQuantumFrom) await sleep(100);
+  if (!(await pq.isActive(node.connection))) throw new Error(`post-quantum keys start at slot ${node.postQuantumFrom} but their program isn't on the chain`);
   await pq.load();
   const dir = path.join(work, "keys");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
