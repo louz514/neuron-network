@@ -2,7 +2,10 @@
 // placed at genesis, a scripted story appended turn by turn (llm/story.cjs), and the same
 // script run on the host by `neuron-llm chat`. Every reply must match, token for token.
 //
-//   node llm/story-check.cjs [--model smollm2-360m-instruct] [--turns 3] [--max-new 24]
+//   node llm/story-check.cjs [--model smollm2-360m-instruct] [--turns 3] [--max-new 24] [--stepper]
+//
+// --stepper: a separate key that controls nothing pays for the Steps, as on the live chain;
+// the check then also counts who signed what.
 //
 // Needs the converted model (neuron-llm convert --hf smollm2-360m-instruct --ctx 2048), the
 // node (cargo build --release -p neuron-node) and the program (npm run llm:build-programs).
@@ -22,6 +25,7 @@ function arg(name, fallback) {
 const MODEL = arg("model", "smollm2-360m-instruct");
 const TURNS = Number(arg("turns", 3));
 const MAX_NEW = Number(arg("max-new", 24));
+const STEPPER = process.argv.includes("--stepper");
 const script = {
   system: "You write a children's story about three friends: Lily, a curious girl who loves the stars; Ben, a brave boy who likes to build things; and Max, a funny dog who loves to play. Each answer is one or two short sentences that move the story along.",
   turns: ["The story begins: One snowy morning, the three friends went outside. What happens first?", "What does Ben say to Lily?", "What does Lily say back to Ben?", "What does Max do?"].slice(0, TURNS),
@@ -42,16 +46,20 @@ async function main() {
   console.log(`node up in ${((Date.now() - t0) / 1000).toFixed(1)} s at ${node.url}`);
   const enc = new Encoder(MODEL);
   try {
-    const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
+    const stepPayer = STEPPER ? Keypair.generate() : null;
+    const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024, ...(stepPayer ? { stepPayer } : {}) });
+    if (stepPayer) console.log(`Steps are paid by ${stepPayer.publicKey.toBase58()}, funded with ${(await llm.fundStepPayer()) / 1e9} SOL`);
     const model = await ChatModel.at(info, node.program, address);
     const first = [info.bos, ...(await enc.encode(`system\n${script.system}<|im_end|>\n<|im_start|>user\n${script.turns[0]}<|im_end|>\n<|im_start|>assistant\n`))];
     const story = await StorySession.create(llm, model, { prompt: first, maxNew: MAX_NEW, sampling: { temp: script.temp, minP: script.min_p, seed: script.seed, repeat: script.repeat, repeatWindow: script.repeat_window } });
     const onChain = [];
+    let steps = 0;
     for (let i = 0; i < script.turns.length; i++) {
       if (i > 0) await story.append(await enc.encode(`<|im_end|>\n<|im_start|>user\n${script.turns[i]}<|im_end|>\n<|im_start|>assistant\n`), MAX_NEW);
       const r = await story.run();
       const reply = story.text(r.tokens).trim();
       onChain.push(reply);
+      steps += r.sent;
       console.log(`user: ${script.turns[i]}\nchain: ${reply}   (${r.tokens.length} tokens, ${r.sent} Steps in ${r.slots[1] - r.slots[0] + 1} blocks, ${(r.ms / 1000).toFixed(1)} s; ${r.nTokens} positions)`);
     }
     await story.close();
@@ -61,7 +69,19 @@ async function main() {
     const replies = host.split("\n").filter((l) => l.startsWith("reply: ")).map((l) => l.slice(7).replace(/( \[cut at the limit\])?\s+\(\d+ tokens in .*$/, "").trim());
     const same = replies.length === onChain.length && replies.every((r, i) => r === onChain[i]);
     console.log(same ? `every reply matches the host (${replies.length} turns)` : `MISMATCH\nhost:\n${replies.join("\n")}`);
-    process.exitCode = same ? 0 : 1;
+    let split = true;
+    if (stepPayer) {
+      // The payer signs the transfer to the Step payer, the session's accounts (the head, then
+      // two cache parts at a time), its start, an append per later turn and its close. Every
+      // Step is the Step payer's.
+      const count = async (key) => (await node.connection.getSignaturesForAddress(key, { limit: 1000 })).length;
+      const [byPayer, byStepper] = [await count(node.payer.publicKey), await count(stepPayer.publicKey)];
+      const expected = 1 + 1 + Math.ceil(info.kv_parts.length / 2) + 1 + (script.turns.length - 1) + 1;
+      // The transfer names the Step payer too, so it shows under both keys.
+      split = byPayer === expected && byStepper >= 2 && byStepper <= steps + 1;
+      console.log(`${split ? "the payer signed" : "WRONG SPLIT: the payer signed"} ${byPayer} transactions (${expected} expected); the Step payer paid for ${byStepper - 1} of the ${steps} Steps sent`);
+    }
+    process.exitCode = same && split ? 0 : 1;
   } finally {
     enc.close();
     node.stop();

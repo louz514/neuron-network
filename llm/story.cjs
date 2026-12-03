@@ -273,7 +273,7 @@ class StorySession {
     ];
     this.nonce += 1;
     const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU }), ComputeBudgetProgram.requestHeapFrame({ bytes: 256 * 1024 }), this.llm.ix(4, Buffer.concat([u16(0xffff), u32(0), u32(this.nonce)]), keys)];
-    return this.llm.build(ixs, [], blockhash);
+    return this.llm.build(ixs, [], blockhash, this.llm.stepPayer);
   }
 
   /** Sends `txs` in one JSON-RPC batch, in order (the node queues them as they come, and takes

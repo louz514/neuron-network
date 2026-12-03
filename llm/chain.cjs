@@ -373,6 +373,23 @@ class Llm {
     // Bytes of model per write: packet-sized on Solana, ~60 KB where big transactions are
     // admitted (encoded by rawTransaction, leaving room for keys and the signature).
     this.chunk = (opts.maxTxBytes || 1232) > 1232 ? Math.min(opts.maxTxBytes - 1024, 60 * 1024) : CHUNK;
+    // Who pays for Steps. A Step needs no authority: anyone can run one, and the model's
+    // answer is the same whoever does. So a key that controls nothing can pay for them, and
+    // the payer (the sessions' authority) signs only the few transactions that need it.
+    this.stepPayer = opts.stepPayer || payer;
+  }
+
+  /**
+   * Tops the Step payer up from the payer when it runs low; returns the lamports moved. Does
+   * nothing when the payer pays for Steps itself. A transfer that lands late can land twice
+   * (sendAll re-sends), which only leaves the Step payer with more to spend on fees.
+   */
+  async fundStepPayer({ min = 100 * LAMPORTS_PER_SOL, topUp = 1000 * LAMPORTS_PER_SOL } = {}) {
+    if (this.stepPayer.publicKey.equals(this.payer.publicKey)) return 0;
+    if ((await this.connection.getBalance(this.stepPayer.publicKey, "processed")) >= min) return 0;
+    const ix = SystemProgram.transfer({ fromPubkey: this.payer.publicKey, toPubkey: this.stepPayer.publicKey, lamports: topUp });
+    await this.sendAll([() => [[ix]]], "fund the Step payer", { resendMs: 30_000 });
+    return topUp;
   }
 
   /** The part accounts a Step on `model` must pass, read-only and in order. */
@@ -384,11 +401,12 @@ class Llm {
     return new TransactionInstruction({ programId: this.program, keys, data: Buffer.concat([Buffer.from([tag]), body]) });
   }
 
-  build(ixs, signers, blockhash) {
-    const tx = new Transaction({ feePayer: this.payer.publicKey, recentBlockhash: blockhash });
+  /** A signed transaction of `ixs`, paid for by `feePayer` (the payer unless given). */
+  build(ixs, signers, blockhash, feePayer = this.payer) {
+    const tx = new Transaction({ feePayer: feePayer.publicKey, recentBlockhash: blockhash });
     if (this.priorityMicroLamports) tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: this.priorityMicroLamports }));
     tx.add(...ixs);
-    tx.sign(this.payer, ...signers);
+    tx.sign(feePayer, ...signers);
     return tx;
   }
 
@@ -656,7 +674,7 @@ class Llm {
     for (let i = 0; i < n; i++) {
       this.nonce += 1;
       const body = Buffer.concat([u16(0xffff), u32(0), u32(this.nonce)]);
-      const tx = this.build([...budget, this.ix(4, body, keys)], [], blockhash);
+      const tx = this.build([...budget, this.ix(4, body, keys)], [], blockhash, this.stepPayer);
       sends.push(this.connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 0 }).catch(() => null));
     }
     return Promise.all(sends);
