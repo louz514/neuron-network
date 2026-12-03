@@ -910,6 +910,82 @@ fn snapshots_round_trip_across_activation() {
 
 // ----- cost -----
 
+// ----- the verifier against a second implementation -----
+
+/// What the cross-check below hashes to. `llm/pq.test.cjs` has the same constant and computes
+/// it with @noble/post-quantum, the library the JavaScript signer uses.
+const CROSS_CHECK: &str = "d5e0c220a10a6958b97f5e8d73756a79eb3f7ddb4208bb3f1230c0ac7128a264";
+
+/// The chain verifies with the `ml-dsa` crate; clients here sign with @noble/post-quantum.
+/// Both derive the same keys from the same seeds, sign the same messages deterministically
+/// and try the same broken variants. Everything they produce goes into one hash: the same
+/// hash on both sides means the same public keys, the same signature bytes, and the same
+/// yes or no for every variant, from two implementations that share no code.
+#[test]
+fn ml_dsa_44_agrees_with_the_javascript_implementation() {
+    use sha2::{Digest, Sha256};
+    const KEYS: u8 = 6;
+    const MESSAGES: u8 = 4;
+    // An ML-DSA-44 signature's three parts: the challenge, the response, the hints.
+    const C_TILDE: usize = 32;
+    const Z_BYTES: usize = 2304;
+    const HINT_BYTES: usize = 84;
+    assert_eq!(C_TILDE + Z_BYTES + HINT_BYTES, pq::ML_DSA_44_SIGNATURE_LEN);
+    let sha = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut h = Sha256::new();
+        parts.iter().for_each(|p| h.update(p));
+        h.finalize().into()
+    };
+    let flip = |sig: &[u8], bit: usize| {
+        let mut out = sig.to_vec();
+        out[bit >> 3] ^= 1 << (bit & 7);
+        out
+    };
+    let yes = |public: &[u8], msg: &[u8], context: &[u8], sig: &[u8]| pq::ml_dsa_44_verify(public, msg, context, sig);
+
+    let keys: Vec<_> = (0..KEYS).map(|k| SigningKey::<MlDsa44>::from_seed(&sha(&[b"neuron-pq-cross-key", &[k]]).into())).collect();
+    let publics: Vec<Vec<u8>> = keys.iter().map(|key| key.verifying_key().encode().to_vec()).collect();
+    let mut all = Sha256::new();
+    let (mut total, mut accepted) = (0usize, 0usize);
+    let mut record = |all: &mut Sha256, bits: &[bool]| {
+        all.update(bits.iter().map(|b| *b as u8).collect::<Vec<_>>());
+        total += bits.len();
+        accepted += bits.iter().filter(|b| **b).count();
+    };
+    for k in 0..KEYS as usize {
+        let public = &publics[k];
+        all.update(public);
+        for m in 0..MESSAGES as usize {
+            let msg = sha(&[b"neuron-pq-cross-msg", &[k as u8, m as u8]]);
+            let sig = keys[k].expanded_key().sign_deterministic(&msg, pq::SIGNING_CONTEXT).expect("signs").encode().to_vec();
+            all.update(&sig);
+            let mut other = msg;
+            other[0] ^= 1;
+            let bits = [
+                yes(public, &msg, pq::SIGNING_CONTEXT, &sig),
+                yes(public, &msg, pq::SIGNING_CONTEXT, &flip(&sig, (k * 37 + m * 11) % (C_TILDE * 8))),
+                yes(public, &msg, pq::SIGNING_CONTEXT, &flip(&sig, C_TILDE * 8 + (k * 1009 + m * 7919) % (Z_BYTES * 8))),
+                yes(public, &msg, pq::SIGNING_CONTEXT, &flip(&sig, (C_TILDE + Z_BYTES) * 8 + (k * 53 + m * 29) % (HINT_BYTES * 8))),
+                yes(public, &other, pq::SIGNING_CONTEXT, &sig),
+                yes(&publics[(k + 1) % KEYS as usize], &msg, pq::SIGNING_CONTEXT, &sig),
+                yes(public, &msg, b"neuron-network/tx/v2", &sig),
+                yes(public, &msg, pq::SIGNING_CONTEXT, &sig[..sig.len() - 1]),
+            ];
+            assert_eq!(bits, [true, false, false, false, false, false, false, false], "key {k}, message {m}");
+            record(&mut all, &bits);
+            if k == 0 && m == 0 {
+                // The hints are where an encoding can be bent without changing a number: every bit.
+                let bits: Vec<bool> =
+                    (0..HINT_BYTES * 8).map(|b| yes(public, &msg, pq::SIGNING_CONTEXT, &flip(&sig, (C_TILDE + Z_BYTES) * 8 + b))).collect();
+                assert!(bits.iter().all(|b| !b), "a signature with a hint bit flipped verifies");
+                record(&mut all, &bits);
+            }
+        }
+    }
+    assert_eq!((total, accepted), (KEYS as usize * MESSAGES as usize * 8 + HINT_BYTES * 8, KEYS as usize * MESSAGES as usize));
+    assert_eq!(hex::encode(all.finalize()), CROSS_CHECK, "this verifier and the JavaScript one disagree");
+}
+
 /// `cargo test --release -p neuron-sequencer --test post_quantum -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement, not a check"]
