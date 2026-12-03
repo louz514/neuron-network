@@ -76,8 +76,11 @@ fn pq_key(n: u8) -> PqKey {
 }
 
 impl PqKey {
-    fn sign(&self, digest: &[u8; 32]) -> Vec<u8> {
-        self.signing.expanded_key().sign_deterministic(digest, pq::SIGNING_CONTEXT).expect("signs").encode().to_vec()
+    /// This key's signature for the attestation in `message` that is for `signer` and names
+    /// the key `named` (its own hash, unless a test is forging).
+    fn attest(&self, message: &Message, signer: &Pubkey, named: &[u8; 32]) -> Vec<u8> {
+        let digest = pq::signing_digest(&pq::message_digest(message), signer, named);
+        self.signing.expanded_key().sign_deterministic(&digest, pq::SIGNING_CONTEXT).expect("signs").encode().to_vec()
     }
 }
 
@@ -95,8 +98,8 @@ fn build(blockhash: Hash, payer: &Keypair, ixs: &[Instruction], key: Option<&PqK
     all.extend_from_slice(ixs);
     let mut message = Message::new_with_blockhash(&all, Some(&me), &blockhash);
     if let Some(key) = key {
-        let digest = pq::signing_digest(&message);
-        assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &key.sign(&digest)));
+        let signature = key.attest(&message, &me, &key.hash);
+        assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &signature));
     }
     Transaction::new(&[payer], message, blockhash)
 }
@@ -283,8 +286,8 @@ fn an_existing_chain_takes_them_on_from_its_next_block() {
     assert_refused(&node, &pay(&node, &alice, None), REQUIRED);
     // An attestation that names her key but was signed by another one.
     let mut forged = pay(&node, &alice, Some(&key));
-    let digest = pq::signing_digest(&forged.message);
-    assert!(pq::instruction::set_attestation_signature(&mut forged.message, &alice.pubkey(), &key.hash, &other_key.sign(&digest)));
+    let by_other = other_key.attest(&forged.message, &alice.pubkey(), &key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut forged.message, &alice.pubkey(), &key.hash, &by_other));
     let forged = Transaction::new(&[&alice], forged.message.clone(), forged.message.recent_blockhash);
     assert_refused(&node, &forged, "doesn't verify");
     // Signed with both, it lands. Accounts without a key (the faucet here) carry on as before.
@@ -383,6 +386,84 @@ fn snapshots_restore_on_either_side_of_the_switch() {
     assert_eq!(err.downcast_ref::<Mismatch>().map(|m| m.slot), Some(6), "{err:#}");
     let err = replay_data_dir_from(&data(&dir), Snapshot::read(&snapshots[1].1).unwrap(), |_| {}).err().expect("refused");
     assert!(format!("{err:#}").contains("has the post-quantum keys program"), "{err:#}");
+}
+
+// ----- interrupted starts -----
+
+/// The slot is written into genesis.json before any block is made under it. If the node
+/// stops in between (asked for, recorded, no block yet), the next start carries on to the
+/// same chain, asked again or not: the keys start at the recorded slot.
+#[test]
+fn stopping_right_after_the_slot_is_recorded_loses_nothing() {
+    for storage in [None, Some(StorageConfig { snapshot_every_slots: 3, snapshots_keep: 8, archive_max_bytes: 0 })] {
+        let dir = temp_dir(if storage.is_some() { "pq-recorded-then-stopped-snapshots" } else { "pq-recorded-then-stopped" });
+        let alice = alice();
+        let node = open(&dir, OFF, storage.clone());
+        for _ in 0..4 {
+            next_block(&node, vec![pay(&node, &alice, None)]);
+        }
+        node.wait_for_upkeep();
+        drop(node);
+
+        // Asked for and recorded, and the process ends before a block.
+        let node = open(&dir, ON, storage.clone());
+        assert_eq!(genesis_json(&dir)["upgrades"], json!({"post_quantum_keys": 5}));
+        assert_eq!(node.chain().slot(), 4);
+        node.wait_for_upkeep();
+        drop(node);
+
+        // Started again without asking: slot 5 is still where the keys begin.
+        let node = open(&dir, OFF, storage.clone());
+        assert_eq!(node.chain().rollup.config().post_quantum_activation_slot, Some(5));
+        assert!(program(&node).is_null());
+        assert_eq!(next_block(&node, vec![pay(&node, &alice, None)]).slot, 5);
+        assert!(!program(&node).is_null());
+        assert_eq!(next_block(&node, vec![pay(&node, &alice, None)]).slot, 6);
+        let after = tip(&node);
+        node.wait_for_upkeep();
+        drop(node);
+        if storage.is_none() {
+            let replayed = replay_data_dir(&data(&dir), |_| {}).unwrap();
+            assert_eq!((replayed.chain.tip().blockhash.to_string(), replayed.chain.tip().state_root), (after.1.clone(), after.2));
+        }
+        let node = open(&dir, ON, storage.clone());
+        assert_eq!(tip(&node), after);
+        assert_eq!(genesis_json(&dir)["upgrades"], json!({"post_quantum_keys": 5}));
+    }
+}
+
+/// If the end of the block log is lost after the slot was recorded, the tip is further
+/// behind that slot than one block. The chain gets there block by block and the keys still
+/// start at the recorded slot, not at the first block made after the restart.
+#[test]
+fn a_tip_behind_the_recorded_slot_still_switches_at_it() {
+    let dir = temp_dir("pq-tip-behind");
+    let alice = alice();
+    let node = open(&dir, OFF, None);
+    for _ in 0..4 {
+        next_block(&node, vec![pay(&node, &alice, None)]);
+    }
+    drop(node);
+    drop(open(&dir, ON, None));
+    assert_eq!(genesis_json(&dir)["upgrades"], json!({"post_quantum_keys": 5}));
+
+    // Lose the last two blocks.
+    let log = data(&dir).join("blocks.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4);
+    std::fs::write(&log, lines[..2].join("\n") + "\n").unwrap();
+
+    let node = open(&dir, OFF, None);
+    assert_eq!(node.chain().slot(), 2);
+    for slot in 3..=6u64 {
+        assert_eq!(next_block(&node, vec![pay(&node, &alice, None)]).slot, slot);
+        assert_eq!(!program(&node).is_null(), slot >= 5, "slot {slot}");
+    }
+    let after = tip(&node);
+    drop(node);
+    let replayed = replay_data_dir(&data(&dir), |_| {}).unwrap();
+    assert_eq!((replayed.chain.tip().blockhash.to_string(), replayed.chain.tip().state_root), (after.1, after.2));
 }
 
 // ----- the genesis file -----

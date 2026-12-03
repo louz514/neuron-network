@@ -446,16 +446,18 @@ impl Node {
             Err(r) if r.error == TransactionError::AlreadyProcessed => true,
             Err(r) => return Err(SubmitError::Rejected(r)),
         };
+        // Ed25519 needs no state, so it is verified here, without a lock on the chain (the
+        // work is bounded by the checks above), and before the signature is trusted to say
+        // which transaction this is.
+        verify_signatures(&tx).map_err(SubmitError::Rejected)?;
         if landed {
-            // Verified before the signature is trusted to say which transaction this is.
-            verify_signatures(&tx).map_err(SubmitError::Rejected)?;
             return Ok(signature);
         }
-        // What the next block will check, in its order: the cheap checks again, then (with
-        // the work bounded) the signatures. On a chain with post-quantum keys that includes
-        // every attestation a required key owes, so a transaction the block would refuse
-        // for one is refused here, with the reason, instead of waiting for a block.
-        self.chain().rollup.check_transaction(&tx, true).map_err(SubmitError::Rejected)?;
+        // Then everything else the next block will check: the cheap checks again and, on a
+        // chain with post-quantum keys, every attestation a required key owes. A transaction
+        // the block would refuse for one is refused here, with the reason, instead of
+        // waiting for a block.
+        self.chain().rollup.check_presigned_transaction(&tx).map_err(SubmitError::Rejected)?;
         let bytes = bincode::serialized_size(&tx).map(|n| n as usize).unwrap_or(usize::MAX);
         let mut mempool = self.mempool();
         if mempool.pending.contains(&signature) {

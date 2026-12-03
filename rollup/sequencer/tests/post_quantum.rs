@@ -18,7 +18,7 @@ use {
     solana_rent::Rent,
     solana_signature::Signature,
     solana_signer::Signer,
-    solana_system_interface::instruction::{create_account_with_seed, transfer},
+    solana_system_interface::instruction::{allocate_with_seed, create_account_with_seed, transfer},
     solana_transaction::Transaction,
     solana_transaction_error::TransactionError,
     std::collections::BTreeMap,
@@ -46,6 +46,12 @@ impl PqKey {
     fn sign(&self, digest: &[u8; 32]) -> Vec<u8> {
         self.signing.expanded_key().sign_deterministic(digest, pq::SIGNING_CONTEXT).expect("signs").encode().to_vec()
     }
+
+    /// This key's signature for the attestation in `message` that is for `signer` and names
+    /// the key `named` (its own hash, unless a test is forging).
+    fn attest(&self, message: &Message, signer: &Pubkey, named: &[u8; 32]) -> Vec<u8> {
+        self.sign(&pq::signing_digest(&pq::message_digest(message), signer, named))
+    }
 }
 
 /// A message with an attestation placeholder for each of `attest`, then `ixs`.
@@ -59,9 +65,9 @@ fn message_with_attestations(blockhash: Hash, payer: &Pubkey, ixs: &[Instruction
 
 /// Sign each attestation over the finished message, then sign with Ed25519.
 fn sign_attested(mut message: Message, signers: &[&Keypair], attest: &[(Pubkey, &PqKey)]) -> Transaction {
-    let digest = pq::signing_digest(&message);
     for (signer, key) in attest {
-        assert!(pq::instruction::set_attestation_signature(&mut message, signer, &key.hash, &key.sign(&digest)));
+        let signature = key.attest(&message, signer, &key.hash);
+        assert!(pq::instruction::set_attestation_signature(&mut message, signer, &key.hash, &signature));
     }
     let blockhash = message.recent_blockhash;
     Transaction::new(signers, message, blockhash)
@@ -276,8 +282,8 @@ fn registering_a_key_needs_proof_of_possession() {
     let by_another = attested(&r, &alice, &ixs, &[], &[(me, &other)]);
     // An attestation that names the new key but is signed by another.
     let mut message = message_with_attestations(r.latest_blockhash(), &me, &ixs, &[(me, &key)]);
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &other.sign(&digest)));
+    let by_other = other.attest(&message, &me, &key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &by_other));
     let forged = Transaction::new(&[&alice], message, r.latest_blockhash());
     // The placeholder left blank.
     let message = message_with_attestations(r.latest_blockhash(), &me, &ixs, &[(me, &key)]);
@@ -368,13 +374,13 @@ fn a_required_key_gates_every_transaction_the_account_signs() {
     let by_another = attested(&r, &alice, &[send(SOL)], &[], &[(me, &other)]);
     // ...or one that names her key but was signed by another.
     let mut message = message_with_attestations(r.latest_blockhash(), &me, &[send(SOL)], &[(me, &key)]);
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &other.sign(&digest)));
+    let by_other = other.attest(&message, &me, &key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &by_other));
     let forged = Transaction::new(&[&alice], message, r.latest_blockhash());
     // Nor with her attestation for a different message: 1 SOL signed, 50 SOL sent.
     let small = message_with_attestations(r.latest_blockhash(), &me, &[send(SOL)], &[(me, &key)]);
     let mut big = message_with_attestations(r.latest_blockhash(), &me, &[send(50 * SOL)], &[(me, &key)]);
-    assert!(pq::instruction::set_attestation_signature(&mut big, &me, &key.hash, &key.sign(&pq::signing_digest(&small))));
+    assert!(pq::instruction::set_attestation_signature(&mut big, &me, &key.hash, &key.attest(&small, &me, &key.hash)));
     let moved = Transaction::new(&[&alice], big, r.latest_blockhash());
 
     let block = r.produce_block(vec![plain, cosigned, by_another, forged, moved]);
@@ -622,14 +628,14 @@ fn a_co_signer_nothing_else_refers_to_carries_its_own_attestation() {
     let mut bare = pq::instruction::attest(&c, SCHEME_ML_DSA_44, &character_key.hash, &[0; pq::ML_DSA_44_SIGNATURE_LEN]);
     bare.accounts.clear();
     let mut message = message_with_attestations(r.latest_blockhash(), &p, &[bare, send(SOL)], &[(p, &payer_key)]);
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &c, &character_key.hash, &character_key.sign(&digest)));
+    let signature = character_key.attest(&message, &c, &character_key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &c, &character_key.hash, &signature));
     let unsigned_by_character = sign_attested(message, &[&payer], &[(p, &payer_key)]);
     // The character's attestation signed with the payer's post-quantum key.
     let mut message = message_with_attestations(r.latest_blockhash(), &p, &[send(SOL / 2)], &[(p, &payer_key), (c, &character_key)]);
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &p, &payer_key.hash, &payer_key.sign(&digest)));
-    assert!(pq::instruction::set_attestation_signature(&mut message, &c, &character_key.hash, &payer_key.sign(&digest)));
+    let (payers, characters) = (payer_key.attest(&message, &p, &payer_key.hash), payer_key.attest(&message, &c, &character_key.hash));
+    assert!(pq::instruction::set_attestation_signature(&mut message, &p, &payer_key.hash, &payers));
+    assert!(pq::instruction::set_attestation_signature(&mut message, &c, &character_key.hash, &characters));
     let wrong_key = Transaction::new(&[&payer, &character], message, r.latest_blockhash());
 
     let block = r.produce_block(vec![both, payer_only, cosigned_unattested, unsigned_by_character, wrong_key]);
@@ -653,8 +659,8 @@ fn a_co_signer_nothing_else_refers_to_carries_its_own_attestation() {
     let mut payers = pq::instruction::attest(&p, SCHEME_ML_DSA_44, &payer_key.hash, &[0; pq::ML_DSA_44_SIGNATURE_LEN]);
     payers.accounts.clear();
     let mut message = message_with_attestations(r.latest_blockhash(), &p, &[payers, send(16 * SOL)], &[(c, &character_key)]);
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &p, &payer_key.hash, &payer_key.sign(&digest)));
+    let signature = payer_key.attest(&message, &p, &payer_key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &p, &payer_key.hash, &signature));
     let no_accounts = sign_attested(message, &[&payer, &character], &[(c, &character_key)]);
     let block = r.produce_block(vec![without, payer_missing, both, no_accounts]);
     assert_rejected(&block, 0, TransactionError::SignatureFailure, &format!("{c} requires its post-quantum key"));
@@ -682,8 +688,8 @@ fn accounts_without_a_key_behave_as_before() {
     for_alice.accounts.clear();
     let mut message =
         Message::new_with_blockhash(&[for_alice, transfer(&bob.pubkey(), &carol, SOL)], Some(&bob.pubkey()), &r.latest_blockhash());
-    let digest = pq::signing_digest(&message);
-    assert!(pq::instruction::set_attestation_signature(&mut message, &alice.pubkey(), &key.hash, &key.sign(&digest)));
+    let signature = key.attest(&message, &alice.pubkey(), &key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &alice.pubkey(), &key.hash, &signature));
     let not_a_signer = Transaction::new(&[&bob], message, r.latest_blockhash());
     // Bob paying Alice needs nothing from Alice: she doesn't sign.
     let to_alice = tx(&r, &bob, &[transfer(&bob.pubkey(), &alice.pubkey(), SOL)], &[]);
@@ -867,7 +873,7 @@ fn snapshots_round_trip_across_activation() {
         assert_ok(&r.produce_block(vec![landed.clone()]), 0);
 
         let (meta, changed, deleted) = snapshot_of(&r, &genesis());
-        assert!(meta.seen_signatures.iter().any(|(_, sigs)| sigs.contains(&pq::seen_marker(&pq::signing_digest(&landed.message)))));
+        assert!(meta.seen_signatures.iter().any(|(_, sigs)| sigs.contains(&pq::seen_marker(&pq::message_digest(&landed.message)))));
         let mut restored = genesis();
         restored.restore(meta.clone(), changed.clone(), &deleted).expect("restores");
         assert_eq!(restored.meta(), meta);
@@ -984,6 +990,146 @@ fn ml_dsa_44_agrees_with_the_javascript_implementation() {
     }
     assert_eq!((total, accepted), (KEYS as usize * MESSAGES as usize * 8 + HINT_BYTES * 8, KEYS as usize * MESSAGES as usize));
     assert_eq!(hex::encode(all.finalize()), CROSS_CHECK, "this verifier and the JavaScript one disagree");
+}
+
+/// Anyone can send lamports to an address, so anyone could put some at the address an
+/// owner's record will have, and creating an account there then fails for good. A record is
+/// therefore made in place: a transfer of the rent, then an allocation (which also hands the
+/// account to the program). That works whether or not someone paid the address first.
+#[test]
+fn a_record_is_made_in_place_even_where_someone_paid_first() {
+    let mut r = Rollup::with_config(GENESIS, FROM_GENESIS);
+    let (alice, bob, mallory) = (keypair(1), keypair(2), keypair(5));
+    let (alices, bobs) = (pq_key(1), pq_key(2));
+    for who in [&alice, &bob, &mallory] {
+        r.airdrop(&who.pubkey(), 100 * SOL);
+    }
+    let space = pq::record_size(SCHEME_ML_DSA_44).unwrap();
+    let rent = Rent::default().minimum_balance(space);
+    // In place: top the address up to the rent, allocate, register.
+    let in_place = |r: &Rollup, owner: &Keypair, key: &PqKey| {
+        let me = owner.pubkey();
+        let address = pq::record_address(&me);
+        let there = r.get_account(&address).map(|a| a.lamports()).unwrap_or(0);
+        let mut ixs = Vec::new();
+        if there < rent {
+            ixs.push(transfer(&me, &address, rent - there));
+        }
+        ixs.push(allocate_with_seed(&address, &me, pq::RECORD_SEED, space as u64, &pq::PROGRAM_ID));
+        ixs.push(pq::instruction::register(&me, SCHEME_ML_DSA_44, &key.public));
+        attested(r, owner, &ixs, &[], &[(me, key)])
+    };
+
+    // Mallory pays Alice's record address before Alice gets to it.
+    let paid = tx(&r, &mallory, &[transfer(&mallory.pubkey(), &pq::record_address(&alice.pubkey()), 1_000_000)], &[]);
+    assert_ok(&r.produce_block(vec![paid]), 0);
+    // Creating the account there fails (the system program's "already in use"), fee paid.
+    let block = r.produce_block(vec![register(&r, &alice, &alices)]);
+    assert_eq!(block.transactions[0].status, Err(TransactionError::InstructionError(1, InstructionError::Custom(0))));
+    assert!(record(&r, &alice.pubkey()).is_none());
+
+    // Made in place, it registers: for Alice, whose address was paid, and for Bob, whose wasn't.
+    let block = r.produce_block(vec![in_place(&r, &alice, &alices), in_place(&r, &bob, &bobs)]);
+    assert_ok(&block, 0);
+    assert_ok(&block, 1);
+    for (owner, key) in [(&alice, &alices), (&bob, &bobs)] {
+        let record = record(&r, &owner.pubkey()).expect("registered");
+        assert_eq!(record.key_hash, key.hash);
+        let account = r.get_account(&pq::record_address(&owner.pubkey())).unwrap();
+        assert_eq!((account.lamports(), account.data().len(), *account.owner()), (rent.max(1_000_000), space, pq::PROGRAM_ID));
+    }
+}
+
+/// An attestation is for one signer: its signature covers the signer and the key it names.
+/// So the signature a key made for one account can't be used again, in the same message,
+/// to register that key for someone else.
+#[test]
+fn a_signature_attests_for_one_signer_only() {
+    let (alice, mallory, key) = (keypair(1), keypair(5), pq_key(1));
+    let (a, m) = (alice.pubkey(), mallory.pubkey());
+    let mut r = with_required_key(&alice, &key);
+    r.airdrop(&m, 10 * SOL);
+    // Alice co-signs a transaction of Mallory's that also registers Alice's key for Mallory.
+    let ixs = [transfer(&a, &m, 1), create_record(&m), pq::instruction::register(&m, SCHEME_ML_DSA_44, &key.public)];
+    let build = |r: &Rollup| message_with_attestations(r.latest_blockhash(), &m, &ixs, &[(a, &key), (m, &key)]);
+
+    // Alice's own attestation, copied into the one that is for Mallory.
+    let mut message = build(&r);
+    let alices = key.attest(&message, &a, &key.hash);
+    assert!(pq::instruction::set_attestation_signature(&mut message, &a, &key.hash, &alices));
+    assert!(pq::instruction::set_attestation_signature(&mut message, &m, &key.hash, &alices));
+    let copied = Transaction::new(&[&mallory, &alice], message, r.latest_blockhash());
+    let block = r.produce_block(vec![copied]);
+    assert_rejected(&block, 0, TransactionError::SignatureFailure, &format!("the post-quantum signature for {m} doesn't verify"));
+    assert!(record(&r, &m).is_none());
+
+    // One key can still stand behind two accounts, when its holder signs for each of them.
+    let on_purpose = sign_attested(build(&r), &[&mallory, &alice], &[(a, &key), (m, &key)]);
+    assert_ok(&r.produce_block(vec![on_purpose]), 0);
+    assert_eq!(record(&r, &m).unwrap().key_hash, key.hash);
+}
+
+/// A block records the error of each transaction it refused, and a replay must refuse it
+/// with the same one. So which check answers first, for a transaction that fails two, is
+/// part of the chain and can't be reordered later: shape, then the post-quantum rules, then
+/// the blockhash and duplicates, then the signatures.
+#[test]
+fn the_order_of_admission_checks_is_part_of_the_chain() {
+    let (alice, key) = (keypair(1), pq_key(1));
+    let me = alice.pubkey();
+    let carol = keypair(3).pubkey();
+    let mut r = Rollup::with_config(GENESIS, FROM_GENESIS);
+    r.airdrop(&me, 100 * SOL);
+    r.airdrop(&carol, SOL);
+    assert_ok(&r.produce_block(vec![register(&r, &alice, &key)]), 0);
+    // Landed while Ed25519 alone was enough.
+    let early = tx(&r, &alice, &[transfer(&me, &carol, 7)], &[]);
+    assert_ok(&r.produce_block(vec![early.clone(), set_required(&r, &alice, &key, true)]), 0);
+
+    let unknown = Hash::new_from_array([9; 32]);
+    let send = |lamports| transfer(&me, &carol, lamports);
+    let with_key = |blockhash: Hash, ixs: &[Instruction]| sign_attested(message_with_attestations(blockhash, &me, ixs, &[(me, &key)]), &[&alice], &[(me, &key)]);
+    let mut malformed = pq::instruction::set_required(&me, true, &key.hash);
+    malformed.data.push(0);
+    // A post-quantum signature by the wrong key, on an otherwise complete transaction.
+    let forged = |blockhash: Hash, lamports: u64| {
+        let mut message = message_with_attestations(blockhash, &me, &[send(lamports)], &[(me, &key)]);
+        let by_other = pq_key(2).attest(&message, &me, &key.hash);
+        assert!(pq::instruction::set_attestation_signature(&mut message, &me, &key.hash, &by_other));
+        Transaction::new(&[&alice], message, blockhash)
+    };
+    let unsigned = |mut t: Transaction| {
+        t.signatures[0] = Signature::from([1u8; 64]);
+        t
+    };
+
+    let fresh = r.latest_blockhash();
+    let landed = with_key(fresh, &[send(1)]);
+    assert_ok(&r.produce_block(vec![landed.clone()]), 0);
+
+    let block = r.produce_block(vec![
+        // 0: an unknown blockhash and no attestation.
+        sign(unknown, &alice, &[send(2)], &[]),
+        // 1: an unknown blockhash and a malformed instruction of the program.
+        with_key(unknown, &[malformed.clone()]),
+        // 2: an unknown blockhash and a post-quantum signature that doesn't verify.
+        forged(unknown, 3),
+        // 3: already landed, and since then its signer requires a key it doesn't carry.
+        early,
+        // 4: a malformed instruction and an Ed25519 signature that doesn't verify.
+        unsigned(with_key(fresh, &[malformed])),
+        // 5: already landed, sent again with an Ed25519 signature that doesn't verify.
+        unsigned(landed),
+        // 6: only its post-quantum signature is wrong.
+        forged(fresh, 4),
+    ]);
+    assert_rejected(&block, 0, TransactionError::SignatureFailure, "requires its post-quantum key");
+    assert_rejected(&block, 1, TransactionError::SanitizeFailure, "SetRequired needs");
+    assert_rejected(&block, 2, TransactionError::BlockhashNotFound, "");
+    assert_rejected(&block, 3, TransactionError::SignatureFailure, "requires its post-quantum key");
+    assert_rejected(&block, 4, TransactionError::SanitizeFailure, "SetRequired needs");
+    assert_rejected(&block, 5, TransactionError::AlreadyProcessed, "under another signature");
+    assert_rejected(&block, 6, TransactionError::SignatureFailure, "doesn't verify");
 }
 
 /// `cargo test --release -p neuron-sequencer --test post_quantum -- --ignored --nocapture`

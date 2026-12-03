@@ -226,7 +226,27 @@ pub fn sanitize_transaction(tx: &Transaction) -> Result<CheckedTransaction, Reje
     sanitize(tx.clone(), reserved_keys(false)).map(|s| s.checked())
 }
 
-/// Verify every signature. Call after `sanitize_transaction`, which bounds the work.
+/// Which signatures admission verifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verify {
+    /// None: a simulation that asked to skip them.
+    Nothing,
+    /// Ed25519, then every post-quantum attestation: what a block does.
+    Everything,
+    /// The post-quantum attestations only. The caller has verified Ed25519.
+    PostQuantumOnly,
+}
+
+impl Verify {
+    fn all_or_nothing(verify_signatures: bool) -> Self {
+        match verify_signatures {
+            true => Verify::Everything,
+            false => Verify::Nothing,
+        }
+    }
+}
+
+/// Verify every Ed25519 signature. Call after `sanitize_transaction`, which bounds the work.
 pub fn verify_signatures(tx: &Transaction) -> Result<(), Rejection> {
     tx.verify().map_err(Rejection::from)
 }
@@ -608,7 +628,14 @@ impl Rollup {
     /// block's compute budget and the fee payer, which the SVM checks), against the
     /// current state.
     pub fn check_transaction(&self, tx: &Transaction, verify_signatures: bool) -> Result<CheckedTransaction, Rejection> {
-        self.admit(tx.clone(), &HashSet::new(), verify_signatures, self.slot + 1).map(|s| s.checked())
+        self.admit(tx.clone(), &HashSet::new(), Verify::all_or_nothing(verify_signatures), self.slot + 1).map(|s| s.checked())
+    }
+
+    /// `check_transaction` for a transaction whose Ed25519 signatures the caller has already
+    /// verified (`verify_signatures`, which needs no state, so it can run before taking a
+    /// lock on the chain): every other check, post-quantum attestations included.
+    pub fn check_presigned_transaction(&self, tx: &Transaction) -> Result<CheckedTransaction, Rejection> {
+        self.admit(tx.clone(), &HashSet::new(), Verify::PostQuantumOnly, self.slot + 1).map(|s| s.checked())
     }
 
     /// Stateless checks, then the post-quantum rules that need no signature check (when the
@@ -619,7 +646,7 @@ impl Rollup {
         &self,
         tx: Transaction,
         in_block: &HashSet<Signature>,
-        verify_signatures: bool,
+        verify: Verify,
         block_slot: Slot,
     ) -> Result<Sanitized, Rejection> {
         let post_quantum = self.post_quantum_active_at(block_slot);
@@ -642,8 +669,10 @@ impl Rollup {
             sanitized.seen_marker.as_ref(),
             in_block,
         )?;
-        if verify_signatures {
+        if verify == Verify::Everything {
             sanitized.tx.verify()?;
+        }
+        if verify != Verify::Nothing {
             if let Some(attested) = &attested {
                 attested.verify(legacy_message(&sanitized.tx)).map_err(refused)?;
             }
@@ -658,7 +687,7 @@ impl Rollup {
         let signature = tx.signatures.first().copied().unwrap_or_default();
         let keys = &tx.message.account_keys;
         let accounts = OverlayAccounts::new(&self.accounts);
-        let outcome = match self.admit(tx.clone(), &HashSet::new(), verify_signatures, self.slot + 1) {
+        let outcome = match self.admit(tx.clone(), &HashSet::new(), Verify::all_or_nothing(verify_signatures), self.slot + 1) {
             Err(rejection) => rejected(&accounts, signature, keys, rejection),
             Ok(sanitized) => self.execute(&accounts, vec![sanitized], false).pop().expect("one outcome per transaction"),
         };
@@ -856,7 +885,7 @@ impl Rollup {
         for (i, tx) in txs.into_iter().enumerate() {
             let signature = tx.signatures.first().copied().unwrap_or_default();
             let keys = tx.message.account_keys.clone();
-            let admitted = self.admit(tx, &in_block, true, self.slot).and_then(|s| {
+            let admitted = self.admit(tx, &in_block, Verify::Everything, self.slot).and_then(|s| {
                 let units = s.limits.compute_unit_limit as u64;
                 if block_units + units > MAX_BLOCK_COMPUTE_UNITS {
                     return Err(Rejection::with(

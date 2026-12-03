@@ -22,9 +22,12 @@
 //! # Record
 //!
 //! One per owner, at `Pubkey::create_with_seed(owner, "pq", PROGRAM_ID)`, owned by this
-//! program. The owner creates it with the system program's `CreateAccountWithSeed` (all
-//! zeros, exactly `record_size(scheme)` bytes), then `Register` fills it. BYTE OFFSETS ARE
-//! AN INTERFACE: admission and clients read them directly.
+//! program. The owner makes it with the system program (all zeros, exactly
+//! `record_size(scheme)` bytes), then `Register` fills it. Make it with a transfer of the
+//! rent and `AllocateWithSeed` (which also hands it to this program), not with
+//! `CreateAccountWithSeed`: anyone can send lamports to the address first, and creating an
+//! account that already holds lamports fails. BYTE OFFSETS ARE AN INTERFACE: admission and
+//! clients read them directly.
 //!
 //! | offset | size | field                                                        |
 //! |-------:|-----:|--------------------------------------------------------------|
@@ -48,8 +51,8 @@
 //! |   2 | Rotate      | scheme, current key hash (32), new public key        | record (writable), owner (signer) |
 //! |   3 | Attest      | scheme, signer (32), key hash (32), signature        | none needed; see below            |
 //!
-//! * `Register` needs an attestation by the new key in the same transaction (proof that the
-//!   owner holds it).
+//! * `Register` needs an attestation for the owner by the new key in the same transaction
+//!   (proof that whoever holds that key signed for this owner).
 //! * `SetRequired` needs an attestation by the registered key, named by `current key hash`.
 //! * `Rotate` needs attestations by the current key and by the new key.
 //! * `Attest` carries one post-quantum signature for one of the transaction's signers. It
@@ -60,12 +63,16 @@
 //!
 //! # What an attestation signs
 //!
-//! `signing_digest(message)`: sha256 of `MESSAGE_DOMAIN`, then the serialized message (the
-//! bytes Ed25519 signs) with the signature bytes of every `Attest` instruction set to zero.
-//! So it covers the whole message, the recent blockhash and every other attestation's signer
-//! and key hash included, and can't be moved to another transaction. The scheme signs those
-//! 32 bytes with the context string `SIGNING_CONTEXT` (ML-DSA.Sign, FIPS 204 Algorithm 2,
-//! no pre-hash).
+//! Two hashes. `message_digest(message)` is sha256 of `MESSAGE_DOMAIN`, then the serialized
+//! message (the bytes Ed25519 signs) with the signature bytes of every `Attest` instruction
+//! set to zero. So it covers the whole message, the recent blockhash and every attestation's
+//! signer and key hash included, and can't be moved to another transaction.
+//!
+//! `signing_digest(message digest, signer, key hash)` is sha256 of `ATTEST_DOMAIN`, the
+//! signer, the key hash and that message digest: what the one attestation for that signer by
+//! that key signs. So a signature is good for one signer only. Two signers that name the same
+//! key each need a signature of their own. The scheme signs those 32 bytes with the context
+//! string `SIGNING_CONTEXT` (ML-DSA.Sign, FIPS 204 Algorithm 2, no pre-hash).
 //!
 //! # Replays
 //!
@@ -98,8 +105,10 @@ pub const SCHEME_ML_DSA_44: u8 = 1;
 pub const ML_DSA_44_PUBLIC_KEY_LEN: usize = 1312;
 pub const ML_DSA_44_SIGNATURE_LEN: usize = 2420;
 
-/// First bytes hashed into `signing_digest`.
+/// First bytes hashed into `message_digest`.
 pub const MESSAGE_DOMAIN: &[u8] = b"neuron-pq-tx-v1";
+/// First bytes hashed into `signing_digest`.
+pub const ATTEST_DOMAIN: &[u8] = b"neuron-pq-attest-v1";
 /// The scheme's context string for attestations (FIPS 204 `ctx`).
 pub const SIGNING_CONTEXT: &[u8] = b"neuron-network/tx/v1";
 /// First bytes hashed into `key_hash`.
@@ -200,7 +209,7 @@ pub fn ml_dsa_44_verify(public_key: &[u8], message: &[u8], context: &[u8], signa
     VerifyingKey::<MlDsa44>::decode(&public_key).verify_with_context(message, context, &signature)
 }
 
-/// Verify an attestation's signature over a transaction's `signing_digest`.
+/// Verify an attestation's signature over its `signing_digest`.
 pub fn verify_attestation(scheme: u8, public_key: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
     match scheme {
         SCHEME_ML_DSA_44 => ml_dsa_44_verify(public_key, digest, SIGNING_CONTEXT, signature),
@@ -208,8 +217,9 @@ pub fn verify_attestation(scheme: u8, public_key: &[u8], digest: &[u8; 32], sign
     }
 }
 
-/// The 32 bytes an attestation signs: see the module docs.
-pub fn signing_digest(message: &Message) -> [u8; 32] {
+/// A message as attestations see it, in 32 bytes: its `Attest` signatures count as zero.
+/// See the module docs.
+pub fn message_digest(message: &Message) -> [u8; 32] {
     let mut blank = message.clone();
     for ix in &mut blank.instructions {
         let to_program = message.account_keys.get(ix.program_id_index as usize) == Some(&PROGRAM_ID);
@@ -221,14 +231,20 @@ pub fn signing_digest(message: &Message) -> [u8; 32] {
     sha256(&[MESSAGE_DOMAIN, &bytes])
 }
 
+/// The 32 bytes the attestation for `signer` by the key `key_hash` signs, in a message with
+/// this `message_digest`. See the module docs.
+pub fn signing_digest(message_digest: &[u8; 32], signer: &Pubkey, key_hash: &[u8; 32]) -> [u8; 32] {
+    sha256(&[ATTEST_DOMAIN, signer.as_ref(), key_hash, message_digest])
+}
+
 /// What a transaction with attestations is remembered by, next to its first Ed25519
 /// signature, for duplicate detection: the same message can't land twice however it is
 /// signed. Shaped like a signature so it lives in the same sets (and snapshots) as real
 /// ones. Its second half is all ones, which is not a canonical Ed25519 scalar, so no
 /// signature that verifies is ever equal to a marker.
-pub fn seen_marker(digest: &[u8; 32]) -> Signature {
+pub fn seen_marker(message_digest: &[u8; 32]) -> Signature {
     let mut bytes = [0xFF; 64];
-    bytes[..32].copy_from_slice(&sha256(&[SEEN_DOMAIN, digest]));
+    bytes[..32].copy_from_slice(&sha256(&[SEEN_DOMAIN, message_digest]));
     Signature::from(bytes)
 }
 
@@ -341,11 +357,12 @@ fn parse(data: &[u8]) -> Result<Parsed<'_>, &'static str> {
     }
 }
 
-/// Build the program's instructions. A transaction that registers a key is: the system
-/// program's `CreateAccountWithSeed` for `record_address(owner)` (base = owner, seed =
-/// `RECORD_SEED`, space = `record_size(scheme)`, owner = `PROGRAM_ID`, rent-exempt), an
-/// `attest` by the new key, and `register`. Sign `signing_digest(&message)` after the
-/// message is complete, then put the signatures in with `set_attestation_signature`.
+/// Build the program's instructions. A transaction that registers a key is: a system
+/// transfer of the rent to `record_address(owner)`, the system program's `AllocateWithSeed`
+/// for it (base = owner, seed = `RECORD_SEED`, space = `record_size(scheme)`, owner =
+/// `PROGRAM_ID`), an `attest` by the new key, and `register`. Once the message is complete,
+/// each attestation signs its `signing_digest`; put the signatures in with
+/// `set_attestation_signature`.
 pub mod instruction {
     use super::*;
 
@@ -425,18 +442,30 @@ pub(crate) struct Checked {
     pub attestations: u64,
     /// Its `seen_marker`, when it carries any.
     pub seen: Option<Signature>,
+    /// The message's `message_digest`.
     digest: [u8; 32],
-    /// One per attestation: instruction index, scheme, signer and the public key to verify with.
-    pending: Vec<(usize, u8, Pubkey, Vec<u8>)>,
+    /// One per attestation, still to verify.
+    pending: Vec<Pending>,
+}
+
+/// An attestation whose signature is still to verify.
+#[derive(Debug)]
+struct Pending {
+    instruction: usize,
+    scheme: u8,
+    signer: Pubkey,
+    key_hash: [u8; 32],
+    public_key: Vec<u8>,
 }
 
 impl Checked {
     /// Verify every attestation's signature (the expensive part). `message` is the one
     /// `check` was given.
     pub fn verify(&self, message: &Message) -> Result<(), Refusal> {
-        for (i, scheme, signer, public_key) in &self.pending {
+        for Pending { instruction: i, scheme, signer, key_hash, public_key } in &self.pending {
             let signature = &message.instructions[*i].data[ATTEST_HEADER_LEN..];
-            if !verify_attestation(*scheme, public_key, &self.digest, signature) {
+            let digest = signing_digest(&self.digest, signer, key_hash);
+            if !verify_attestation(*scheme, public_key, &digest, signature) {
                 return Err(Refusal::Unattested(format!("instruction {i}: the post-quantum signature for {signer} doesn't verify")));
             }
         }
@@ -461,15 +490,16 @@ pub(crate) fn count_attestations(message: &Message) -> u64 {
 /// 1. Every instruction of the program is well formed.
 /// 2. Every `Attest` is for one of the transaction's signers and names a key that is either
 ///    in that signer's record or in a `Register`/`Rotate` of this transaction for that
-///    signer. (`verify`: its signature verifies over `signing_digest(message)`.)
+///    signer. (`verify`: its signature verifies over its `signing_digest`.)
 /// 3. `Register`, `SetRequired` and `Rotate` are backed by the attestations they need.
 /// 4. Every signer whose record requires its key has an attestation by that key.
 pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<AccountSharedData>) -> Result<Checked, Refusal> {
     let signers = &message.account_keys[..(message.header.num_required_signatures as usize).min(message.account_keys.len())];
     let record_of = |owner: &Pubkey| account(&record_address(owner)).and_then(|a| Record::of(owner, &a));
 
-    // (instruction index, the owner account for the three record instructions, what it is)
-    let mut ours: Vec<(usize, Option<Pubkey>, Parsed)> = Vec::new();
+    // (instruction index, the owner account for the three record instructions, what it is,
+    // and for `Register` and `Rotate` the hash of the key it brings: hashed once, here)
+    let mut ours: Vec<(usize, Option<Pubkey>, Parsed, Option<[u8; 32]>)> = Vec::new();
     for (i, ix) in message.instructions.iter().enumerate() {
         if message.account_keys.get(ix.program_id_index as usize) != Some(&PROGRAM_ID) {
             continue;
@@ -484,14 +514,18 @@ pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<Accou
                 })?)
             }
         };
-        ours.push((i, owner, parsed));
+        let brings = match parsed {
+            Parsed::Register { scheme, public_key } | Parsed::Rotate { scheme, public_key, .. } => Some(key_hash(scheme, public_key)),
+            _ => None,
+        };
+        ours.push((i, owner, parsed, brings));
     }
 
     // (signer, key hash) -> whether the key is the one in the signer's record (rather than
     // one this transaction brings with it).
     let mut attested: HashMap<(Pubkey, [u8; 32]), bool> = HashMap::new();
     let mut pending = Vec::new();
-    for (i, _, parsed) in &ours {
+    for (i, _, parsed, _) in &ours {
         let Parsed::Attest { scheme, signer, key_hash: named, .. } = *parsed else {
             continue;
         };
@@ -503,9 +537,9 @@ pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<Accou
         let registered = record_of(&signer).filter(|r| r.scheme == scheme && r.key_hash == named).map(|r| r.public_key);
         let from_record = registered.is_some();
         let public_key = registered.or_else(|| {
-            ours.iter().find_map(|(_, owner, p)| match *p {
+            ours.iter().find_map(|(_, owner, p, brings)| match *p {
                 Parsed::Register { scheme: s, public_key } | Parsed::Rotate { scheme: s, public_key, .. }
-                    if *owner == Some(signer) && s == scheme && key_hash(s, public_key) == named =>
+                    if *owner == Some(signer) && s == scheme && *brings == Some(named) =>
                 {
                     Some(public_key.to_vec())
                 }
@@ -520,13 +554,14 @@ pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<Accou
         if attested.insert((signer, named), from_record).is_some() {
             return Err(Refusal::Malformed(format!("instruction {i}: a second attestation for {signer} by the same key")));
         }
-        pending.push((*i, scheme, signer, public_key));
+        pending.push(Pending { instruction: *i, scheme, signer, key_hash: named, public_key });
     }
 
-    for (i, owner, parsed) in &ours {
+    for (i, owner, parsed, brings) in &ours {
         let Some(owner) = *owner else {
             continue;
         };
+        let brought = || brings.expect("hashed above for Register and Rotate");
         // A key the instruction names as current must be the one in the record: an
         // attestation by a key that this same transaction introduces doesn't count. (The
         // program checks the record again when it runs, against the state at that point.)
@@ -535,11 +570,11 @@ pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<Accou
             _ => Err(Refusal::Unattested(format!("instruction {i}: needs an attestation for {owner} by {which}"))),
         };
         match *parsed {
-            Parsed::Register { scheme, public_key } => need(key_hash(scheme, public_key), false, "the key being registered")?,
+            Parsed::Register { .. } => need(brought(), false, "the key being registered")?,
             Parsed::SetRequired { current, .. } => need(current, true, "the registered key")?,
-            Parsed::Rotate { scheme, current, public_key } => {
+            Parsed::Rotate { current, .. } => {
                 need(current, true, "the current key")?;
-                need(key_hash(scheme, public_key), false, "the new key")?;
+                need(brought(), false, "the new key")?;
             }
             Parsed::Attest { .. } => {}
         }
@@ -558,7 +593,7 @@ pub(crate) fn check(message: &Message, account: impl Fn(&Pubkey) -> Option<Accou
     if pending.is_empty() {
         return Ok(Checked::default());
     }
-    let digest = signing_digest(message);
+    let digest = message_digest(message);
     Ok(Checked { attestations: pending.len() as u64, seen: Some(seen_marker(&digest)), digest, pending })
 }
 
@@ -688,6 +723,9 @@ mod tests {
     #[test]
     fn program_id_and_record_layout() {
         assert_eq!(PROGRAM_ID.to_string(), "NeuronPostQuantumKeys1111111111111111111111");
+        // Off the curve, so no key pair exists for the address: before the program is there,
+        // nothing but lamports can ever be at it (`Rollup::schedule_post_quantum` relies on that).
+        assert!(!PROGRAM_ID.is_on_curve());
         assert_eq!(record_size(SCHEME_ML_DSA_44), Some(1386));
         assert_eq!(record_size(0), None);
         let owner = Pubkey::new_from_array([7; 32]);
@@ -813,7 +851,7 @@ mod tests {
             instruction::register(&me, SCHEME_ML_DSA_44, &public),
         ];
         let mut message = Message::new_with_blockhash(&ixs, Some(&me), &r.latest_blockhash());
-        let signature = signing.expanded_key().sign_deterministic(&signing_digest(&message), SIGNING_CONTEXT).unwrap().encode();
+        let signature = signing.expanded_key().sign_deterministic(&signing_digest(&message_digest(&message), &me, &hash), SIGNING_CONTEXT).unwrap().encode();
         assert!(instruction::set_attestation_signature(&mut message, &me, &hash, &signature));
         let block = r.produce_block(vec![Transaction::new(&[&alice], message, r.latest_blockhash())]);
         assert_eq!(block.transactions[0].status, Ok(()), "{:?}", block.transactions[0].logs);
