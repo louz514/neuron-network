@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
+    "@noble/post-quantum": "0.7.1",
     "@solana/web3.js": "^1.99.0"
   },
   "devDependencies": {
