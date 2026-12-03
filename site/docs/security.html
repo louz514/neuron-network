@@ -88,6 +88,28 @@
         <li>Prompts and outputs never leave the machine. Receipts hold only salted commitments. The private batch records hold the salts and must not be published.</li>
       </ul>
 
+      <h2 id="quantum">Quantum computers</h2>
+      <p>Neuron Network isn't quantum-safe yet, and neither is Solana. Both prove who sent a transaction with the same kind of signature (Ed25519), and a powerful enough quantum computer could forge one. On December 3, 2026 the Solana Foundation published <a href="https://solana.com/news/solana-is-going-post-quantum">its post-quantum plan</a>. It says holders don't need to do anything today, and it sets two targets: backup keys that still work if a signature scheme is broken, on Solana's main network by March 31, 2027, and quantum-safe signatures on validators' votes by the end of 2027.</p>
+      <p>Here is what a broken signature scheme would reach on Neuron Network, and what it wouldn't.</p>
+      <table>
+        <thead><tr><th>Part</th><th>What protects it</th><th>If Ed25519 were broken</th></tr></thead>
+        <tbody>
+          <tr><td>Transactions on Neuron Network</td><td>Ed25519 signatures, checked the way Solana checks them</td><td>Could be forged</td></tr>
+          <tr><td>Checkpoints on Solana</td><td>The sequencer's key. The admin key can replace it, or rewind a bad checkpoint.</td><td>Could be forged, the admin key included</td></tr>
+          <tr><td>Allowances and the bridge</td><td>Owner, session, admin and relayer keys</td><td>Could be forged</td></tr>
+          <tr><td>Fingerprints (state roots, receipt chains, Merkle proofs, the model's hash)</td><td>SHA-256</td><td>Still hold. The known quantum attacks weaken SHA-256 without breaking it.</td></tr>
+          <tr><td>Whether a story came from the model</td><td>The model's math uses whole numbers, so the same model always writes the same story</td><td>Not affected. The check uses no signature.</td></tr>
+        </tbody>
+      </table>
+      <p>What we plan to do:</p>
+      <ul>
+        <li><strong>Take Solana's upgrade.</strong> Neuron Network runs Solana's own execution software (Agave, version 3.0.13 today). The backup keys and the new signatures arrive in later Agave releases, and we'll move to them when they're out. That is an upgrade we have to make. It doesn't happen by itself.</li>
+        <li><strong>Back up our own keys.</strong> The sequencer key, the admin key and the programs' upgrade authority are Solana keys, so we'll register backup keys for them when Solana's program for it reaches the network they're on. Today the admin can replace the sequencer key at once, and the admin key changes hands in two steps.</li>
+        <li><strong>Room for bigger signatures.</strong> The schemes named so far have signatures of 666 bytes (Falcon-512), 2,420 bytes (ML-DSA-44) and 7,856 bytes (SLH-DSA-128s), against 64 for Ed25519. A Neuron Network transaction can be 64 KiB, so size isn't the obstacle. Checking them is, and that comes with the upgrade.</li>
+        <li><strong>The consensus step isn't ours.</strong> It changes how Solana's validators sign their votes. Neuron Network has one sequencer and no votes, so that step protects the Solana chain that keeps our checkpoints.</li>
+      </ul>
+      <p>None of this is built yet, and no one's funds depend on it today. Neuron Network runs on our servers, its checkpoints go to Solana's test network, and the bridge isn't public.</p>
+
       <h2 id="reviews">Reviews</h2>
       <p>The programs, the plugin and SDK, and Neuron Network each had an independent security review. Every critical, high and medium finding was fixed with a regression test, including duplicate-account supply inflation and a one-transaction halt in Neuron Network, front-running of its initialization, and approval-time payee substitution in the allowance. Remaining known limits: Neuron Network account scans are a full pass (no owner index yet), block headers are kept in memory, timestamps rely on the sequencer's clock, and Token-2022 mints aren't supported. None of this has had an external audit; that comes before mainnet.</p>
     </main>
