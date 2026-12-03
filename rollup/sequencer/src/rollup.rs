@@ -10,7 +10,7 @@
 use {
     crate::{
         bank::{AccountStore, AccountsDb, LinearForkGraph, OverlayAccounts},
-        infer, state_root,
+        infer, pq, state_root,
     },
     agave_feature_set::FeatureSet,
     agave_reserved_account_keys::ReservedAccountKeys,
@@ -158,6 +158,12 @@ pub struct CheckedTransaction {
 struct Sanitized {
     tx: SanitizedTransaction,
     limits: ComputeBudgetLimits,
+    /// Post-quantum attestations it carries (zero while post-quantum keys are off): each
+    /// pays the per-signature fee.
+    attestations: u64,
+    /// What it is remembered by besides its first signature (`pq::seen_marker`), when it
+    /// carries attestations.
+    seen_marker: Option<Signature>,
 }
 
 impl Sanitized {
@@ -165,7 +171,7 @@ impl Sanitized {
         CheckedTransaction {
             signature: *self.tx.signature(),
             compute_unit_limit: self.limits.compute_unit_limit as u64,
-            fee: fee_details(&self.tx, self.limits.get_prioritization_fee()).total_fee(),
+            fee: fee_details(&self.tx, self.limits.get_prioritization_fee(), self.attestations).total_fee(),
         }
     }
 }
@@ -178,6 +184,32 @@ static RESERVED_ACCOUNT_KEYS: LazyLock<HashSet<Pubkey>> = LazyLock::new(|| {
     keys.active
 });
 
+/// The reserved set once post-quantum keys are active: their program is a builtin too.
+static RESERVED_ACCOUNT_KEYS_WITH_PQ: LazyLock<HashSet<Pubkey>> = LazyLock::new(|| {
+    let mut keys = RESERVED_ACCOUNT_KEYS.clone();
+    keys.insert(pq::PROGRAM_ID);
+    keys
+});
+
+fn reserved_keys(post_quantum: bool) -> &'static HashSet<Pubkey> {
+    if post_quantum {
+        &RESERVED_ACCOUNT_KEYS_WITH_PQ
+    } else {
+        &RESERVED_ACCOUNT_KEYS
+    }
+}
+
+/// What a rollup is configured with besides its genesis time. Part of the chain's rules:
+/// every node that produces or replays its blocks needs the same values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RollupConfig {
+    /// The slot from which post-quantum keys exist (`pq`): the block at this slot is the
+    /// first that has the program's account and applies its admission rules. `Some(0)`:
+    /// from genesis (the program's account is part of the genesis state). `None`: never,
+    /// and the chain is exactly what it was before post-quantum keys existed.
+    pub post_quantum_activation_slot: Option<Slot>,
+}
+
 /// Accounts transactions may not write-lock (sysvars, builtins, ...): Agave's active
 /// reserved set, demoted to read-only in every message, as on Solana.
 pub fn reserved_account_keys() -> &'static HashSet<Pubkey> {
@@ -187,8 +219,11 @@ pub fn reserved_account_keys() -> &'static HashSet<Pubkey> {
 /// The checks that need nothing but the transaction: size, signature count, account
 /// key and lock limits (no duplicates), sanitization, no loader-v3 instructions and a
 /// valid compute budget. Cheap and bounded, so run them before verifying signatures.
+///
+/// The fee it reports doesn't count post-quantum attestations, which depend on whether they
+/// are active for the next block: `Rollup::check_transaction` and `Rollup::fee_for_message` do.
 pub fn sanitize_transaction(tx: &Transaction) -> Result<CheckedTransaction, Rejection> {
-    sanitize(tx.clone()).map(|s| s.checked())
+    sanitize(tx.clone(), reserved_keys(false)).map(|s| s.checked())
 }
 
 /// Verify every signature. Call after `sanitize_transaction`, which bounds the work.
@@ -196,7 +231,7 @@ pub fn verify_signatures(tx: &Transaction) -> Result<(), Rejection> {
     tx.verify().map_err(Rejection::from)
 }
 
-fn sanitize(tx: Transaction) -> Result<Sanitized, Rejection> {
+fn sanitize(tx: Transaction, reserved: &HashSet<Pubkey>) -> Result<Sanitized, Rejection> {
     use TransactionError::*;
     let size = bincode::serialized_size(&tx).map_err(|_| SanitizeFailure)? as usize;
     if size > MAX_TRANSACTION_SIZE {
@@ -213,7 +248,7 @@ fn sanitize(tx: Transaction) -> Result<Sanitized, Rejection> {
             format!("{} signatures for {required} required signers", tx.signatures.len()),
         ));
     }
-    let tx = SanitizedTransaction::try_from_legacy_transaction(tx, &RESERVED_ACCOUNT_KEYS)?;
+    let tx = SanitizedTransaction::try_from_legacy_transaction(tx, reserved)?;
     SanitizedTransaction::validate_account_locks(tx.message(), MAX_TX_ACCOUNT_LOCKS)?;
     if let Some(i) = SVMMessage::program_instructions_iter(&tx).position(|(id, _)| bpf_loader_upgradeable::check_id(id)) {
         return Err(Rejection::with(
@@ -222,15 +257,21 @@ fn sanitize(tx: Transaction) -> Result<Sanitized, Rejection> {
         ));
     }
     let limits = process_compute_budget_instructions(SVMMessage::program_instructions_iter(&tx), &FEATURE_SET)?;
-    Ok(Sanitized { tx, limits })
+    Ok(Sanitized { tx, limits, attestations: 0, seen_marker: None })
 }
 
-fn fee_details(tx: &SanitizedTransaction, prioritization_fee: u64) -> FeeDetails {
+/// The legacy message a sanitized transaction was built from.
+fn legacy_message(tx: &SanitizedTransaction) -> &Message {
+    tx.message().legacy_message().expect("the rollup only builds sanitized transactions from legacy ones")
+}
+
+fn fee_details(tx: &SanitizedTransaction, prioritization_fee: u64, attestations: u64) -> FeeDetails {
     let signatures = tx
         .num_transaction_signatures()
         .saturating_add(tx.num_ed25519_signatures())
         .saturating_add(tx.num_secp256k1_signatures())
-        .saturating_add(tx.num_secp256r1_signatures());
+        .saturating_add(tx.num_secp256r1_signatures())
+        .saturating_add(attestations);
     FeeDetails::new(signatures.saturating_mul(LAMPORTS_PER_SIGNATURE), prioritization_fee)
 }
 
@@ -240,6 +281,7 @@ pub struct Rollup {
     _fork_graph: Arc<RwLock<LinearForkGraph>>,
     processor: TransactionBatchProcessor<LinearForkGraph>,
     feature_set: SVMFeatureSet,
+    config: RollupConfig,
     epoch_schedule: EpochSchedule,
     genesis_time: UnixTimestamp,
     slot: Slot,
@@ -315,6 +357,11 @@ impl Rollup {
     /// Empty rollup with the builtins (system, loaders, compute budget) and sysvars.
     /// Deploy programs and fund accounts before the first block.
     pub fn new(genesis_time: UnixTimestamp) -> Self {
+        Self::with_config(genesis_time, RollupConfig::default())
+    }
+
+    /// `new`, with the chain's configured rules.
+    pub fn with_config(genesis_time: UnixTimestamp, config: RollupConfig) -> Self {
         let feature_set = SVMFeatureSet::all_enabled();
         let fork_graph = Arc::new(RwLock::new(LinearForkGraph));
         let processor = TransactionBatchProcessor::new(
@@ -329,6 +376,7 @@ impl Rollup {
             _fork_graph: fork_graph,
             processor,
             feature_set,
+            config,
             epoch_schedule: EpochSchedule::without_warmup(),
             genesis_time,
             slot: 0,
@@ -342,8 +390,31 @@ impl Rollup {
         rollup.write_sysvars();
         rollup.processor.fill_missing_sysvar_cache_entries(&rollup.accounts);
         rollup.register_builtins();
+        if config.post_quantum_activation_slot == Some(0) {
+            rollup.register_post_quantum_builtin();
+        }
         rollup.admin_changed();
         rollup
+    }
+
+    pub fn config(&self) -> RollupConfig {
+        self.config
+    }
+
+    /// Whether the block at `slot` has post-quantum keys: their program and its admission rules.
+    pub fn post_quantum_active_at(&self, slot: Slot) -> bool {
+        self.config.post_quantum_activation_slot.is_some_and(|activation| slot >= activation)
+    }
+
+    /// Add the post-quantum keys program: its account (so it is in the state root from
+    /// here on) and its entry in the program cache. Storing the account again is harmless.
+    fn register_post_quantum_builtin(&self) {
+        self.processor.add_builtin(
+            &self.accounts,
+            pq::PROGRAM_ID,
+            pq::PROGRAM_NAME,
+            ProgramCacheEntry::new_builtin(0, pq::PROGRAM_NAME.len(), pq::Entrypoint::vm),
+        );
     }
 
     fn register_builtins(&self) {
@@ -441,7 +512,8 @@ impl Rollup {
     pub fn is_blockhash_valid(&self, blockhash: &Hash) -> bool {
         self.recent_blockhashes.contains(blockhash)
     }
-    /// Signatures remembered for duplicate detection (those of the last 150 blockhashes).
+    /// Signatures remembered for duplicate detection (those of the last 150 blockhashes),
+    /// counting the message marker of each transaction that carried a post-quantum attestation.
     pub fn seen_signature_count(&self) -> usize {
         self.seen_signatures.values().map(HashSet::len).sum()
     }
@@ -471,27 +543,44 @@ impl Rollup {
             signatures: vec![Signature::default(); message.header.num_required_signatures as usize],
             message: message.clone(),
         };
-        sanitize(tx).map(|s| s.checked().fee).map_err(|r| r.error)
+        let post_quantum = self.post_quantum_active_at(self.slot + 1);
+        let mut sanitized = sanitize(tx, reserved_keys(post_quantum)).map_err(|r| r.error)?;
+        if post_quantum {
+            sanitized.attestations = pq::count_attestations(message);
+        }
+        Ok(sanitized.checked().fee)
     }
 
-    /// Whether `tx` references a recent blockhash and hasn't landed already.
+    /// Whether `tx` references a recent blockhash and hasn't landed already (by its first
+    /// signature; `check_transaction` also knows a transaction with post-quantum
+    /// attestations by its message).
     pub fn check_age_and_status(&self, tx: &Transaction) -> Result<(), Rejection> {
         let signature = tx.signatures.first().copied().unwrap_or_default();
-        self.check_age_and_status_of(&tx.message.recent_blockhash, &signature, &HashSet::new())
+        self.check_age_and_status_of(&tx.message.recent_blockhash, &signature, None, &HashSet::new())
     }
 
+    /// `seen_marker`: what a transaction with post-quantum attestations is also remembered
+    /// by, so the same message can't land again under a different Ed25519 signature.
     fn check_age_and_status_of(
         &self,
         blockhash: &Hash,
         signature: &Signature,
+        seen_marker: Option<&Signature>,
         in_block: &HashSet<Signature>,
     ) -> Result<(), Rejection> {
         if !self.recent_blockhashes.contains(blockhash) {
             return Err(TransactionError::BlockhashNotFound.into());
         }
-        let seen = self.seen_signatures.get(blockhash).is_some_and(|s| s.contains(signature));
-        if seen || in_block.contains(signature) {
+        let landed = self.seen_signatures.get(blockhash);
+        let seen = |s: &Signature| landed.is_some_and(|set| set.contains(s)) || in_block.contains(s);
+        if seen(signature) {
             return Err(TransactionError::AlreadyProcessed.into());
+        }
+        if seen_marker.is_some_and(seen) {
+            return Err(Rejection::with(
+                TransactionError::AlreadyProcessed,
+                "this message already landed with a post-quantum attestation, under another signature",
+            ));
         }
         Ok(())
     }
@@ -500,15 +589,45 @@ impl Rollup {
     /// block's compute budget and the fee payer, which the SVM checks), against the
     /// current state.
     pub fn check_transaction(&self, tx: &Transaction, verify_signatures: bool) -> Result<CheckedTransaction, Rejection> {
-        self.admit(tx.clone(), &HashSet::new(), verify_signatures).map(|s| s.checked())
+        self.admit(tx.clone(), &HashSet::new(), verify_signatures, self.slot + 1).map(|s| s.checked())
     }
 
-    /// Stateless checks, then blockhash and duplicates, then (the expensive part) signatures.
-    fn admit(&self, tx: Transaction, in_block: &HashSet<Signature>, verify_signatures: bool) -> Result<Sanitized, Rejection> {
-        let sanitized = sanitize(tx)?;
-        self.check_age_and_status_of(sanitized.tx.message().recent_blockhash(), sanitized.tx.signature(), in_block)?;
+    /// Stateless checks, then the post-quantum rules that need no signature check (when the
+    /// block at `block_slot` has them), then blockhash and duplicates, then (the expensive
+    /// part) signatures: Ed25519, then post-quantum. Reads accounts as they are now, which
+    /// for a block is as it started: admission runs before any of its transactions execute.
+    fn admit(
+        &self,
+        tx: Transaction,
+        in_block: &HashSet<Signature>,
+        verify_signatures: bool,
+        block_slot: Slot,
+    ) -> Result<Sanitized, Rejection> {
+        let post_quantum = self.post_quantum_active_at(block_slot);
+        let mut sanitized = sanitize(tx, reserved_keys(post_quantum))?;
+        let refused = |refusal| match refusal {
+            pq::Refusal::Malformed(detail) => Rejection::with(TransactionError::SanitizeFailure, detail),
+            pq::Refusal::Unattested(detail) => Rejection::with(TransactionError::SignatureFailure, detail),
+        };
+        let attested = match post_quantum {
+            true => Some(pq::check(legacy_message(&sanitized.tx), |key| self.accounts.get(key)).map_err(refused)?),
+            false => None,
+        };
+        if let Some(attested) = &attested {
+            sanitized.attestations = attested.attestations;
+            sanitized.seen_marker = attested.seen;
+        }
+        self.check_age_and_status_of(
+            sanitized.tx.message().recent_blockhash(),
+            sanitized.tx.signature(),
+            sanitized.seen_marker.as_ref(),
+            in_block,
+        )?;
         if verify_signatures {
             sanitized.tx.verify()?;
+            if let Some(attested) = &attested {
+                attested.verify(legacy_message(&sanitized.tx)).map_err(refused)?;
+            }
         }
         Ok(sanitized)
     }
@@ -520,7 +639,7 @@ impl Rollup {
         let signature = tx.signatures.first().copied().unwrap_or_default();
         let keys = &tx.message.account_keys;
         let accounts = OverlayAccounts::new(&self.accounts);
-        let outcome = match self.admit(tx.clone(), &HashSet::new(), verify_signatures) {
+        let outcome = match self.admit(tx.clone(), &HashSet::new(), verify_signatures, self.slot + 1) {
             Err(rejection) => rejected(&accounts, signature, keys, rejection),
             Ok(sanitized) => self.execute(&accounts, vec![sanitized], false).pop().expect("one outcome per transaction"),
         };
@@ -635,6 +754,30 @@ impl Rollup {
         for (key, account) in changed {
             self.accounts.store(key, account);
         }
+        // The saved chain has the post-quantum keys program exactly if this rollup's rules say
+        // it should by then: restoring across that difference would carry on under other
+        // rules than the chain's. Past a mid-chain activation the program is one of the
+        // changed accounts; it also has to be in the program cache, as after the activation block.
+        let active = self.post_quantum_active_at(meta.slot);
+        let has_program = self
+            .accounts
+            .get(&pq::PROGRAM_ID)
+            .is_some_and(|a| a.executable() && *a.owner() == solana_sdk_ids::native_loader::id());
+        if has_program != active {
+            return Err(match active {
+                true => format!(
+                    "post-quantum keys are active from slot {:?} but the saved state at slot {} has no such program",
+                    self.config.post_quantum_activation_slot, meta.slot
+                ),
+                false => format!(
+                    "the saved state at slot {} has the post-quantum keys program, but this rollup is configured without it (activation slot {:?})",
+                    meta.slot, self.config.post_quantum_activation_slot
+                ),
+            });
+        }
+        if active && self.config.post_quantum_activation_slot != Some(0) {
+            self.register_post_quantum_builtin();
+        }
         let root = self.compute_state_root();
         if root != meta.state_root {
             let hex = |b: &[u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
@@ -680,6 +823,11 @@ impl Rollup {
         self.write_clock();
         processor.fill_missing_sysvar_cache_entries(&self.accounts);
         self.processor = processor;
+        // The activation block is the first with the post-quantum keys program (from
+        // genesis, `with_config` already added it).
+        if self.config.post_quantum_activation_slot == Some(self.slot) && self.slot > 0 {
+            self.register_post_quantum_builtin();
+        }
 
         // Admission checks. Rejected transactions never touch state.
         let mut outcomes: Vec<Option<TxOutcome>> = Vec::with_capacity(txs.len());
@@ -689,7 +837,7 @@ impl Rollup {
         for (i, tx) in txs.into_iter().enumerate() {
             let signature = tx.signatures.first().copied().unwrap_or_default();
             let keys = tx.message.account_keys.clone();
-            let admitted = self.admit(tx, &in_block, true).and_then(|s| {
+            let admitted = self.admit(tx, &in_block, true, self.slot).and_then(|s| {
                 let units = s.limits.compute_unit_limit as u64;
                 if block_units + units > MAX_BLOCK_COMPUTE_UNITS {
                     return Err(Rejection::with(
@@ -703,6 +851,7 @@ impl Rollup {
             match admitted {
                 Ok(sanitized) => {
                     in_block.insert(signature);
+                    in_block.extend(sanitized.seen_marker);
                     runnable.push((i, sanitized));
                     outcomes.push(None);
                 }
@@ -712,14 +861,18 @@ impl Rollup {
 
         if !runnable.is_empty() {
             let (indices, sanitized): (Vec<usize>, Vec<Sanitized>) = runnable.into_iter().unzip();
-            let blockhashes: Vec<Hash> = sanitized.iter().map(|s| *s.tx.message().recent_blockhash()).collect();
+            let remembered: Vec<(Hash, Option<Signature>)> =
+                sanitized.iter().map(|s| (*s.tx.message().recent_blockhash(), s.seen_marker)).collect();
             let started = Instant::now();
             let executed = self.execute(&self.accounts, sanitized, true);
             self.timings.execute = started.elapsed();
-            for ((index, blockhash), outcome) in indices.into_iter().zip(blockhashes).zip(executed) {
-                // Anything that landed (and so paid a fee) can't be replayed.
+            for ((index, (blockhash, seen_marker)), outcome) in indices.into_iter().zip(remembered).zip(executed) {
+                // Anything that landed (and so paid a fee) can't be replayed: not under its
+                // signature and, with a post-quantum attestation, not as the same message.
                 if outcome.processed {
-                    self.seen_signatures.entry(blockhash).or_default().insert(outcome.signature);
+                    let seen = self.seen_signatures.entry(blockhash).or_default();
+                    seen.insert(outcome.signature);
+                    seen.extend(seen_marker);
                 }
                 outcomes[index] = Some(outcome);
             }
@@ -873,13 +1026,21 @@ impl Rollup {
 
     /// Compute budget and fee for one transaction (what the Bank computes before handing it to the SVM).
     fn check(&self, s: &Sanitized) -> TransactionCheckResult {
-        let fee = fee_details(&s.tx, s.limits.get_prioritization_fee());
+        let fee = fee_details(&s.tx, s.limits.get_prioritization_fee(), s.attestations);
         let budget = s.limits.get_compute_budget_and_limits(
             s.limits.loaded_accounts_bytes,
             fee,
             self.feature_set.raise_cpi_nesting_limit_to_8,
         );
         Ok(CheckedTransactionDetails::new(None, Ok(budget)))
+    }
+}
+
+#[cfg(test)]
+impl Rollup {
+    /// Tests only: add a builtin program, e.g. one that invokes another by CPI.
+    pub(crate) fn add_builtin_for_tests(&self, id: Pubkey, name: &str, entry: ProgramCacheEntry) {
+        self.processor.add_builtin(&self.accounts, id, name, entry);
     }
 }
 

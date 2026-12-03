@@ -18,6 +18,7 @@ solana-program-runtime = "=3.0.13"
 solana-svm-callback = "=3.0.13"
 solana-svm-feature-set = "=3.0.13"
 solana-svm-transaction = "=3.0.13"
+solana-svm-log-collector = "=3.0.13"
 solana-sbpf = "=0.12.2"
 agave-feature-set = "=3.0.13"
 # The reserved (sysvar/builtin) account keys transactions may not write-lock.
@@ -49,6 +50,10 @@ solana-transaction = { version = "3.0.0", features = ["blake3", "verify"] }
 # features: the part splitter).
 neuron-llm-core = { path = "../../llm/core", features = ["host"] }
 
+# Post-quantum signatures (FIPS 204, ML-DSA-44): verification of the attestations the
+# post-quantum keys program accepts. Pinned exactly: what verifies is part of the chain's rules.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
+
 bincode = "1.3"
 serde = "1"
 sha2 = "0.10"
@@ -56,6 +61,9 @@ thiserror = "2"
 
 [dev-dependencies]
 hex = "0.4"
+# Post-quantum tests: a second valid Ed25519 signature for one message (what a forger could
+# make), which the ordinary signing API never produces.
+ed25519-dalek = { version = "=2.2.0", features = ["hazmat"] }
 solana-compute-budget-interface = "3.0.0"
 # The Neuron LLM core (host features: checkpoint conversion and the integer reference).
 neuron-llm-core = { path = "../../llm/core", features = ["host"] }
