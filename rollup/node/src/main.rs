@@ -165,6 +165,7 @@ fn run(args: RunArgs) -> Result<()> {
             .and_then(|c| c.settlement.as_ref())
             .map(|s| ProofSnapshotOptions { every: s.every_blocks, keep: s.proof_snapshots }),
         storage: config.as_ref().and_then(|c| c.storage.clone()),
+        upgrades: config.as_ref().map(|c| c.upgrades).unwrap_or_default(),
         rpc: RpcOptions {
             auth_token: config.as_ref().and_then(|c| c.rpc_auth_token.clone()),
             cors_origins: config.as_ref().map(|c| c.rpc_cors_origins.clone()).unwrap_or_default(),
@@ -307,7 +308,11 @@ fn replay(data_dir: PathBuf) -> Result<()> {
 
 fn load_genesis(args: &ChainArgs) -> Result<(Option<Config>, PathBuf, Genesis)> {
     let (config, data_dir) = args.load()?;
-    let (genesis, created) = Genesis::load_or_create(&data_dir, config.as_ref().map(|c| &c.genesis))?;
+    let (genesis, created) = Genesis::load_or_create(
+        &data_dir,
+        config.as_ref().map(|c| &c.genesis),
+        config.as_ref().map(|c| c.upgrades).unwrap_or_default(),
+    )?;
     if created {
         eprintln!("created genesis in {}", data_dir.display());
     }
@@ -324,6 +329,11 @@ fn print_info(args: ChainArgs) -> Result<()> {
     println!("genesis state root  hex {}  base58 {}", hex::encode(root), bs58::encode(root).into_string());
     if let Some(faucet) = &genesis.faucet {
         println!("faucet              {faucet}");
+    }
+    match genesis.upgrades.post_quantum_keys {
+        Some(0) => println!("post-quantum keys   from genesis"),
+        Some(slot) => println!("post-quantum keys   from slot {slot}"),
+        None => println!("post-quantum keys   off"),
     }
     if let Some(s) = config.as_ref().and_then(|c| c.settlement.as_ref()) {
         println!("settlement program  {}", settlement::PROGRAM_ID);

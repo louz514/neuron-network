@@ -6,11 +6,11 @@
 
 use {
     crate::{
-        config::GenesisConfig,
+        config::{GenesisConfig, UpgradesConfig},
         util::{now_unix, read_keypair},
     },
     anyhow::{bail, Context, Result},
-    neuron_sequencer::Rollup,
+    neuron_sequencer::{Rollup, RollupConfig},
     serde::{Deserialize, Serialize},
     sha2::{Digest, Sha256},
     solana_hash::Hash,
@@ -25,6 +25,11 @@ pub const MODELS_DIR: &str = "models";
 /// Version 2: the genesis hash commits to the genesis state and blockhashes to each
 /// block's transactions. Version 1 data dirs are a different chain.
 pub const GENESIS_VERSION: u32 = 2;
+/// Version 3 is version 2 with `upgrades`: the same chain rules, plus the rule changes listed
+/// there. A chain is written as version 3 from the moment it has an upgrade, because a
+/// neuron-node from before upgrades existed reads only version 2: it refuses the data dir,
+/// where it would otherwise carry the chain on under the old rules.
+pub const GENESIS_VERSION_UPGRADED: u32 = 3;
 
 /// fsync a directory, so entries created or renamed in it survive a crash.
 pub fn sync_dir(dir: &Path) -> Result<()> {
@@ -56,6 +61,38 @@ pub struct Genesis {
     /// Models in the genesis state. Absent in older genesis files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelRecord>,
+    /// Rule changes this chain has taken on, and from which slot. Absent: none.
+    #[serde(default, skip_serializing_if = "Upgrades::is_empty")]
+    pub upgrades: Upgrades,
+}
+
+/// The rule changes a chain has taken on, each with the slot whose block is the first under
+/// it. Like the genesis state they are part of what the chain is: re-executing its blocks
+/// needs the same slots, and with another slot the block there no longer hashes to its
+/// record. An upgrade this neuron-node doesn't know is an error, not something to skip.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Upgrades {
+    /// Post-quantum keys (`neuron_sequencer::pq`). 0: from genesis, where the program's
+    /// account is part of the genesis state. Later: the genesis state, blockhash and state
+    /// root are what they were, and the program's account appears in that slot's block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_quantum_keys: Option<u64>,
+}
+
+impl Upgrades {
+    pub fn is_empty(&self) -> bool {
+        *self == Upgrades::default()
+    }
+
+    /// What a new chain starts with: everything asked for, from genesis.
+    fn from_genesis(config: UpgradesConfig) -> Upgrades {
+        Upgrades { post_quantum_keys: config.post_quantum_keys.then_some(0) }
+    }
+
+    fn rollup_config(&self) -> RollupConfig {
+        RollupConfig { post_quantum_activation_slot: self.post_quantum_keys }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,32 +140,58 @@ impl Genesis {
             return Ok(None);
         }
         let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let genesis: Genesis = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
-        if genesis.version != GENESIS_VERSION {
+        // The version is read first: a file from a neuron-node with other rules may not
+        // even have this one's fields.
+        let version = serde_json::from_str::<serde_json::Value>(&text)
+            .with_context(|| format!("parsing {}", path.display()))?
+            .get("version")
+            .and_then(serde_json::Value::as_u64);
+        if version != Some(GENESIS_VERSION as u64) && version != Some(GENESIS_VERSION_UPGRADED as u64) {
             bail!(
-                "{} is genesis version {}, this neuron-node uses version {GENESIS_VERSION} (blockhashes commit to \
-                 transactions and the genesis state, so it is a different chain): replay it with the neuron-node \
-                 that created it, or start a new data dir",
+                "{} is genesis version {}, this neuron-node uses versions {GENESIS_VERSION} and \
+                 {GENESIS_VERSION_UPGRADED} (blockhashes commit to transactions and the genesis state, so it is a \
+                 different chain, or one with rules this neuron-node doesn't have): replay it with the \
+                 neuron-node that wrote it, or start a new data dir",
                 path.display(),
-                genesis.version
+                version.map_or("unknown".into(), |v| v.to_string())
+            );
+        }
+        let genesis: Genesis = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if genesis.version != genesis.version_for_upgrades() {
+            bail!(
+                "{} says version {} but {}: the file was edited, or written by something else",
+                path.display(),
+                genesis.version,
+                if genesis.upgrades.is_empty() { "lists no upgrades (that is version 2)" } else { "lists upgrades (that is version 3)" }
             );
         }
         Ok(Some(genesis))
     }
 
-    /// The data dir's genesis, created from `config` if the data dir is new.
-    pub fn load_or_create(data_dir: &Path, config: Option<&GenesisConfig>) -> Result<(Genesis, bool)> {
+    /// The version a genesis with these upgrades is written as.
+    fn version_for_upgrades(&self) -> u32 {
+        if self.upgrades.is_empty() {
+            GENESIS_VERSION
+        } else {
+            GENESIS_VERSION_UPGRADED
+        }
+    }
+
+    /// The data dir's genesis, created from `config` (with `upgrades` from genesis) if the
+    /// data dir is new. An existing chain's upgrades are whatever its genesis says: the node
+    /// adds one after replaying (`Chain::start_post_quantum_keys`).
+    pub fn load_or_create(data_dir: &Path, config: Option<&GenesisConfig>, upgrades: UpgradesConfig) -> Result<(Genesis, bool)> {
         if let Some(genesis) = Self::load(data_dir)? {
             return Ok((genesis, false));
         }
         let Some(config) = config else {
             bail!("{} has no {GENESIS_FILE}; pass --config to create a chain", data_dir.display());
         };
-        Ok((Self::create(data_dir, config)?, true))
+        Ok((Self::create(data_dir, config, upgrades)?, true))
     }
 
     /// Resolve `config`, copy program ELFs into the data dir and write `genesis.json`.
-    pub fn create(data_dir: &Path, config: &GenesisConfig) -> Result<Genesis> {
+    pub fn create(data_dir: &Path, config: &GenesisConfig, upgrades: UpgradesConfig) -> Result<Genesis> {
         let blocks = crate::store::blocks_path(data_dir);
         if blocks.exists() {
             bail!(
@@ -219,16 +282,14 @@ impl Genesis {
             genesis_blockhash: String::new(),
             genesis_state_root: String::new(),
             models,
+            upgrades: Upgrades::from_genesis(upgrades),
         };
+        genesis.version = genesis.version_for_upgrades();
         let rollup = genesis.build(data_dir)?;
         genesis.genesis_blockhash = rollup.latest_blockhash().to_string();
         genesis.genesis_state_root = hex::encode(rollup.state_root());
 
-        let path = Self::path(data_dir);
-        let tmp = path.with_extension("json.tmp");
-        write_synced(&tmp, (serde_json::to_string_pretty(&genesis)? + "\n").as_bytes())?;
-        std::fs::rename(&tmp, &path)?;
-        sync_dir(data_dir)?;
+        genesis.write(data_dir)?;
         if let Some(parent) = data_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             // The data dir itself may be new.
             let _ = sync_dir(parent);
@@ -236,8 +297,35 @@ impl Genesis {
         Ok(genesis)
     }
 
+    /// Write `genesis.json`, replacing the one there in a single step: after a crash the
+    /// file is the old one or the new one, whole.
+    fn write(&self, data_dir: &Path) -> Result<()> {
+        let path = Self::path(data_dir);
+        let tmp = path.with_extension("json.tmp");
+        write_synced(&tmp, (serde_json::to_string_pretty(self)? + "\n").as_bytes())?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
+        sync_dir(data_dir)
+    }
+
+    /// This genesis with post-quantum keys from the block at `slot` (after genesis: the
+    /// genesis state stays what it is), written to the data dir. For a chain that has been
+    /// running without them; see `Chain::start_post_quantum_keys`, which is what calls this.
+    pub fn with_post_quantum_keys_from(&self, data_dir: &Path, slot: u64) -> Result<Genesis> {
+        if let Some(at) = self.upgrades.post_quantum_keys {
+            bail!("this chain already has post-quantum keys from slot {at}");
+        }
+        if slot == 0 {
+            bail!("only a new chain can have post-quantum keys from genesis");
+        }
+        let mut genesis = self.clone();
+        genesis.upgrades.post_quantum_keys = Some(slot);
+        genesis.version = genesis.version_for_upgrades();
+        genesis.write(data_dir)?;
+        Ok(genesis)
+    }
+
     fn build(&self, data_dir: &Path) -> Result<Rollup> {
-        let mut rollup = Rollup::new(self.genesis_time);
+        let mut rollup = Rollup::with_config(self.genesis_time, self.upgrades.rollup_config());
         let mut programs = Vec::new();
         for p in &self.programs {
             let program_id = Pubkey::from_str(&p.program_id)?;

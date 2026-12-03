@@ -2213,6 +2213,7 @@ dependencies = [
  "futures-util",
  "hex",
  "log",
+ "ml-dsa",
  "neuron-llm-core",
  "neuron-sequencer",
  "reqwest",

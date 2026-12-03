@@ -742,15 +742,27 @@ fn simulation_json(sim: &Simulation, accounts: Value, replacement: Value, inner:
     })
 }
 
-fn signature_failure() -> RpcError {
-    RpcError::new(TRANSACTION_SIGNATURE_VERIFICATION_FAILURE, "Transaction signature verification failure")
+/// A signature that is wrong or missing: Agave's code and message, then the rollup's reason
+/// when it has one (a post-quantum attestation the signer's key requires, say).
+fn signature_failure(detail: Option<&str>) -> RpcError {
+    let message = "Transaction signature verification failure";
+    match detail {
+        Some(detail) => RpcError::new(TRANSACTION_SIGNATURE_VERIFICATION_FAILURE, format!("{message}: {detail}")),
+        None => RpcError::new(TRANSACTION_SIGNATURE_VERIFICATION_FAILURE, message),
+    }
+}
+
+/// The reason a simulated transaction was refused before execution, when the rollup gave
+/// one: it is such an outcome's one log line.
+fn refusal_detail(logs: &[String]) -> Option<&str> {
+    logs.first().and_then(|line| line.strip_prefix("Transaction rejected: "))
 }
 
 /// A transaction refused by the admission checks, as Agave reports each kind: bad
 /// signatures -32003, malformed -32602, anything else -32002 with simulation-shaped data.
 fn rejection_error(r: &Rejection) -> RpcError {
     match &r.error {
-        TransactionError::SignatureFailure => signature_failure(),
+        TransactionError::SignatureFailure => signature_failure(r.detail.as_deref()),
         TransactionError::SanitizeFailure => RpcError::invalid_params(format!("invalid transaction: {r}")),
         e => RpcError {
             code: SEND_TRANSACTION_PREFLIGHT_FAILURE,
@@ -782,7 +794,7 @@ fn send_transaction(node: &Node, p: Params) -> RpcResult {
         let sim = node.simulate(&tx, true).map_err(busy)?;
         match &sim.outcome.status {
             Ok(()) => {}
-            Err(TransactionError::SignatureFailure) => return Err(signature_failure()),
+            Err(TransactionError::SignatureFailure) => return Err(signature_failure(refusal_detail(&sim.outcome.logs))),
             Err(e) => {
                 return Err(RpcError {
                     code: SEND_TRANSACTION_PREFLIGHT_FAILURE,
@@ -840,7 +852,7 @@ fn simulate_transaction(node: &Node, p: Params) -> RpcResult {
     };
     let sim = chain.rollup.simulate(&tx, sig_verify);
     if sig_verify && sim.outcome.status == Err(TransactionError::SignatureFailure) {
-        return Err(signature_failure());
+        return Err(signature_failure(refusal_detail(&sim.outcome.logs)));
     }
     let accounts = match account_addrs {
         Some((addrs, enc)) => Value::Array(

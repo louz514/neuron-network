@@ -3,7 +3,7 @@
 use {
     crate::{
         chain::{replay_data_dir_opts, restore_data_dir, Chain, IndexedTx, ProofSnapshotOptions},
-        config::{GenesisConfig, StorageConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
+        config::{GenesisConfig, StorageConfig, UpgradesConfig, DEFAULT_AIRDROP_MAX_LAMPORTS, DEFAULT_BLOCK_TIME_MS, DEFAULT_EMPTY_BLOCK_MS},
         genesis::Genesis,
         snapshot,
         store::{list_archives, tidy_archives, BlockLog},
@@ -97,6 +97,9 @@ pub struct NodeOptions {
     pub proof_snapshots: Option<ProofSnapshotOptions>,
     /// Snapshots and a bounded block log (`None`: neither; a restart replays from genesis).
     pub storage: Option<StorageConfig>,
+    /// Rule changes to switch on: from genesis on a new chain, from the next block on a
+    /// chain that doesn't have them yet. What a chain already has stays, asked for or not.
+    pub upgrades: UpgradesConfig,
     pub rpc: RpcOptions,
 }
 
@@ -110,6 +113,7 @@ impl Default for NodeOptions {
             tx_history_slots: None,
             proof_snapshots: None,
             storage: None,
+            upgrades: UpgradesConfig::default(),
             rpc: RpcOptions::default(),
         }
     }
@@ -220,7 +224,7 @@ impl Node {
     /// that doesn't re-execute to its recorded hashes stops the node from starting.
     pub fn open(options: NodeOptions, genesis_config: Option<&GenesisConfig>, faucet: Option<Keypair>) -> Result<Node> {
         let data_dir = options.data_dir.clone();
-        let (genesis, created) = Genesis::load_or_create(&data_dir, genesis_config)?;
+        let (genesis, created) = Genesis::load_or_create(&data_dir, genesis_config, options.upgrades)?;
         if created {
             info!("created genesis in {}: blockhash {}", data_dir.display(), genesis.genesis_blockhash);
         }
@@ -257,7 +261,23 @@ impl Node {
         }
         let log = BlockLog::open(&data_dir, replayed.valid_len, replayed.active_first, replayed.active_last)?;
         let last_snapshot = snapshot::list(&data_dir)?.last().map_or(0, |(slot, _)| *slot);
-        let chain = replayed.chain;
+        let mut chain = replayed.chain;
+        // An upgrade asked for that this chain doesn't have yet starts with its next block.
+        // The block log is settled by now (an incomplete last record is gone), so the tip is
+        // the tip, and nothing is waiting to go into a block.
+        match chain.genesis.upgrades.post_quantum_keys {
+            Some(0) => info!("post-quantum keys: part of this chain from genesis"),
+            Some(slot) => info!("post-quantum keys: part of this chain from slot {slot}"),
+            None if options.upgrades.post_quantum_keys => {
+                let slot = chain.start_post_quantum_keys(&data_dir)?;
+                warn!(
+                    "post-quantum keys start with the next block, slot {slot}. That is now recorded in {} and is part \
+                     of this chain for good: an older neuron-node will refuse this data dir",
+                    Genesis::path(&data_dir).display()
+                );
+            }
+            None => {}
+        }
         let tip = Tip { slot: chain.slot(), blockhash: chain.tip().blockhash, state_root: chain.tip().state_root };
         let (events, _) = broadcast::channel(1024);
         Ok(Node {
@@ -414,9 +434,10 @@ impl Node {
 
     /// Queue a transaction for the next block, after the same admission checks the
     /// block applies (whatever the client's preflight setting): size and shape, account
-    /// key and lock limits, blockhash, duplicates, then signatures. Idempotent per
-    /// signature: a transaction already pending or already landed returns its
-    /// signature without being queued again.
+    /// key and lock limits, blockhash, duplicates, then signatures, post-quantum
+    /// attestations among them on a chain that has them. Idempotent per signature: a
+    /// transaction already pending or already landed returns its signature without being
+    /// queued again.
     pub fn submit(&self, tx: Transaction) -> Result<Signature, SubmitError> {
         let checked = sanitize_transaction(&tx).map_err(SubmitError::Rejected)?;
         let signature = checked.signature;
@@ -425,12 +446,16 @@ impl Node {
             Err(r) if r.error == TransactionError::AlreadyProcessed => true,
             Err(r) => return Err(SubmitError::Rejected(r)),
         };
-        // Only now, with the work bounded, verify; and before trusting the
-        // signature for deduplication.
-        verify_signatures(&tx).map_err(SubmitError::Rejected)?;
         if landed {
+            // Verified before the signature is trusted to say which transaction this is.
+            verify_signatures(&tx).map_err(SubmitError::Rejected)?;
             return Ok(signature);
         }
+        // What the next block will check, in its order: the cheap checks again, then (with
+        // the work bounded) the signatures. On a chain with post-quantum keys that includes
+        // every attestation a required key owes, so a transaction the block would refuse
+        // for one is refused here, with the reason, instead of waiting for a block.
+        self.chain().rollup.check_transaction(&tx, true).map_err(SubmitError::Rejected)?;
         let bytes = bincode::serialized_size(&tx).map(|n| n as usize).unwrap_or(usize::MAX);
         let mut mempool = self.mempool();
         if mempool.pending.contains(&signature) {

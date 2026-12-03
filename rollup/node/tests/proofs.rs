@@ -124,7 +124,7 @@ fn genesis_programs_can_record_an_upgrade_authority() {
             path: rollup_dir().join("fixtures/spl_token.so"), // any ELF will do
             upgrade_authority: authority,
         });
-        let genesis = Genesis::create(&dir.join("data"), &config).unwrap();
+        let genesis = Genesis::create(&dir.join("data"), &config, Default::default()).unwrap();
         (dir, genesis)
     };
     let (dir, genesis) = with(Some(authority.to_string()));

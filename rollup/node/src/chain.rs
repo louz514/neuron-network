@@ -186,6 +186,22 @@ impl Chain {
         })
     }
 
+    /// Switch post-quantum keys on from this chain's next block, for a chain that has been
+    /// running without them, and record that slot in the data dir's `genesis.json`: every
+    /// later start, restore and replay then applies them from the same block. Returns the
+    /// slot. Nothing about the blocks so far changes, the genesis hash included.
+    ///
+    /// The slot is on disk before this chain applies it, so no block is ever produced under
+    /// a rule that isn't recorded. If the node stops in between, the next start finds the
+    /// slot recorded and the tip still before it.
+    pub fn start_post_quantum_keys(&mut self, data_dir: &Path) -> Result<Slot> {
+        let slot = self.slot() + 1;
+        let genesis = self.genesis.with_post_quantum_keys_from(data_dir, slot)?;
+        self.rollup.schedule_post_quantum(slot).map_err(|e| anyhow!(e))?;
+        self.genesis = genesis;
+        Ok(slot)
+    }
+
     /// Start keeping proof snapshots (from the next block; set it before replay).
     pub fn set_proof_snapshots(&mut self, options: Option<ProofSnapshotOptions>) {
         self.proof_options = options.filter(|o| o.every > 0 && o.keep > 0);

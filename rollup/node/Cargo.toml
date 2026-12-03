@@ -64,5 +64,8 @@ tower-http = { version = "0.6", features = ["cors"] }
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"
+# Post-quantum tests sign attestations; the node itself only verifies, through the sequencer
+# (same pin).
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
 # A model at genesis (tests/models.rs): converting stories260K and the host reference.
 neuron-llm-core = { path = "../../llm/core", features = ["host"] }

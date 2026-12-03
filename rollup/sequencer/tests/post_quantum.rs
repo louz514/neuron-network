@@ -791,6 +791,57 @@ fn before_activation_the_program_is_missing() {
     assert!(record(&r, &alice.pubkey()).is_some());
 }
 
+/// A chain that was running without post-quantum keys takes them on from a later block
+/// (`schedule_post_quantum`), and is then the chain it would be had it been configured with
+/// that slot from the start: the same blocks before, at and after it.
+#[test]
+fn scheduling_mid_chain_is_the_same_chain_as_configuring_it() {
+    let (alice, key) = (keypair(1), pq_key(1));
+    // `plain_chain` is five blocks; the upgrade starts with the sixth.
+    let after = |r: &mut Rollup| {
+        let mut blocks = vec![r.produce_block(vec![register(r, &alice, &key)])];
+        blocks.push(r.produce_block(vec![set_required(r, &alice, &key, true)]));
+        blocks.push(r.produce_block(vec![tx(r, &alice, &[transfer(&alice.pubkey(), &keypair(3).pubkey(), SOL)], &[])]));
+        blocks.into_iter().map(|b| (b.blockhash, b.state_root, b.transactions[0].status.clone())).collect::<Vec<_>>()
+    };
+
+    let mut scheduled = Rollup::new(GENESIS);
+    assert_eq!(hashes(&plain_chain(&mut scheduled)), plain_hashes());
+    assert_eq!(scheduled.schedule_post_quantum(5), Err("post-quantum keys can only start after the tip (slot 5), not at slot 5".into()));
+    assert_eq!(scheduled.schedule_post_quantum(6), Ok(()));
+    assert_eq!(scheduled.config(), RollupConfig { post_quantum_activation_slot: Some(6) });
+    assert_eq!(scheduled.schedule_post_quantum(7), Err("post-quantum keys already start at slot 6".into()));
+    assert!(scheduled.get_account(&pq::PROGRAM_ID).is_none(), "not before its block");
+
+    let mut configured = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: Some(6) });
+    assert_eq!(hashes(&plain_chain(&mut configured)), plain_hashes());
+
+    let (a, b) = (after(&mut scheduled), after(&mut configured));
+    assert_eq!(a, b);
+    assert!(a[0].2.is_ok() && a[1].2.is_ok(), "registered and required: {a:?}");
+    assert_eq!(a[2].2, Err(TransactionError::SignatureFailure), "the key is required now");
+    assert_eq!(scheduled.state_root(), configured.state_root());
+}
+
+/// Lamports sent to the program's address before the upgrade (anyone can, it's an ordinary
+/// address until then) don't stop it: the activation block puts the program there.
+#[test]
+fn lamports_at_the_program_address_do_not_block_the_upgrade() {
+    let (alice, key) = (keypair(1), pq_key(1));
+    let mut r = Rollup::new(GENESIS);
+    r.airdrop(&alice.pubkey(), 100 * SOL);
+    assert_ok(&r.produce_block(vec![tx(&r, &alice, &[transfer(&alice.pubkey(), &pq::PROGRAM_ID, SOL)], &[])]), 0);
+    assert_eq!(r.balance(&pq::PROGRAM_ID), SOL);
+    assert_eq!(r.schedule_post_quantum(2), Ok(()));
+    assert_ok(&r.produce_block(vec![register(&r, &alice, &key)]), 0);
+    let program = r.get_account(&pq::PROGRAM_ID).unwrap();
+    assert!(program.executable() && *program.owner() == solana_sdk_ids::native_loader::id());
+    // And it can't be paid afterwards: the address is reserved, so never writable.
+    let block = r.produce_block(vec![tx(&r, &alice, &[transfer(&alice.pubkey(), &pq::PROGRAM_ID, SOL)], &[])]);
+    assert!(block.transactions[0].status.is_err(), "{:?}", block.transactions[0].status);
+    assert_eq!(r.get_account(&pq::PROGRAM_ID).unwrap(), program);
+}
+
 // ----- snapshots -----
 
 /// A snapshot taken after activation, with attested transactions in the recent window,

@@ -60,6 +60,22 @@ pub struct Config {
     /// block since genesis.
     #[serde(default)]
     pub storage: Option<StorageConfig>,
+    /// Rule changes this chain takes on.
+    #[serde(default)]
+    pub upgrades: UpgradesConfig,
+}
+
+/// Rule changes to switch on. A chain created with one has it from genesis. A chain that
+/// already exists takes it on from the block after its tip the next time the node starts,
+/// and records that slot in its `genesis.json`, because replaying the chain needs it. Once
+/// on, an upgrade stays on: taking it out of this file afterwards changes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpgradesConfig {
+    /// Post-quantum keys (`neuron_sequencer::pq`): an account can register an ML-DSA-44 key
+    /// and require its signature, next to the Ed25519 one, on everything it signs.
+    #[serde(default)]
+    pub post_quantum_keys: bool,
 }
 
 /// How a long-running chain keeps restarts quick and its disk bounded. Every
@@ -349,6 +365,26 @@ headers = { "x-api-key" = "${NEURON_TEST_CFG_KEY}" }
         std::fs::write(&path, "data_dir = \"data\"\nrpc_auth_token = \"${NEURON_TEST_CFG_UNSET_XYZ}\"\n").unwrap();
         let err = format!("{:#}", Config::load(&path).unwrap_err());
         assert!(err.contains("NEURON_TEST_CFG_UNSET_XYZ is not set"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upgrades_are_off_unless_asked_for() {
+        let dir = std::env::temp_dir().join(format!("neuron-config-upgrades-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.toml");
+        std::fs::write(&path, "data_dir = \"data\"\n").unwrap();
+        assert_eq!(Config::load(&path).unwrap().upgrades, UpgradesConfig::default());
+        assert!(!UpgradesConfig::default().post_quantum_keys);
+        std::fs::write(&path, "data_dir = \"data\"\n\n[upgrades]\npost_quantum_keys = true\n").unwrap();
+        assert!(Config::load(&path).unwrap().upgrades.post_quantum_keys);
+        // The same file as JSON, which is what the story's terminal writes.
+        let json = dir.join("node.json");
+        std::fs::write(&json, r#"{ "data_dir": "data", "upgrades": { "post_quantum_keys": true } }"#).unwrap();
+        assert!(Config::load(&json).unwrap().upgrades.post_quantum_keys);
+        // A misspelt upgrade is an error, not an upgrade quietly left off.
+        std::fs::write(&path, "data_dir = \"data\"\n\n[upgrades]\npost_quantum = true\n").unwrap();
+        assert!(format!("{:#}", Config::load(&path).unwrap_err()).contains("post_quantum"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

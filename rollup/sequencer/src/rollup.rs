@@ -401,6 +401,25 @@ impl Rollup {
         self.config
     }
 
+    /// Switch post-quantum keys on from the block at `slot`, on a chain that has been running
+    /// without them: every block up to `slot - 1` stays exactly what it was, and replaying
+    /// the chain needs the same slot (`RollupConfig::post_quantum_activation_slot`), so
+    /// whoever calls this has to record it with the chain.
+    ///
+    /// Lamports someone sent to the program's address beforehand don't stop it: the
+    /// activation block puts the program's account there whatever was at the address (no
+    /// one holds a key for it, so it can only ever have been lamports).
+    pub fn schedule_post_quantum(&mut self, slot: Slot) -> Result<(), String> {
+        if let Some(activation) = self.config.post_quantum_activation_slot {
+            return Err(format!("post-quantum keys already start at slot {activation}"));
+        }
+        if slot <= self.slot {
+            return Err(format!("post-quantum keys can only start after the tip (slot {}), not at slot {slot}", self.slot));
+        }
+        self.config.post_quantum_activation_slot = Some(slot);
+        Ok(())
+    }
+
     /// Whether the block at `slot` has post-quantum keys: their program and its admission rules.
     pub fn post_quantum_active_at(&self, slot: Slot) -> bool {
         self.config.post_quantum_activation_slot.is_some_and(|activation| slot >= activation)
