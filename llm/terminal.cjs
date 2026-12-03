@@ -32,6 +32,7 @@ const { Keypair, PublicKey } = require("@solana/web3.js");
 const { loadInfo, Tokenizer, startLocalNode, Llm, stream, MODELS, ROLLUP, REPO } = require("./chain.cjs");
 const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, chatLine, isEcho } = require("./characters.cjs");
 const { chatInfo, Encoder, ChatModel, StorySession, DONE } = require("./story.cjs");
+const pq = require("./pq.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -567,8 +568,9 @@ const CHAT_ROOM = 220; // positions kept free for the next turn; less starts a n
 /** A rollup chain with the model placed in its first block, already locked: a fresh one, or
  *  with KEEP_CHAIN the one in TERMINAL_WORK, carrying on. */
 async function bootChatChain(info) {
+  const work = path.resolve(ROLLUP, process.env.TERMINAL_WORK || "target/terminal");
   const node = await startLocalNode({
-    work: path.resolve(ROLLUP, process.env.TERMINAL_WORK || "target/terminal"),
+    work,
     programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"),
     corsOrigins: ["http://localhost:4173", "http://127.0.0.1:4173"],
     txHistorySlots: TX_HISTORY_SLOTS,
@@ -579,7 +581,42 @@ async function bootChatChain(info) {
     settlement: SETTLEMENT,
   });
   const llm = new Llm(node.connection, node.payer, node.program, info, { maxTxBytes: 64 * 1024 });
-  return { node, llm, model: await ChatModel.at(info, node.program, node.models[0]) };
+  const keys = await bootKeys(node, llm, work, [...CAST.map((c) => c.id), NARRATOR.id]);
+  return { node, llm, keys, model: await ChatModel.at(info, node.program, node.models[0]) };
+}
+
+/**
+ * On a chain with post-quantum keys switched on, who signs what:
+ *  - the story's key (the payer, which the story session answers to) gets a post-quantum key
+ *    and requires it, so nothing can be done to the story with a forged Ed25519 signature;
+ *  - each voice gets a key pair of its own, with a required post-quantum key, and co-signs the
+ *    turns it speaks;
+ *  - a key that controls nothing pays for the Steps. A turn is hundreds of them, anyone may
+ *    run one and the answer is the same whoever does, so they carry no 2.4 KB signature.
+ * The keys live beside the chain (and go when it does). Null where the chain has no such keys.
+ */
+async function bootKeys(node, llm, work, voiceIds) {
+  if (!(await pq.isActive(node.connection))) return null;
+  await pq.load();
+  const dir = path.join(work, "keys");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const keypair = (name) => {
+    const file = path.join(dir, `${name}.json`);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 });
+    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  };
+  // The payer first: once its key is required (an earlier run), it can't even fund the Step
+  // payer without attesting.
+  await llm.requirePq(node.payer, pq.PqKey.readOrCreate(path.join(dir, "story.pq.json")));
+  llm.stepPayer = keypair("steps");
+  await llm.fundStepPayer();
+  const voices = {};
+  for (const id of voiceIds) {
+    voices[id] = keypair(id);
+    await llm.requirePq(voices[id], pq.PqKey.readOrCreate(path.join(dir, `${id}.pq.json`)));
+  }
+  console.error(`post-quantum keys: the story key and ${voiceIds.length} voices sign with Ed25519 and ML-DSA-44; Steps are paid by ${llm.stepPayer.publicKey.toBase58()}`);
+  return { story: node.payer.publicKey, steps: llm.stepPayer.publicKey, voices };
 }
 
 /** The story session at `address` on `chain`, ready for the next turn: an answer a stop cut
@@ -658,6 +695,9 @@ async function runChat() {
   const askIds = (q) => enc.encode(`<|im_end|>\n<|im_start|>user\n${q}<|im_end|>\n<|im_start|>assistant\n`);
   let story = null; // the story session on the current chain (made on its first turn)
   const sessionOf = () => (story ? story.session.toBase58() : null);
+  // Who co-signs a voice's turns (its own key), where the chain has post-quantum keys.
+  const signersOf = (v) => (chain.keys && chain.keys.voices[v.id] ? [chain.keys.voices[v.id]] : []);
+  const signerOf = (v) => signersOf(v).map((k) => k.publicKey.toBase58())[0] || null;
   if (sameChain && saved.session) {
     story = await reattachStory(chain, saved.session, systemIds);
     console.error(story ? `the story session ${saved.session} carries on` : `the story session ${saved.session} can't carry on: starting a new one`);
@@ -682,7 +722,7 @@ async function runChat() {
     run: feed.run,
     chain: chainNo,
     model: modelInfo(),
-    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : storyPersona(v), session: sessionOf(), lines: v.spoken || 0, tokens: v.tokens, traits: v.likes })),
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, color: v.color, persona: v.id === "narrator" ? null : storyPersona(v), session: sessionOf(), signer: signerOf(v), lines: v.spoken || 0, tokens: v.tokens, traits: v.likes })),
     started: new Date(feed.started).toISOString(),
   });
   const recentTurns = [];
@@ -700,7 +740,10 @@ async function runChat() {
     cacheParts: story ? story.kv.map((k) => k.toBase58()) : [],
     now,
     turnsOnChain,
-    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: sessionOf(), lines: v.spoken || 0, linesOnChain: v.chainLines || 0 })),
+    cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: sessionOf(), signer: signerOf(v), lines: v.spoken || 0, linesOnChain: v.chainLines || 0 })),
+    // Post-quantum keys, where the chain has them: the program, the story's key (the session's
+    // authority) and who pays for Steps. Each voice's own key is its `signer` above.
+    keys: chain.keys ? { program: pq.PROGRAM_ID.toBase58(), scheme: "ML-DSA-44", story: chain.keys.story.toBase58(), steps: chain.keys.steps.toBase58() } : null,
     turns: recentTurns,
   });
   const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
@@ -806,17 +849,19 @@ async function runChat() {
     // The blocks of this line: from its question to the last word taken back.
     let slots;
     try {
+      // Rarely: tops up the key that pays for Steps (before the line's own blocks begin).
+      if (chain.keys) await chain.llm.fundStepPayer();
       // The newest block is already made: this line's first transaction lands in the next one.
       const firstSlot = (await chain.node.connection.getSlot("processed")) + 1;
       now = { n, who: who.id, kind };
       const ask = await askIds(question);
       emit({ type: "turn", n, chapter, who: who.id, kind, seed, promptTokens: ask.length, question });
       if (!story) {
-        story = await StorySession.create(chain.llm, chain.model, { prompt: [...systemIds, ...ask], maxNew: CHAT_MAX_NEW, sampling: { ...CHAT_SAMPLING, seed } });
+        story = await StorySession.create(chain.llm, chain.model, { prompt: [...systemIds, ...ask], maxNew: CHAT_MAX_NEW, sampling: { ...CHAT_SAMPLING, seed }, cosigners: signersOf(who) });
         promptTx = story.lastTx;
       } else {
         if (starts) await story.rewind(systemIds.length);
-        promptTx = await story.append(ask, CHAT_MAX_NEW);
+        promptTx = await story.append(ask, CHAT_MAX_NEW, signersOf(who));
       }
       const replyStart = (await story.read()).nPrompt;
       // An answer that repeats the question or a recent line is drawn again; one that still
@@ -830,7 +875,7 @@ async function runChat() {
           // Drawn again from the same place: the generator has moved on, so it comes out new.
           emit({ type: "retry", n, seed });
           await story.rewind(replyStart - 1);
-          await story.append(ask.slice(-1), CHAT_MAX_NEW);
+          await story.append(ask.slice(-1), CHAT_MAX_NEW, signersOf(who));
         }
         const decoder = new TextDecoder("utf-8");
         let raw = "";
