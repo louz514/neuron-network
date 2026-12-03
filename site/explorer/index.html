@@ -79,6 +79,8 @@
         <dd>The account holding the model's 313,751 bytes of weights. It's locked, so nobody can change them.</dd>
         <dt>Chain</dt>
         <dd>Neuron Network starts a fresh chain every 2,000 turns so it stays small. The story carries on from where it was.</dd>
+        <dt data-when="post-quantum-keys" hidden>Post-quantum key</dt>
+        <dd data-when="post-quantum-keys" hidden>A second key an account can add, of a kind built to hold up against quantum computers. The story's characters sign every prompt with both of their keys, and Neuron Network refuses anything from them that carries only one signature. A transaction's page lists both under "Signed by".</dd>
       </dl>
     </details>
     <p class="fine ex-note">Neuron Explorer reads Neuron Network through a read-only window on our server, and Solana devnet or any other network you pick straight from its RPC. Neuron Network runs on our own server for now. You can read it here, but you can't send to it yet. Allowance, receipt, settlement and bridge accounts are decoded from the programs' IDLs.</p>

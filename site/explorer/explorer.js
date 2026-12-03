@@ -436,7 +436,8 @@
   const addrLink = (key, opts = {}) => {
     if (!key) return "—";
     const l = label(key);
-    const text = opts.full ? key : l || short(key, 6);
+    // A label that opens with "The" reads wrong in the middle of a sentence.
+    const text = opts.full ? key : l ? (opts.inSentence ? l.replace(/^The /, "the ") : l) : short(key, 6);
     return `<a class="mono" href="#/address/${encodeURIComponent(key)}" title="${esc(key)}">${esc(text)}</a>${l && opts.full ? ` <span class="pill pill--muted">${esc(l)}</span>` : ""}`;
   };
   const txLink = (sig, n = 6) => `<a class="mono" href="#/tx/${encodeURIComponent(sig)}" title="${esc(sig)}">${esc(short(sig, n))}</a>`;
@@ -620,7 +621,7 @@
    *  this isn't Neuron Network, or the browser can't hash here). The record sits at the
    *  seeded address the chain derives: sha256(address, "pq", the keys program). */
   async function pqRecord(addr) {
-    if (endpoint === DEVNET || !globalThis.crypto?.subtle) return null;
+    if (endpoint === DEVNET || (endpoint === LIVE && live?.keysFrom == null) || !globalThis.crypto?.subtle) return null;
     try {
       const seeded = new Uint8Array([...b58decode(addr), ...new TextEncoder().encode("pq"), ...b58decode(PQ_PROGRAM)]);
       const record = b58encode(new Uint8Array(await crypto.subtle.digest("SHA-256", seeded)));
@@ -799,7 +800,9 @@
       LABELS[info.session] = "The story session";
       (info.cacheParts || []).forEach((p, i) => { LABELS[p] = `The story's memory, part ${i + 1}`; });
     } else for (const c of info.cast) LABELS[c.session] = `${c.name}'s session`;
-    // Where the chain has post-quantum keys, each voice co-signs its turns with a key of its own.
+    // Where the chain has post-quantum keys, each voice co-signs its turns with a key of its
+    // own. `keysFrom` is the first block under them (null: the chain doesn't have them).
+    live.keysFrom = info.keys ? info.keys.from ?? 0 : null;
     live.bySigner = new Map(info.cast.filter((c) => c.signer).map((c) => [c.signer, c]));
     for (const c of live.bySigner.values()) LABELS[c.signer] = `${c.name}'s key`;
     if (info.keys?.steps) LABELS[info.keys.steps] = "Pays for the model's Steps";
@@ -1290,9 +1293,14 @@
     const innerBy = new Map((t.meta?.innerInstructions || []).map((g) => [g.index, g.instructions.map((ix) => decodeIx(ix, keys))]));
     const top = msg.instructions.map((ix, i) => ({ d: decodeIx(ix, keys), inner: innerBy.get(i) || [] }));
     const ix = top.map((x) => x.d).find((d) => llm.has(d.programId));
-    // Signers that also signed with a post-quantum key (an Attest instruction each).
-    const attested = new Map(top.filter((x) => x.d.pq).map((x) => [x.d.pq.signer, x.d.pq.scheme]));
+    // Signers that also signed with a post-quantum key (an Attest instruction each). Only
+    // where the chain checked them: a transaction that succeeded ran the keys program, so it
+    // passed that check, and so did every transaction in a block of the live chain from the
+    // one the keys start at. An instruction that merely looks like an Attest (on a chain
+    // without the program the transaction fails, but is still recorded) proves nothing.
+    const checked = !t.meta?.err || (endpoint === LIVE && live?.keysFrom != null && t.slot >= live.keysFrom);
     const signerKeys = keys.slice(0, nSigners);
+    const attested = new Map(checked ? top.filter((x) => x.d.pq && signerKeys.includes(x.d.pq.signer)).map((x) => [x.d.pq.signer, x.d.pq.scheme]) : []);
     const voice = endpoint === LIVE ? signerKeys.map((k) => live?.bySigner?.get(k)).find(Boolean) : null;
     const who = speaker(ix?.accounts?.[0]?.key) || (ix && voice) || null;
     const turn = endpoint === LIVE ? live?.turns.find((x) => x.promptTx === sig) || (who && turnAt(t.slot)?.who === who.id ? turnAt(t.slot) : null) : null;
@@ -1335,7 +1343,7 @@
         : pqChange.name === "Rotate" ? `${whose} replaced its post-quantum key.` : text;
     }
     if (attested.size && !t.meta?.err) {
-      const names = signerKeys.filter((k) => attested.has(k)).map((k) => (live?.bySigner?.get(k) && endpoint === LIVE ? esc(live.bySigner.get(k).name) : addrLink(k)));
+      const names = signerKeys.filter((k) => attested.has(k)).map((k) => (live?.bySigner?.get(k) && endpoint === LIVE ? esc(live.bySigner.get(k).name) : addrLink(k, { inSentence: true })));
       if (names.length) text += ` Signed with two kinds of key each, an ordinary one and a post-quantum one, by ${names.join(" and ")}.`;
     }
     if (t.meta?.err) text = `This transaction failed, so nothing it tried to do took effect. ${text}`;
@@ -1393,10 +1401,10 @@
       // on the live chain, or anyone's key that has a post-quantum key of its own.
       const voice = endpoint === LIVE ? live?.bySigner?.get(addr) : null;
       if (voice || pqKey) {
-        const what = voice ? `${esc(voice.name)}'s key. It signs the turns ${esc(voice.name)} speaks, next to the terminal.` : "A key that signs transactions.";
+        const what = voice ? `${esc(voice.name)}'s key. It signs the turns ${esc(voice.name)} speaks, next to the terminal. It holds no SOL and owns nothing.` : "A key that signs transactions. It holds no SOL, so there is no account at this address.";
         const both = pqKey ? (pqKey.required ? " Each time it signs twice, with an ordinary signature and a post-quantum one, and the network accepts nothing from it without both." : " It has a post-quantum key too.") : "";
         guard(my);
-        render(`${head(name || "Key")}${summary(`${what} It holds no SOL and owns nothing.${both}`, [])}${pqKey ? pqPanel(pqKey) : ""}${sigs.length ? section("Transactions", "The newest transactions this key signed.", panel(simpleTxTable(sigs))) : ""}`);
+        render(`${head(name || "Key")}${summary(`${what}${both}`, [])}${pqKey ? pqPanel(pqKey) : ""}${sigs.length ? section("Transactions", "The newest transactions this key signed.", panel(simpleTxTable(sigs))) : ""}`);
         return;
       }
       const why = endpoint === LIVE ? " Accounts from Neuron Network's earlier chains (before it kept one chain going) are gone." : "";
@@ -1645,6 +1653,7 @@
       if (endpoint === LIVE) {
         try {
           await loadLive();
+          syncGlossary();
         } catch {
           guard(my);
           // Nobody picked the live chain, it was just the default: show devnet instead of an error.
@@ -1733,7 +1742,14 @@
   const fld = (name) => form.elements.namedItem(name);
   const ENDPOINT_LABELS = { [LOCAL_ROLLUP]: "Neuron Network on this computer", [LOCAL_VALIDATOR]: "Validator on this computer", [DEVNET]: "Solana devnet", [LIVE]: "Neuron Network" };
   const labelFor = (url) => ENDPOINT_LABELS[url] || url.replace(/^https?:\/\//, "").replace(/[?#].*$/, "");
+  /** Glossary entries about post-quantum keys show only where the chain in view has them. */
+  function syncGlossary() {
+    const there = endpoint === LIVE && live?.keysFrom != null;
+    for (const el of $$('[data-when="post-quantum-keys"]')) el.hidden = !there;
+  }
+
   function syncEndpointUi() {
+    syncGlossary();
     for (const b of $$(".ex-net [data-net]")) {
       const net = b.dataset.net;
       b.setAttribute("aria-pressed", String(net === "live" ? endpoint === LIVE : net === "devnet" ? endpoint === DEVNET : endpoint !== LIVE && endpoint !== DEVNET));
