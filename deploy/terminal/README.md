@@ -102,11 +102,21 @@ always had, and an ML-DSA-44 one (FIPS 204) that the chain itself checks.
   with both of its keys.
 - The Steps that compute the words are paid by a separate key (`steps.json`) that owns nothing
   and has no post-quantum key, so they stay small and cheap.
+- The files are `story.pq.json` (the story key's post-quantum key; its Ed25519 key is
+  `/data/chain/payer.json`, as before), `steps.json`, and `voice-<id>.json` with
+  `voice-<id>.pq.json` for each voice. Each is written in full and flushed to disk before
+  anything is registered with it.
 - It logs `post-quantum keys: the story key and 4 voices sign with Ed25519 and ML-DSA-44`, and
-  `/rpc/info` then lists `keys` and each character's `signer`.
+  `/rpc/info` then lists `keys` (the program, the slot it's there `from`, the story key and the
+  Steps key) and each character's `signer`. Anyone replaying the chain from its registered
+  genesis needs that slot, which is why it's published.
 
-The keys live with the chain, on the volume. A required key that's lost can't be replaced, so
-losing `/data/chain/keys` freezes the story key on that chain, the same as losing the chain.
+The keys live with the chain, on the volume. A required key that's lost can't be replaced.
+- Without `story.pq.json` the story key can sign nothing on that chain. The driver stops at
+  start, names the file it needs and writes no new one; put the file back and the story carries
+  on. If the file is gone for good, so is the chain, so keep it with the chain.
+- A voice that loses its post-quantum key file just gets a new pair of keys (it owns nothing).
+  The driver logs it and keeps the old files beside the new ones, named `*.lost-<time>`.
 
 To rehearse on your machine, `node llm/story-check.cjs --pq-upgrade --turns 3` starts a chain
 without the keys, switches them on mid-story and checks every signature it reads back.

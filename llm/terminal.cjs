@@ -610,23 +610,59 @@ async function bootKeys(node, llm, work, voiceIds) {
   await pq.load();
   const dir = path.join(work, "keys");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") fs.chmodSync(dir, 0o700);
+  // Key files are made whole and on disk before anything is registered with them (see
+  // pq.createSecretFile): a key the chain requires and no file holds can't be replaced.
   const keypair = (name) => {
     const file = path.join(dir, `${name}.json`);
-    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify([...Keypair.generate().secretKey]), { mode: 0o600 });
-    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+    if (!fs.existsSync(file)) pq.createSecretFile(file, JSON.stringify([...Keypair.generate().secretKey]));
+    try {
+      return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(pq.readSecretFile(file))));
+    } catch (e) {
+      throw new Error(`${file} is not a readable keypair file${e.code ? `: ${e.code}` : ""}`); // (never what it holds)
+    }
   };
   // The payer first: once its key is required (an earlier run), it can't even fund the Step
-  // payer without attesting.
-  await llm.requirePq(node.payer, pq.PqKey.readOrCreate(path.join(dir, "story.pq.json")));
+  // payer without attesting. If its post-quantum key file is gone, or holds another key than
+  // the one registered, this stops the start: the story key owns the session, and nothing
+  // here can stand in for it. (Checked before a key file is made, so a lost file isn't
+  // papered over with a new key that the chain has never seen.)
+  const storyFile = path.join(dir, "story.pq.json");
+  const registered = await pq.readRecord(node.connection, node.payer.publicKey);
+  if (registered && !(fs.existsSync(storyFile) && pq.PqKey.read(storyFile).keyHash.equals(registered.keyHash))) {
+    throw new Error(
+      `post-quantum keys: the story key ${node.payer.publicKey.toBase58()} has a post-quantum key registered on this chain, and ${storyFile} ${fs.existsSync(storyFile) ? "holds another one" : "is missing"}. ` +
+        (registered.required ? "The chain requires that key, so without it the story key can sign nothing here. " : "") +
+        "Put the file back (it was made with the chain, in the same directory), or start a new chain."
+    );
+  }
+  await llm.requirePq(node.payer, pq.PqKey.readOrCreate(storyFile));
   llm.stepPayer = keypair("steps");
   await llm.fundStepPayer();
+  // A voice only co-signs the turns it speaks and owns nothing. Its files are named
+  // `voice-<id>`, apart from the terminal's own (`steps`, `story`). If a voice's Ed25519 key
+  // has a post-quantum key registered that its file no longer holds, that pair can't sign
+  // again, so the voice gets a new pair and the old files are kept aside.
   const voices = {};
   for (const id of voiceIds) {
-    voices[id] = keypair(id);
-    await llm.requirePq(voices[id], pq.PqKey.readOrCreate(path.join(dir, `${id}.pq.json`)));
+    const files = [path.join(dir, `voice-${id}.json`), path.join(dir, `voice-${id}.pq.json`)];
+    for (let fresh = false; ; fresh = true) {
+      const [signer, key] = [keypair(`voice-${id}`), pq.PqKey.readOrCreate(files[1])];
+      const record = await pq.readRecord(node.connection, signer.publicKey);
+      if (record && !record.keyHash.equals(key.keyHash)) {
+        if (fresh) throw new Error(`${id}'s new key ${signer.publicKey.toBase58()} already has another post-quantum key registered`);
+        const aside = `.lost-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+        for (const f of files) fs.renameSync(f, f + aside);
+        console.error(`post-quantum keys: ${id}'s key ${signer.publicKey.toBase58()} is registered with a post-quantum key that ${files[1]} doesn't hold. ${id} gets a new pair; the old files are kept as *${aside}`);
+        continue;
+      }
+      await llm.requirePq(signer, key);
+      voices[id] = signer;
+      break;
+    }
   }
   console.error(`post-quantum keys: the story key and ${voiceIds.length} voices sign with Ed25519 and ML-DSA-44; Steps are paid by ${llm.stepPayer.publicKey.toBase58()}`);
-  return { story: node.payer.publicKey, steps: llm.stepPayer.publicKey, voices };
+  return { from: node.postQuantumFrom, story: node.payer.publicKey, steps: llm.stepPayer.publicKey, voices };
 }
 
 /** The story session at `address` on `chain`, ready for the next turn: an answer a stop cut
@@ -751,9 +787,10 @@ async function runChat() {
     now,
     turnsOnChain,
     cast: voices.map((v) => ({ id: v.id, name: v.name, handle: v.handle, session: sessionOf(), signer: signerOf(v), lines: v.spoken || 0, linesOnChain: v.chainLines || 0 })),
-    // Post-quantum keys, where the chain has them: the program, the story's key (the session's
-    // authority) and who pays for Steps. Each voice's own key is its `signer` above.
-    keys: chain.keys ? { program: pq.PROGRAM_ID.toBase58(), scheme: "ML-DSA-44", story: chain.keys.story.toBase58(), steps: chain.keys.steps.toBase58() } : null,
+    // Post-quantum keys, where the chain has them: the program, the block it's there from
+    // (0: since genesis; replaying the chain needs this number), the story's key (the
+    // session's authority) and who pays for Steps. Each voice's own key is its `signer` above.
+    keys: chain.keys ? { program: pq.PROGRAM_ID.toBase58(), scheme: "ML-DSA-44", from: chain.keys.from, story: chain.keys.story.toBase58(), steps: chain.keys.steps.toBase58() } : null,
     turns: recentTurns,
   });
   const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
