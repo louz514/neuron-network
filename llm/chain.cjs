@@ -359,6 +359,12 @@ async function startLocalNode({ work, programSo, blockTimeMs = 400, rpcPort = nu
   return { url, connection, payer, program, models: modelAddresses, genesis, postQuantumFrom, fresh, reason: fresh ? reason : null, stop, done, isRunning: () => !exited };
 }
 
+/** What an RPC node answered when it wouldn't take a transaction, on one line. */
+function sendError(e) {
+  const text = (e && (e.transactionMessage || e.message)) || String(e);
+  return String(text).replace(/\s+/g, " ").replace(/\s*Catch the `SendTransactionError`.*$/, "").trim();
+}
+
 class Llm {
   /**
    * @param connection web3 Connection
@@ -447,16 +453,23 @@ class Llm {
     const tx = new Transaction({ feePayer: feePayer.publicKey, recentBlockhash: blockhash });
     if (this.priorityMicroLamports) tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: this.priorityMicroLamports }));
     tx.add(...ixs);
-    const all = [feePayer, ...signers.filter((s) => !s.publicKey.equals(feePayer.publicKey))];
+    // The fee payer, then every other signer, each once.
+    const all = [feePayer];
+    for (const s of signers) if (!all.some((a) => a.publicKey.equals(s.publicKey))) all.push(s);
     const attesting = all.filter((s) => this.pq.has(s.publicKey.toBase58()));
     if (!attesting.length) {
       tx.sign(...all);
       return tx;
     }
     for (const s of attesting) tx.add(pq.attestIx(s.publicKey, this.pq.get(s.publicKey.toBase58())));
-    pq.attest(tx, this.pq);
+    const layout = pq.layout(tx);
+    // As web3.js does when it signs: a signer the message doesn't name is a mistake, not
+    // something to leave out quietly.
+    const named = layout.accountKeys.slice(0, layout.header.numRequiredSignatures);
+    for (const s of all) if (!named.some((k) => k.equals(s.publicKey))) throw new Error(`unknown signer: ${s.publicKey.toBase58()}`);
+    pq.attest(tx, this.pq, layout);
     // web3.js can't write a transaction this size (pq.cjs).
-    const wire = pq.signedWire(tx, all);
+    const wire = pq.signedWire(tx, all, layout);
     return { serialize: () => wire };
   }
 
@@ -465,16 +478,23 @@ class Llm {
    * waits until all land. Re-signs with a fresh blockhash and resends anything still missing
    * after `resendMs`, so it survives dropped transactions on public RPCs. Only use for
    * idempotent transactions (model writes are: same bytes at the same offset).
+   *
+   * A node that refuses a transaction for what it is (its signatures, a post-quantum
+   * attestation it owes, its shape) would refuse it again however often it is re-signed, so
+   * that stops here at once, with the node's reason. Anything else (a rate limit, a dropped
+   * connection) is tried again, and if nothing lands in time the last error is reported.
    */
   async sendAll(builders, what, { resendMs = 20_000, timeoutMs = 600_000, onProgress } = {}) {
     const done = new Set();
     const deadline = Date.now() + timeoutMs;
-    let sigs = new Map(); // index -> signature
+    // index -> the signature it was last sent under. One that couldn't be sent again keeps
+    // its earlier signature, which may still land.
+    const sigs = new Map();
+    let lastError = null;
     while (done.size < builders.length) {
-      if (Date.now() > deadline) throw new Error(`${what}: ${builders.length - done.size} transactions did not land`);
+      if (Date.now() > deadline) throw new Error(`${what}: ${builders.length - done.size} transactions did not land` + (lastError ? ` (the last error sending: ${lastError})` : ""));
       const { blockhash } = await this.connection.getLatestBlockhash("confirmed");
       const todo = builders.map((_, i) => i).filter((i) => !done.has(i));
-      sigs = new Map();
       for (let i = 0; i < todo.length; i += this.concurrency) {
         const batchStart = Date.now();
         await Promise.all(
@@ -484,7 +504,13 @@ class Llm {
             try {
               sigs.set(k, await this.connection.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 2 }));
             } catch (e) {
+              const reason = sendError(e);
+              // This very message has landed, under another signature than the one made
+              // here (a post-quantum signature is different each time it is made).
+              if (/already landed with a post-quantum attestation/.test(reason)) return void done.add(k);
+              if (/signature verification failure|invalid transaction/i.test(reason)) throw new Error(`${what}: the node refused the transaction: ${reason}`);
               // Rate limits and transient errors: it's retried on the next round.
+              lastError = reason;
             }
           })
         );

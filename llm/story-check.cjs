@@ -89,18 +89,23 @@ async function checkKeys(node, llm, voice, keys, stepPayer, turnsSigned) {
   let verified = 0;
   for (const { signature } of signed) {
     const tx = await rpc(node.url, "getTransaction", [signature, { encoding: "base64", maxSupportedTransactionVersion: 0 }]);
-    const { digest, attestations } = pq.attestationsOf(Buffer.from(tx.transaction[0], "base64"));
+    const { attestations } = pq.attestationsOf(Buffer.from(tx.transaction[0], "base64"));
     for (const [name, address] of who) {
       const record = records.get(address.toBase58());
       const mine = attestations.filter((a) => a.signer.equals(address));
       if (mine.length !== 1 || !mine[0].signsTheTransaction || !mine[0].keyHash.equals(record.keyHash)) fail(`${signature}: no attestation by ${name}'s registered key`);
-      else if (!pq.verify(record.publicKey, digest, mine[0].signature)) fail(`${signature}: the attestation by ${name} doesn't verify`);
+      else if (!pq.verify(record.publicKey, mine[0].digest, mine[0].signature)) fail(`${signature}: the attestation by ${name} doesn't verify`);
       else verified++;
     }
-    // The same signature over anything else must not: flip one bit of what was signed.
-    const other = Buffer.from(digest);
-    other[0] ^= 1;
-    if (attestations.some((a) => pq.verify(records.get(a.signer.toBase58()).publicKey, other, a.signature))) fail(`${signature}: an attestation verifies for a different message`);
+    for (const a of attestations) {
+      const key = records.get(a.signer.toBase58()).publicKey;
+      // The same signature over anything else must not verify: flip one bit of what was signed.
+      const other = Buffer.from(a.digest);
+      other[0] ^= 1;
+      if (pq.verify(key, other, a.signature)) fail(`${signature}: an attestation verifies for a different message`);
+      // Nor as another signer's: each signature is for the one signer it names.
+      if (attestations.some((b) => b !== a && pq.verify(key, b.digest, a.signature))) fail(`${signature}: an attestation verifies for a second signer`);
+    }
   }
   // The story key with its Ed25519 signature alone, as a forger of that signature would send it.
   const plain = new Transaction({ feePayer: node.payer.publicKey, recentBlockhash: (await conn.getLatestBlockhash()).blockhash });
@@ -117,20 +122,37 @@ async function checkKeys(node, llm, voice, keys, stepPayer, turnsSigned) {
       else fail(`refused for another reason: ${e.message}`);
     }
   }
+  // The same transfer with an attestation that names the story's key and was signed by
+  // another: an Attest being there isn't enough, its signature has to be the key's.
+  const impostor = pq.PqKey.generate();
+  const forged = new Transaction({ feePayer: node.payer.publicKey, recentBlockhash: (await conn.getLatestBlockhash()).blockhash });
+  forged.add(SystemProgram.transfer({ fromPubkey: node.payer.publicKey, toPubkey: voice.publicKey, lamports: 1 }), pq.attestIx(node.payer.publicKey, keys.story));
+  pq.attest(forged, new Map([[node.payer.publicKey.toBase58(), { keyHash: keys.story.keyHash, sign: (digest) => impostor.sign(digest) }]]));
+  let forgery = null;
+  try {
+    await conn.sendRawTransaction(pq.signedWire(forged, [node.payer]), { skipPreflight: true });
+    fail("the chain took an attestation for the story's key that another key signed");
+  } catch (e) {
+    forgery = (/the post-quantum signature for \S+ doesn't verify/.exec(e.message) || [null])[0];
+    if (!forgery) fail(`the forged attestation was refused for another reason: ${e.message}`);
+  }
   if ((await conn.getBalance(voice.publicKey, "processed")) !== 0) fail("the voice was paid by a transaction that should have been refused");
-  // Steps are the Step payer's, with nothing but its Ed25519 signature.
+  // Steps are the Step payer's, with nothing but its Ed25519 signature: its newest 25
+  // transactions are all ones it paid for itself (so Steps, not the transfer that funded it)
+  // and carry no attestation.
   const steps = (await conn.getSignaturesForAddress(stepPayer.publicKey, { limit: 25 })).filter((s) => !s.err);
   let bare = 0;
   for (const { signature } of steps) {
     const tx = await rpc(node.url, "getTransaction", [signature, { encoding: "base64", maxSupportedTransactionVersion: 0 }]);
-    const wire = Buffer.from(tx.transaction[0], "base64");
-    if (wire[0] === 1 && pq.attestationsOf(wire).attestations.length === 0) bare++;
+    const read = pq.attestationsOf(Buffer.from(tx.transaction[0], "base64"));
+    if (read.signers.length === 1 && read.signers[0].equals(stepPayer.publicKey) && read.attestations.length === 0) bare++;
   }
-  if (bare !== steps.length) fail(`${steps.length - bare} of ${steps.length} Step payer transactions aren't plain`);
+  if (steps.length !== 25 || bare !== steps.length) fail(`of the Step payer's newest ${steps.length} transactions (25 expected), ${bare} are its own with no attestation`);
   if (ok) {
     console.log(`post-quantum keys: ${signed.length} transactions carry both keys' ML-DSA-44 signatures and all ${verified} verify here, against the public keys on the chain`);
     console.log(`the chain refuses the story key's Ed25519 signature alone: "${refusals[0]}"`);
-    console.log(`the last ${steps.length} transactions of the Step payer carry one Ed25519 signature and no attestation`);
+    console.log(`and an attestation for it signed by another key: "${forgery}"`);
+    console.log(`the newest ${steps.length} transactions of the Step payer are its own, with one Ed25519 signature and no attestation`);
   }
   return ok;
 }
@@ -214,16 +236,21 @@ async function main() {
     const same = replies.length === onChain.length && replies.every((r, i) => r === onChain[i]);
     console.log(same ? `every reply matches the host (${replies.length} turns)` : `MISMATCH\nhost:\n${replies.join("\n")}`);
     let split = true;
-    if (stepPayer && !PQ) {
+    if (stepPayer) {
       // The payer signs the transfer to the Step payer, the session's accounts (the head, then
-      // two cache parts at a time), its start, an append per later turn and its close. Every
-      // Step is the Step payer's.
+      // two cache parts at a time), its start, an append per later turn and its close; with
+      // post-quantum keys also four transactions that register and require the two keys.
+      // Every Step is the Step payer's.
       const count = async (key) => (await node.connection.getSignaturesForAddress(key, { limit: 1000 })).length;
       const [byPayer, byStepper] = [await count(node.payer.publicKey), await count(stepPayer.publicKey)];
-      const expected = 1 + 1 + Math.ceil(info.kv_parts.length / 2) + 1 + appends + 1;
+      const expected = 1 + 1 + Math.ceil(info.kv_parts.length / 2) + 1 + appends + 1 + (PQ ? 4 : 0);
+      // A node that restarted (--pq-upgrade) lists what it has indexed since, which is no
+      // more than the whole run: there the count is a ceiling. One Step paid by the payer by
+      // mistake means hundreds, far over it.
+      const payerOk = PQ_UPGRADE ? byPayer <= expected : byPayer === expected;
       // The transfer names the Step payer too, so it shows under both keys.
-      split = byPayer === expected && byStepper >= 2 && byStepper <= steps + 1;
-      console.log(`${split ? "the payer signed" : "WRONG SPLIT: the payer signed"} ${byPayer} transactions (${expected} expected); the Step payer paid for ${byStepper - 1} of the ${steps} Steps sent`);
+      split = payerOk && byStepper >= 2 && byStepper <= steps + 1;
+      console.log(`${split ? "the payer signed" : "WRONG SPLIT: the payer signed"} ${byPayer} transactions (${PQ_UPGRADE ? "at most " : ""}${expected} expected); the Step payer paid for ${byStepper === 1000 ? "at least " : ""}${byStepper - 1} of the ${steps} Steps sent`);
     }
     process.exitCode = same && split && keysOk ? 0 : 1;
   } finally {
