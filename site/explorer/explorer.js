@@ -196,6 +196,7 @@
     parts: "Stored in", fingerprint: "Fingerprint", part: "Part", starts_at: "Starts at byte",
     sampling: "How it picks words", repetition: "Repeating itself", size: "Size", memory: "Memory", turn_limit: "Longest line", back_to: "Keeps", sha256: "Fingerprint (SHA-256)", prompt_tokens: "Prompt length",
     max_units: "Most units per Step", budget: "Compute budget", offset: "Offset", length: "Length",
+    needed: "Needed to sign", key_fingerprint: "Key fingerprint", key_record: "Kept in",
     lamports: "Amount (lamports)", space: "Space (bytes)", units: "Compute units", microLamports: "Priority fee (micro-lamports per unit)",
   };
   const human = (k) => FIELD[k] || String(k).replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
@@ -611,10 +612,32 @@
   }
 
   // Post-quantum keys on Neuron Network (rollup/sequencer/src/pq.rs). A signer can register a
-  // second, quantum-safe key; an Attest instruction carries that key's signature over the
+  // second, post-quantum key; an Attest instruction carries that key's signature over the
   // whole transaction, next to the signer's ordinary (Ed25519) one.
   const PQ_PROGRAM = "NeuronPostQuantumKeys1111111111111111111111";
   const pqScheme = (b) => (b === 1 ? "ML-DSA-44" : `scheme ${b}`);
+  /** An address's post-quantum key, from its record on the chain: null if it has none (or
+   *  this isn't Neuron Network, or the browser can't hash here). The record sits at the
+   *  seeded address the chain derives: sha256(address, "pq", the keys program). */
+  async function pqRecord(addr) {
+    if (endpoint === DEVNET || !globalThis.crypto?.subtle) return null;
+    try {
+      const seeded = new Uint8Array([...b58decode(addr), ...new TextEncoder().encode("pq"), ...b58decode(PQ_PROGRAM)]);
+      const record = b58encode(new Uint8Array(await crypto.subtle.digest("SHA-256", seeded)));
+      const info = (await rpc("getAccountInfo", [record, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: 74 } }])).value;
+      if (!info || info.owner !== PQ_PROGRAM) return null;
+      const head = b64bytes(info.data[0]);
+      // Version 1, and the record names the address it belongs to.
+      if (head.length < 74 || head[0] !== 1 || b58encode(head.slice(8, 40)) !== addr) return null;
+      return { record, scheme: pqScheme(head[1]), required: (head[2] & 1) === 1, fingerprint: hex(head.slice(40, 72)) };
+    } catch { return null; }
+  }
+  const pqPanel = (key) => section("Post-quantum key", "A second key for this address, of a kind built to hold up against quantum computers.", panel(fieldList({
+    scheme: key.scheme,
+    needed: key.required ? "Yes. Nothing this address signs is accepted without this key's signature too." : "Not yet. The key is registered, and an ordinary signature is still enough.",
+    key_fingerprint: key.fingerprint,
+    key_record: { pubkey: key.record },
+  })));
   function decodePqIx(out, data, accountKeys) {
     const owner = accountKeys[1] ? { pubkey: accountKeys[1] } : null;
     if (data[0] === 3 && data.length > 66) {
@@ -1364,7 +1387,18 @@
     const name = label(addr);
     const head = (title) => `${crumbs(title)}<div class="ex-title"><h1>${esc(title)}</h1></div><p class="ex-id"><span class="mono">${esc(addr)}</span>${copyBtn(addr)}</p>`;
 
+    const pqKey = await pqRecord(addr);
     if (!info) {
+      // An address that only signs holds nothing, so it has no account: a character's key
+      // on the live chain, or anyone's key that has a post-quantum key of its own.
+      const voice = endpoint === LIVE ? live?.bySigner?.get(addr) : null;
+      if (voice || pqKey) {
+        const what = voice ? `${esc(voice.name)}'s key. It signs the turns ${esc(voice.name)} speaks, next to the terminal.` : "A key that signs transactions.";
+        const both = pqKey ? (pqKey.required ? " Each time it signs twice, with an ordinary signature and a post-quantum one, and the network accepts nothing from it without both." : " It has a post-quantum key too.") : "";
+        guard(my);
+        render(`${head(name || "Key")}${summary(`${what} It holds no SOL and owns nothing.${both}`, [])}${pqKey ? pqPanel(pqKey) : ""}${sigs.length ? section("Transactions", "The newest transactions this key signed.", panel(simpleTxTable(sigs))) : ""}`);
+        return;
+      }
       const why = endpoint === LIVE ? " Accounts from Neuron Network's earlier chains (before it kept one chain going) are gone." : "";
       guard(my);
       render(`${head(name || "Account")}${summary(`This account doesn't exist on ${esc(networkName())}. It may be on the other network, or it was closed.${why}`, [], "bad")}${sigs.length ? section("Transactions", "Transactions that used this address before it closed.", panel(simpleTxTable(sigs))) : ""}`);
@@ -1422,6 +1456,8 @@
         text = `An account owned by ${addrLink(info.owner)}, storing ${esc(plural(data.length, "byte"))}.`;
       }
     }
+
+    if (pqKey) body += pqPanel(pqKey);
 
     let txs;
     if (sigsR.error) {
