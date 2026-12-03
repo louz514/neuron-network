@@ -162,6 +162,7 @@
     TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: "Token-2022",
     ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: "Associated Token",
     ComputeBudget111111111111111111111111111111: "Compute Budget",
+    NeuronPostQuantumKeys1111111111111111111111: "Post-Quantum Keys",
     AddressLookupTab1e1111111111111111111111111: "Address Lookup Table",
     ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW: "Solana Privacy Program",
     regy3WAeRXMYuMYxr5iK3Bf9Arr3PcxGxyzAddbiqDQ: "Privacy Ring registry",
@@ -603,7 +604,42 @@
       if (data[0] === 2) { out.name = "setComputeUnitLimit"; out.args = { units: r.u32() }; }
       else if (data[0] === 3) { out.name = "setComputeUnitPrice"; out.args = { microLamports: r.u64() }; }
       else out.name = `instruction ${data[0]}`;
+    } else if (programId === PQ_PROGRAM && data.length) {
+      decodePqIx(out, data, accountKeys);
     }
+    return out;
+  }
+
+  // Post-quantum keys on Neuron Network (rollup/sequencer/src/pq.rs). A signer can register a
+  // second, quantum-safe key; an Attest instruction carries that key's signature over the
+  // whole transaction, next to the signer's ordinary (Ed25519) one.
+  const PQ_PROGRAM = "NeuronPostQuantumKeys1111111111111111111111";
+  const pqScheme = (b) => (b === 1 ? "ML-DSA-44" : `scheme ${b}`);
+  function decodePqIx(out, data, accountKeys) {
+    const owner = accountKeys[1] ? { pubkey: accountKeys[1] } : null;
+    if (data[0] === 3 && data.length > 66) {
+      const signer = b58encode(data.slice(2, 34));
+      out.name = "Attest";
+      out.plain = "a post-quantum signature over this transaction";
+      out.pq = { signer, scheme: pqScheme(data[1]) };
+      out.args = { signer: { pubkey: signer }, scheme: pqScheme(data[1]), key_fingerprint: { bytes: data.slice(34, 66) }, signature: `${num(data.length - 66)} bytes` };
+      out.accounts = [];
+    } else if (data[0] === 0 && data.length > 2) {
+      out.name = "Register";
+      out.plain = "adds a post-quantum key to an account";
+      out.args = { owner, scheme: pqScheme(data[1]), public_key: `${num(data.length - 2)} bytes` };
+      out.accounts = accountKeys.slice(0, 1).map((key) => ({ key, name: "key record" }));
+    } else if (data[0] === 1 && data.length === 34) {
+      out.name = "SetRequired";
+      out.plain = data[1] ? "from the next block, this account's transactions need its post-quantum signature" : "this account's post-quantum signature is optional again";
+      out.args = { owner, required: data[1] === 1, key_fingerprint: { bytes: data.slice(2, 34) } };
+      out.accounts = accountKeys.slice(0, 1).map((key) => ({ key, name: "key record" }));
+    } else if (data[0] === 2 && data.length > 34) {
+      out.name = "Rotate";
+      out.plain = "replaces an account's post-quantum key";
+      out.args = { owner, scheme: pqScheme(data[1]), old_key_fingerprint: { bytes: data.slice(2, 34) }, new_public_key: `${num(data.length - 34)} bytes` };
+      out.accounts = accountKeys.slice(0, 1).map((key) => ({ key, name: "key record" }));
+    } else out.name = `instruction ${data[0]}`;
     return out;
   }
 
@@ -740,6 +776,10 @@
       LABELS[info.session] = "The story session";
       (info.cacheParts || []).forEach((p, i) => { LABELS[p] = `The story's memory, part ${i + 1}`; });
     } else for (const c of info.cast) LABELS[c.session] = `${c.name}'s session`;
+    // Where the chain has post-quantum keys, each voice co-signs its turns with a key of its own.
+    live.bySigner = new Map(info.cast.filter((c) => c.signer).map((c) => [c.signer, c]));
+    for (const c of live.bySigner.values()) LABELS[c.signer] = `${c.name}'s key`;
+    if (info.keys?.steps) LABELS[info.keys.steps] = "Pays for the model's Steps";
     // The sessions' authority is the terminal: it signs every prompt and pays every fee.
     if (terminalChain !== info.chain && info.cast[0]) {
       try {
@@ -1227,7 +1267,11 @@
     const innerBy = new Map((t.meta?.innerInstructions || []).map((g) => [g.index, g.instructions.map((ix) => decodeIx(ix, keys))]));
     const top = msg.instructions.map((ix, i) => ({ d: decodeIx(ix, keys), inner: innerBy.get(i) || [] }));
     const ix = top.map((x) => x.d).find((d) => llm.has(d.programId));
-    const who = speaker(ix?.accounts?.[0]?.key);
+    // Signers that also signed with a post-quantum key (an Attest instruction each).
+    const attested = new Map(top.filter((x) => x.d.pq).map((x) => [x.d.pq.signer, x.d.pq.scheme]));
+    const signerKeys = keys.slice(0, nSigners);
+    const voice = endpoint === LIVE ? signerKeys.map((k) => live?.bySigner?.get(k)).find(Boolean) : null;
+    const who = speaker(ix?.accounts?.[0]?.key) || (ix && voice) || null;
     const turn = endpoint === LIVE ? live?.turns.find((x) => x.promptTx === sig) || (who && turnAt(t.slot)?.who === who.id ? turnAt(t.slot) : null) : null;
     const delta = (key) => {
       const i = keys.indexOf(key);
@@ -1258,6 +1302,19 @@
       const progs = [...new Set(top.map((x) => x.d.label))];
       text = `A transaction with ${esc(plural(top.length, "instruction"))}, using ${progs.map(esc).join(", ")}.`;
     }
+    // Key changes that came with nothing else: say what changed.
+    const pqChange = top.map((x) => x.d).find((d) => d.programId === PQ_PROGRAM && d.name !== "Attest");
+    if (!ix && pqChange) {
+      const owner = pqChange.args?.owner?.pubkey;
+      const whose = owner ? addrLink(owner) : "An account";
+      text = pqChange.name === "Register" ? `${whose} added a post-quantum key (${esc(pqChange.args.scheme)}), a second key built to hold up against quantum computers.`
+        : pqChange.name === "SetRequired" ? (pqChange.args.required ? `${whose} now requires its post-quantum key. From the next block, Neuron Network refuses any transaction from it that lacks that key's signature.` : `${whose} made its post-quantum key optional again.`)
+        : pqChange.name === "Rotate" ? `${whose} replaced its post-quantum key.` : text;
+    }
+    if (attested.size && !t.meta?.err) {
+      const names = signerKeys.filter((k) => attested.has(k)).map((k) => (live?.bySigner?.get(k) && endpoint === LIVE ? esc(live.bySigner.get(k).name) : addrLink(k)));
+      if (names.length) text += ` Signed with two kinds of key each, an ordinary one and a post-quantum one, by ${names.join(" and ")}.`;
+    }
     if (t.meta?.err) text = `This transaction failed, so nothing it tried to do took effect. ${text}`;
 
     const cpiEvents = top.flatMap((x) => x.inner.filter((d) => d.event).map((d) => ({ program: programs.get(d.programId), name: d.event.name, fields: d.event.fields })));
@@ -1265,7 +1322,7 @@
     const accRows = keys.map((k, i) => {
       const dl = (t.meta?.postBalances?.[i] ?? 0) - (t.meta?.preBalances?.[i] ?? 0);
       const change = dl ? `<span class="${dl > 0 ? "pill pill--ok" : "pill pill--bad"}">${dl > 0 ? "+" : "−"}${esc(sol(Math.abs(dl)))}</span>` : '<span class="muted">—</span>';
-      const roles = [i === 0 && "Paid the fee", i < nSigners && i > 0 && "Signed", writable(i) && "Changed", i >= ownCount && "From a lookup table"].filter(Boolean).join(", ") || "Read only";
+      const roles = [i === 0 && "Paid the fee", i < nSigners && i > 0 && "Signed", attested.has(k) && "Post-quantum signature too", writable(i) && "Changed", i >= ownCount && "From a lookup table"].filter(Boolean).join(", ") || "Read only";
       return `<tr>${td("Account", addrLink(k))}${td("Role", esc(roles))}${td("SOL change", change)}</tr>`;
     }).join("");
 
@@ -1283,6 +1340,7 @@
         <dt>Fee</dt><dd>${esc(sol(t.meta?.fee ?? 0))}</dd>
         <dt>Compute used<span class="hint">how much work the network did for it</span></dt><dd>${esc(num(t.meta?.computeUnitsConsumed ?? 0))} units</dd>
         <dt>Paid by</dt><dd>${addrLink(keys[0])}</dd>
+        <dt>Signed by<span class="hint">and the kind of signature each one made</span></dt><dd>${signerKeys.map((k) => `${addrLink(k)} <span class="muted">Ed25519${attested.has(k) ? ` and ${esc(attested.get(k))} (post-quantum)` : ""}</span>`).join("<br>")}</dd>
         ${txVersionRows(t)}
         <dt>Recent block hash<span class="hint">ties it to a moment, so it can't be replayed later</span></dt><dd class="mono">${esc(msg.recentBlockhash)}</dd></dl>`))}
       ${events.length ? folded("Neuron events", events.length, events.map((e) => `<div class="ix"><div class="ix__head"><strong>${esc(e.name)}</strong> <span class="pill pill--neuron">${esc(e.program?.label || "")}</span></div>${show(e.fields)}</div>`).join("")) : ""}
