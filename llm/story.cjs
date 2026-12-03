@@ -122,9 +122,10 @@ class StorySession {
   /**
    * Creates a session (its head and cache parts at createWithSeed(session, "kv{j}", program))
    * and starts it with `prompt` (token ids, BOS first); the model then writes up to `maxNew`
-   * tokens. `llm` is a chain.cjs Llm (payer, connection, transaction building).
+   * tokens. `llm` is a chain.cjs Llm (payer, connection, transaction building). `cosigners`
+   * (Keypairs) sign the transaction that carries the prompt as well: see `append`.
    */
-  static async create(llm, model, { prompt, maxNew, sampling }) {
+  static async create(llm, model, { prompt, maxNew, sampling, cosigners = [] }) {
     const info = model.info;
     const kp = Keypair.generate();
     const program = model.program;
@@ -151,7 +152,7 @@ class StorySession {
     const repeat = sampling.repeat > 1 ? Math.round(sampling.repeat * 65536) : 0;
     const body = Buffer.concat([u16(info.max_seq), u16(info.part_layers), u16(maxNew), u32(temp), u32(minP), u64(sampling.seed ?? 1), u32(repeat), u16(sampling.repeatWindow ?? 64), ...prompt.map(u16)]);
     const keys = [...s.ownKeys(), ...kv.map((pubkey) => ({ pubkey, isSigner: false, isWritable: true }))];
-    const [sig] = await llm.sendAll([() => [[llm.ix(9, body, keys)]]], "start session", { resendMs: 60_000 });
+    const [sig] = await llm.sendAll([() => [[llm.ix(9, body, keys)], cosigners]], "start session", { resendMs: 60_000 });
     s.lastTx = sig;
     return s;
   }
@@ -179,9 +180,14 @@ class StorySession {
     ];
   }
 
-  /** Adds `tokens` after a finished turn; the model then writes up to `maxNew` new tokens. */
-  async append(tokens, maxNew) {
-    const [sig] = await this.llm.sendAll([() => [[this.llm.ix(8, Buffer.concat([u16(maxNew), ...tokens.map(u16)]), this.ownKeys())]]], "append", { resendMs: 30_000 });
+  /**
+   * Adds `tokens` after a finished turn; the model then writes up to `maxNew` new tokens.
+   * `cosigners` (Keypairs) sign the transaction too. The program doesn't ask for them: it is
+   * how whoever speaks this turn puts their own signature on it (with a post-quantum key if
+   * the Llm knows one for them).
+   */
+  async append(tokens, maxNew, cosigners = []) {
+    const [sig] = await this.llm.sendAll([() => [[this.llm.ix(8, Buffer.concat([u16(maxNew), ...tokens.map(u16)]), this.ownKeys())], cosigners]], "append", { resendMs: 30_000 });
     this.lastTx = sig;
     return sig;
   }

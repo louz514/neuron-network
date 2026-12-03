@@ -15,6 +15,7 @@ const fs = require("fs");
 const net = require("net");
 const path = require("path");
 const web3 = require("@solana/web3.js");
+const pq = require("./pq.cjs");
 const { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction, ComputeBudgetProgram, LAMPORTS_PER_SOL } = web3;
 
 const REPO = path.resolve(__dirname, "..");
@@ -377,6 +378,32 @@ class Llm {
     // answer is the same whoever does. So a key that controls nothing can pay for them, and
     // the payer (the sessions' authority) signs only the few transactions that need it.
     this.stepPayer = opts.stepPayer || payer;
+    // Post-quantum keys by signer (base58 -> pq.PqKey). A signer in here attests every
+    // transaction it signs; `requirePq` adds to it. Empty where the chain has no such keys.
+    this.pq = opts.pq || new Map();
+  }
+
+  /**
+   * Registers `key` (a pq.PqKey) as `owner`'s post-quantum key and requires it, so the chain
+   * admits nothing `owner` signs without that key's signature too. From here on `build`
+   * attests for `owner`. Carries on where an earlier run stopped; refuses an owner that has
+   * a different key registered. The payer funds the record.
+   */
+  async requirePq(owner, key) {
+    const record = await pq.readRecord(this.connection, owner.publicKey);
+    if (record && !record.keyHash.equals(key.keyHash)) throw new Error(`${owner.publicKey.toBase58()} has a different post-quantum key registered`);
+    this.pq.set(owner.publicKey.toBase58(), key);
+    if (!record) {
+      // `build` adds the attestation by the new key: the proof that the owner holds it.
+      const ixs = await pq.registerIxs(this.connection, this.payer.publicKey, owner.publicKey, key);
+      await this.sendAll([() => [ixs, [owner]]], "register a post-quantum key", { resendMs: 30_000 });
+    }
+    if (!record || !record.required) {
+      // The chain checks an attestation against the record as it was when the block started,
+      // so this lands in a later block than the registration (sendAll waited for that one).
+      const ix = await pq.setRequiredIx(owner.publicKey, true, key);
+      await this.sendAll([() => [[ix], [owner]]], "require a post-quantum key", { resendMs: 30_000 });
+    }
   }
 
   /**
@@ -401,13 +428,26 @@ class Llm {
     return new TransactionInstruction({ programId: this.program, keys, data: Buffer.concat([Buffer.from([tag]), body]) });
   }
 
-  /** A signed transaction of `ixs`, paid for by `feePayer` (the payer unless given). */
+  /**
+   * A signed transaction of `ixs`, paid for by `feePayer` (the payer unless given); send what
+   * its `serialize()` returns. Every signer with a post-quantum key attests, in an instruction
+   * after `ixs`.
+   */
   build(ixs, signers, blockhash, feePayer = this.payer) {
     const tx = new Transaction({ feePayer: feePayer.publicKey, recentBlockhash: blockhash });
     if (this.priorityMicroLamports) tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: this.priorityMicroLamports }));
     tx.add(...ixs);
-    tx.sign(feePayer, ...signers);
-    return tx;
+    const all = [feePayer, ...signers.filter((s) => !s.publicKey.equals(feePayer.publicKey))];
+    const attesting = all.filter((s) => this.pq.has(s.publicKey.toBase58()));
+    if (!attesting.length) {
+      tx.sign(...all);
+      return tx;
+    }
+    for (const s of attesting) tx.add(pq.attestIx(s.publicKey, this.pq.get(s.publicKey.toBase58())));
+    pq.attest(tx, this.pq);
+    // web3.js can't write a transaction this size (pq.cjs).
+    const wire = pq.signedWire(tx, all);
+    return { serialize: () => wire };
   }
 
   /**
@@ -558,7 +598,7 @@ class Llm {
         await Promise.all(
           missing.slice(i, i + this.concurrency).map((off) => {
             const body = Buffer.concat([Buffer.from([1]), u32(base + off), blob.subarray(off, off + CHUNK)]);
-            const wire = CHUNK > 960 ? rawTransaction(this.payer, this.program, keys, body, blockhash) : this.build([new TransactionInstruction({ programId: this.program, keys, data: body })], [], blockhash).serialize();
+            const wire = CHUNK > 960 && !this.pq.has(this.payer.publicKey.toBase58()) ? rawTransaction(this.payer, this.program, keys, body, blockhash) : this.build([new TransactionInstruction({ programId: this.program, keys, data: body })], [], blockhash).serialize();
             sent += 1;
             return this.connection.sendRawTransaction(wire, { skipPreflight: true, maxRetries: 3 }).catch(() => null);
           })
