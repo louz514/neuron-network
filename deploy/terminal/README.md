@@ -73,6 +73,44 @@ The service variables are `RAILWAY_DOCKERFILE_PATH=deploy/terminal/Dockerfile`, 
 continuing, delete `/data/terminal-state.json` before deploying; to start a new chain, delete
 `/data/chain` too.
 
+## Post-quantum keys
+
+Set `POST_QUANTUM_KEYS=1` on the service and the story signs with two keys: the Ed25519 one it
+always had, and an ML-DSA-44 one (FIPS 204) that the chain itself checks.
+
+**It can't be undone.** Read this before setting the variable on a chain you mean to keep.
+
+- A new chain has the keys program from its first block.
+- A kept chain takes it on at the next start. The node replays the chain as usual, then writes
+  the next slot into `/data/chain/data/genesis.json` (`upgrades.post_quantum_keys`, and the
+  file's `version` goes from 2 to 3) and logs `post-quantum keys start with the next block,
+  slot N`. The genesis blockhash and state root don't change, so the chain stays the one
+  registered on Solana.
+- From then on that slot is part of the chain. An image from before this change refuses the
+  data dir (`is genesis version 3, this neuron-node uses version 2`), so there is no rolling
+  back to one. Removing the variable later changes nothing: the chain keeps the keys.
+- If the new image can't replay the chain, it stops before writing anything, and the old image
+  still works. So the first start with the variable set is the one to watch in the logs.
+
+**What the driver does with them.** Once the program is there, it makes its keys in
+`/data/chain/keys` (owner-only files) and registers them:
+
+- The story key (it pays for and owns the session) and each voice (Lily, Ben, Max, the
+  narrator) get an ML-DSA-44 key, registered as required. From the next block the chain refuses
+  anything they sign with Ed25519 alone.
+- Each turn's first transaction is signed by the story key and by the voice that speaks, each
+  with both of its keys.
+- The Steps that compute the words are paid by a separate key (`steps.json`) that owns nothing
+  and has no post-quantum key, so they stay small and cheap.
+- It logs `post-quantum keys: the story key and 4 voices sign with Ed25519 and ML-DSA-44`, and
+  `/rpc/info` then lists `keys` and each character's `signer`.
+
+The keys live with the chain, on the volume. A required key that's lost can't be replaced, so
+losing `/data/chain/keys` freezes the story key on that chain, the same as losing the chain.
+
+To rehearse on your machine, `node llm/story-check.cjs --pq-upgrade --turns 3` starts a chain
+without the keys, switches them on mid-story and checks every signature it reads back.
+
 ## Reporting to Solana (settlement)
 
 With these service variables the node posts a checkpoint of the chain (slot, blockhash, state
