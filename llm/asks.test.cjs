@@ -158,3 +158,21 @@ test("the line survives a restart on the same chain, and not on another", () => 
   other.restore(saved);
   assert.strictEqual(other.waiting, 0);
 });
+
+test("a copy of the log checks out, and a changed line doesn't", () => {
+  const { check } = require("./asks-backup.cjs");
+  const { ask } = line();
+  const kp = Keypair.generate();
+  const q = ask(kp, "lily", "What is your favourite star?");
+  const asked = { at: "2026-12-04T12:00:00.000Z", type: "asked", id: q.id, wallet: q.wallet, to: q.to, text: q.text, chain: CHAIN, message: q.message, signature: q.signature };
+  const answered = { at: "2026-12-04T12:00:10.000Z", type: "answered", id: q.id, wallet: q.wallet, n: 5, who: "lily", line: "The North Star." };
+  const log = [asked, answered].map((e) => JSON.stringify(e)).join("\n") + "\n";
+  assert.deepStrictEqual(check(log), { problems: [], lines: 2, questions: 1, wallets: 1, answered: 1 });
+  // Another wallet's name on the question, another question under the same signature, an
+  // answer to nothing.
+  const other = Keypair.generate().publicKey.toBase58();
+  assert.strictEqual(check(JSON.stringify({ ...asked, wallet: other }) + "\n").problems.length, 1);
+  const swapped = { ...asked, text: "Do you like the moon?", message: q.message.replace("What is your favourite star?", "Do you like the moon?") };
+  assert.match(check(JSON.stringify(swapped) + "\n").problems[0], /signature/);
+  assert.match(check(JSON.stringify(answered) + "\n").problems[0], /isn't in the log/);
+});

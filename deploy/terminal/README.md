@@ -141,8 +141,11 @@ character answers it on its next turn. The site has to pass `/feed/ask` through
 - **The record.** Every signed question, and what became of it (the turn, the line, the
   transaction, the blocks), is added to `/data/asks.jsonl`, beside `TERMINAL_STATE` (or the file
   `TERMINAL_ASKS` names). A line there proves by itself that the wallet asked: it holds the
-  message, the signature and the address. Keep that file. The chain's old blocks are deleted
-  past 20 GB, and nothing else says who took part.
+  message, the signature and the address. The chain's old blocks are deleted past 20 GB, and
+  nothing else says who took part, so keep a copy of that file away from the server:
+  `node llm/asks-backup.cjs` fetches what's new from `https://neuronnetwork.dev/feed/ask`
+  (anyone can read the log there), adds it to `~/.config/neuron/asks-backup/asks.jsonl` and
+  checks every signature in the copy. Run it again whenever; it only adds.
 - **What a question may say.** 3 to 100 characters: letters, numbers and simple punctuation, with
   no links and none of the words in the list in `llm/asks.cjs` (swearing, violence, politics,
   and anything about coins or money). An answer to a reader is held to the same list.

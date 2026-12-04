@@ -280,6 +280,36 @@ async function takeAsk(req, res, ask) {
   }
 }
 
+// The log of readers' questions, for anyone to read and check (GET /feed/ask?from=<byte>):
+// whole lines from that offset, up to ASKS_LOG_CHUNK, with where the next read starts and the
+// log's size in headers. It only ever grows, so a copy is kept up to date by asking for what
+// comes after the copy's own size (llm/asks-backup.cjs). Each "asked" line carries the message
+// and the wallet's signature of it.
+const ASKS_LOG_CHUNK = 256 * 1024;
+function serveAsksLog(req, res) {
+  const fail = (status, error, message) => {
+    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ error, message }));
+  };
+  if (!ASKS_LOG || !fs.existsSync(ASKS_LOG)) return fail(404, "none", "No questions have been asked here.");
+  const client = String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  if (!rpcAllowed(client, 10)) return fail(429, "rate", "Too many requests; try again in a few seconds");
+  const size = fs.statSync(ASKS_LOG).size;
+  const from = Number(new URLSearchParams((req.url || "").split("?")[1] || "").get("from") || 0);
+  if (!Number.isInteger(from) || from < 0 || from > size) return fail(416, "range", `The log is ${size} bytes long.`);
+  const buf = Buffer.alloc(Math.min(ASKS_LOG_CHUNK, size - from));
+  const fd = fs.openSync(ASKS_LOG, "r");
+  try {
+    fs.readSync(fd, buf, 0, buf.length, from);
+  } finally {
+    fs.closeSync(fd);
+  }
+  // Whole lines only (a line is under 2 KB, so a chunk always holds one).
+  const end = buf.lastIndexOf(10) + 1;
+  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Asks-Next": String(from + end), "X-Asks-Size": String(size), "Access-Control-Expose-Headers": "X-Asks-Next, X-Asks-Size" });
+  res.end(buf.subarray(0, end));
+}
+
 function serveFeed(hello, status, rpc, ask = null) {
   const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
@@ -292,6 +322,8 @@ function serveFeed(hello, status, rpc, ask = null) {
         res.end();
       } else if (url === "/rpc" && req.method === "POST") {
         proxyRpc(req, res, rpc.url).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/feed/ask" && req.method === "GET") {
+        serveAsksLog(req, res);
       } else if (url === "/feed/ask" && req.method === "POST") {
         takeAsk(req, res, ask).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
       } else if (url === "/rpc/info") {
