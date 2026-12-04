@@ -23,7 +23,8 @@
 // carry ids, so a viewer who reconnects resumes where they left off. A failed turn restarts the
 // node (or, without --keep-chain, starts a fresh chain) instead of the process. With a chat
 // model and TERMINAL_STATE set (a file on a volume), the story survives restarts too: see
-// loadState.
+// loadState. Beside that file the terminal keeps the whole story, line by line, for anyone to
+// read at /feed/story (see STORY_LOG).
 
 const fs = require("fs");
 const http = require("http");
@@ -34,6 +35,7 @@ const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSys
 const { chatInfo, Encoder, ChatModel, StorySession, DONE } = require("./story.cjs");
 const pq = require("./pq.cjs");
 const { Asks, AskError, TEXT_MAX, blocked } = require("./asks.cjs");
+const { Transcript } = require("./transcript.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -137,6 +139,11 @@ function logAsk(entry) {
     console.error(`couldn't add to ${ASKS_LOG}: ${e.message}`);
   }
 }
+
+// The story, kept (transcript.cjs): every line and passed turn of a chat model's story, with
+// its question, its transaction and its blocks, in a file beside the saved story that only ever
+// grows. Anyone can read it (GET /feed/story) and keep a checked copy (llm/story-backup.cjs).
+const STORY_LOG = process.env.TERMINAL_STORY || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "story.jsonl") : null);
 
 function loadState() {
   if (!STATE_FILE) return null;
@@ -280,33 +287,35 @@ async function takeAsk(req, res, ask) {
   }
 }
 
-// The log of readers' questions, for anyone to read and check (GET /feed/ask?from=<byte>):
-// whole lines from that offset, up to ASKS_LOG_CHUNK, with where the next read starts and the
-// log's size in headers. It only ever grows, so a copy is kept up to date by asking for what
-// comes after the copy's own size (llm/asks-backup.cjs). Each "asked" line carries the message
-// and the wallet's signature of it.
-const ASKS_LOG_CHUNK = 256 * 1024;
-function serveAsksLog(req, res) {
+// The terminal's two logs, for anyone to read and check: readers' questions (GET /feed/ask)
+// and the story (GET /feed/story). `?from=<byte>` gives whole lines from that offset, up to
+// LOG_CHUNK, with where the next read starts and the log's size in headers (X-Asks-Next and
+// X-Asks-Size, or X-Story-…). A log only ever grows, so a copy is kept up to date by asking for
+// what comes after the copy's own size (llm/asks-backup.cjs, llm/story-backup.cjs). Each
+// "asked" line of the questions carries the message and the wallet's signature of it; each
+// entry of the story names the hash of the entry before it.
+const LOG_CHUNK = 256 * 1024;
+function serveLog(req, res, file, name, none) {
   const fail = (status, error, message) => {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify({ error, message }));
   };
-  if (!ASKS_LOG || !fs.existsSync(ASKS_LOG)) return fail(404, "none", "No questions have been asked here.");
+  if (!file || !fs.existsSync(file)) return fail(404, "none", none);
   const client = String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
   if (!rpcAllowed(client, 10)) return fail(429, "rate", "Too many requests; try again in a few seconds");
-  const size = fs.statSync(ASKS_LOG).size;
+  const size = fs.statSync(file).size;
   const from = Number(new URLSearchParams((req.url || "").split("?")[1] || "").get("from") || 0);
   if (!Number.isInteger(from) || from < 0 || from > size) return fail(416, "range", `The log is ${size} bytes long.`);
-  const buf = Buffer.alloc(Math.min(ASKS_LOG_CHUNK, size - from));
-  const fd = fs.openSync(ASKS_LOG, "r");
+  const buf = Buffer.alloc(Math.min(LOG_CHUNK, size - from));
+  const fd = fs.openSync(file, "r");
   try {
     fs.readSync(fd, buf, 0, buf.length, from);
   } finally {
     fs.closeSync(fd);
   }
-  // Whole lines only (a line is under 2 KB, so a chunk always holds one).
+  // Whole lines only (a line is a few KB at most, so a chunk always holds one).
   const end = buf.lastIndexOf(10) + 1;
-  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Asks-Next": String(from + end), "X-Asks-Size": String(size), "Access-Control-Expose-Headers": "X-Asks-Next, X-Asks-Size" });
+  res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", [`X-${name}-Next`]: String(from + end), [`X-${name}-Size`]: String(size), "Access-Control-Expose-Headers": `X-${name}-Next, X-${name}-Size` });
   res.end(buf.subarray(0, end));
 }
 
@@ -323,7 +332,9 @@ function serveFeed(hello, status, rpc, ask = null) {
       } else if (url === "/rpc" && req.method === "POST") {
         proxyRpc(req, res, rpc.url).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
       } else if (url === "/feed/ask" && req.method === "GET") {
-        serveAsksLog(req, res);
+        serveLog(req, res, ASKS_LOG, "Asks", "No questions have been asked here.");
+      } else if (url === "/feed/story" && req.method === "GET") {
+        serveLog(req, res, STORY_LOG, "Story", "The story has no record here yet.");
       } else if (url === "/feed/ask" && req.method === "POST") {
         takeAsk(req, res, ask).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
       } else if (url === "/rpc/info") {
@@ -817,7 +828,8 @@ async function runChat() {
   const cast = CAST.map((c) => ({ ...c, likes: [], lines: [], tokens: 0 }));
   const voices = [...cast, { ...NARRATOR, likes: [], lines: [], tokens: 0 }];
   // The system message, computed once per chain: every chapter starts right after it.
-  const systemIds = [info.bos, ...(await enc.encode(`system\n${chatSystem(cast)}`))];
+  const system = chatSystem(cast);
+  const systemIds = [info.bos, ...(await enc.encode(`system\n${system}`))];
   const askIds = (q) => enc.encode(`<|im_end|>\n<|im_start|>user\n${q}<|im_end|>\n<|im_start|>assistant\n`);
   let story = null; // the story session on the current chain (made on its first turn)
   const sessionOf = () => (story ? story.session.toBase58() : null);
@@ -838,6 +850,19 @@ async function runChat() {
       return { ok: true, id: a.id, to: a.to, ahead: asks.ahead(a.id) };
     },
   };
+  // The record of the story (see STORY_LOG). If its file can't be opened, the story goes on
+  // without one.
+  let transcript = null;
+  try {
+    if (STORY_LOG) transcript = new Transcript(STORY_LOG);
+  } catch (e) {
+    console.error(`no record of the story is being kept: ${STORY_LOG}: ${e.message}`);
+  }
+  const keep = (entry) => transcript && transcript.add({ chain: chainNo, ...entry });
+  // What it takes to follow the entries after it: the chain, the model, what the model is told
+  // before the first question of every chapter (`system`), how its words are drawn, and the
+  // turn that comes next.
+  const keepStart = (turn) => keep({ type: "start", genesis: chain.node.genesis.genesis_blockhash, program: chain.node.program.toBase58(), model: { name: info.name, sha256: info.fingerprint }, system, sampling: { ...CHAT_SAMPLING, maxNew: CHAT_MAX_NEW }, next: turn });
   if (sameChain && saved.session) {
     story = await reattachStory(chain, saved.session, systemIds);
     console.error(story ? `the story session ${saved.session} carries on` : `the story session ${saved.session} can't carry on: starting a new one`);
@@ -888,6 +913,8 @@ async function runChat() {
     // session's authority) and who pays for Steps. Each voice's own key is its `signer` above.
     keys: chain.keys ? { program: pq.PROGRAM_ID.toBase58(), scheme: "ML-DSA-44", from: chain.keys.from, story: chain.keys.story.toBase58(), steps: chain.keys.steps.toBase58() } : null,
     asks: asksInfo(),
+    // The record of the story at /feed/story: its length and the hash of its last entry.
+    record: transcript ? transcript.info() : null,
     turns: recentTurns,
   });
   const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, asksWaiting: asks ? asks.waiting : null, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
@@ -911,6 +938,7 @@ async function runChat() {
     if (asks) asks.chain = chain.node.genesis.genesis_blockhash;
     for (const v of voices) v.chainLines = 0;
     recentTurns.length = 0;
+    keepStart(turnNow);
     emit({ type: "chain", chain: chainNo, reason, model: modelInfo(), cast: hello().cast });
     console.error(`chain ${chainNo} (${reason}): ${info.name} at genesis on ${chain.node.url}`);
   };
@@ -929,6 +957,7 @@ async function runChat() {
     chapterTurn = 0;
     opening = chapterOpening(CAST_FILE.openings, chapter, SEED_RUN);
     emit({ type: "chapter", chapter, opening });
+    keep({ type: "chapter", chapter, opening });
   };
   const growLikes = (n) => {
     if (n % 6 !== 0) return;
@@ -960,6 +989,7 @@ async function runChat() {
     lines: lines.slice(-200),
     asks: asks ? asks.toJSON() : undefined,
   });
+  keepStart(saved ? saved.n : next);
   if (saved) {
     for (const s of saved.voices) {
       const v = voices.find((x) => x.id === s.id);
@@ -997,6 +1027,8 @@ async function runChat() {
     let line = "";
     let kept = 0;
     let promptTx;
+    // Why each draw that wasn't used wasn't: "empty", "echo" or "blocked".
+    const dropped = [];
     // The blocks of this line: from its question to the last word taken back.
     let slots;
     try {
@@ -1050,9 +1082,11 @@ async function runChat() {
         steps += r.sent;
         const res = chatLine(story.text(r.tokens), kind, who.name, r.done === DONE.ended);
         // An answer to a reader is held to what a reader may ask (the model repeats what it's told).
-        line = res.line && !isEcho(res.line, recent) && !(asked && blocked(res.line)) ? res.line : "";
+        const why = !res.line ? "empty" : isEcho(res.line, recent) ? "echo" : asked && blocked(res.line) ? "blocked" : null;
+        line = why ? "" : res.line;
         kept = tokensFor(story, r.tokens, res.keep);
         if (line) break;
+        dropped.push(why);
       }
       // The story keeps only what the line used (an empty turn keeps nothing of its answer).
       if (!line) kept = 0;
@@ -1082,6 +1116,7 @@ async function runChat() {
       const again = asked ? asks.passed(asked.id) : false;
       if (asked && !again) logAsk({ type: "unanswered", id: asked.id, wallet: asked.wallet, n });
       emit({ type: "pass", n, who: who.id, stepTxs: steps, slots, session: sessionOf(), promptTx, ask: ask && { ...ask, again } });
+      keep({ type: "pass", n, chapter, opens: starts || undefined, who: who.id, kind, question, seed, dropped, stepTxs: steps, slots, promptTx, session: sessionOf(), ask: ask && { ...ask, again } });
       console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} (no line after 3 tries)`);
       growLikes(n);
       next = n + 1;
@@ -1104,6 +1139,7 @@ async function runChat() {
       logAsk({ type: "answered", id: asked.id, wallet: asked.wallet, n, who: who.id, line, promptTx, slots, chain: asks.chain });
     }
     emit({ type: "end", n, who: who.id, line, tokens: kept, stepTxs: steps, slots, ms: r.ms, session: sessionOf(), prompt: question, promptTx, ask });
+    keep({ type: "line", n, chapter, opens: starts || undefined, who: who.id, kind, question, line, raw: story.text(r.tokens.slice(0, kept)), seed, dropped: dropped.length ? dropped : undefined, tokens: kept, stepTxs: steps, slots, promptTx, session: sessionOf(), ms: r.ms, ask });
     recentTurns.unshift({ n, who: who.id, name: who.name, line, tokens: kept, stepTxs: steps, slots, session: sessionOf(), promptTx, ask });
     if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}   (${steps} Steps, ${(r.ms / 1000).toFixed(1)} s)`);

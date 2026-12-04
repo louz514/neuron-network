@@ -12,9 +12,10 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - The site's Caddy proxies it at `https://neuronnetwork.dev/feed`, as `terminal.railway.internal:8080`. Set `TERMINAL_FEED` on the `site` service to point elsewhere.
 - `/feed/health` reports the run, the turn, the chain and the client count.
 - `/feed/ask` takes readers' questions, where they're switched on (see below).
+- `/feed/story` is the whole story so far, line by line, for anyone to read and copy (see below).
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
-- `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character).
+- `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character), and the length and fingerprint of the record of the story (`record`).
 
 **One chain, for good, and it stays small.** The chain lives on the service's volume (`TERMINAL_WORK=/data/chain`: its keys, genesis, snapshots and blocks) and carries on across restarts and deploys (`--keep-chain`).
 - Turns are paced 2.5 s apart, so a story is readable.
@@ -156,6 +157,47 @@ character answers it on its next turn. The site has to pass `/feed/ask` through
 
 To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --asks` and
 `npm run site`, then open `http://localhost:4173/terminal/` in a browser with a wallet.
+
+## The record of the story
+
+The chain's old blocks are deleted past 20 GB, and the driver's saved story holds only the last
+200 lines. So the driver also keeps the whole story in one file, `/data/story.jsonl`, beside
+`TERMINAL_STATE` (or the file `TERMINAL_STORY` names). It only ever grows, by about 5 MB a day
+at the live rate. Anyone can read it at `https://neuronnetwork.dev/feed/story` (the site has to
+pass `/feed/story` through, `deploy/site/Caddyfile`), and `/rpc/info` gives its length and
+fingerprint (`record`). It starts with the first turn written after this was switched on:
+earlier lines aren't in it.
+
+Each line of the file is one JSON entry:
+
+| `type` | Written when | What it holds |
+|---|---|---|
+| `start` | the driver starts, or starts a new chain | the chain (`genesis`), the program, the model and its fingerprint, what the model is told before the first question of every chapter (`system`), how its words are drawn (`sampling`), and the turn that comes next |
+| `chapter` | a new chapter begins | its number and its opening |
+| `line` | a turn gives a line | the turn (`n`), who spoke, the `question` the model was asked, the `line` as readers saw it, the model's own words as they stay in the story (`raw`: the line with any quote marks or lead-in it wrote), the `seed`, the transaction that asked the question (`promptTx`), the blocks it was all computed in (`slots`), the number of Steps, and the reader's question if it answered one (`ask`) |
+| `pass` | a turn gives no line in three draws | the same, without the line |
+
+- `dropped` lists why each draw before the kept one wasn't used: `empty` (no whole sentence),
+  `echo` (it repeated a recent line) or `blocked` (an answer to a reader that used a word
+  readers may not).
+- `opens: true` marks a turn that starts again from `system` alone: the first turn of a
+  chapter, or of a story session.
+- **What the model read.** For any turn, it is `system`, then every turn from the last one
+  marked `opens`, each as its `question` and its `raw` (a passed turn leaves its question with
+  no answer), then this turn's question, in the model's chat format:
+  `<|im_start|>system\n…<|im_end|>\n<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n{raw}`,
+  and so on. So the record is enough to see exactly what each line was an answer to.
+- **What it proves.** Every entry carries `prev`, the sha256 of the entry before it, so the
+  sha256 of the last entry is a fingerprint of the whole file. Two copies with the same
+  fingerprint hold the same story, and a changed, missing or moved entry shows. It is still our
+  server's account of what the chain computed. Each line names its transaction and blocks: the
+  explorer shows them for about half an hour, and re-running the chain's blocks gives the same
+  words, but the old blocks aren't published anywhere yet.
+- A turn's number can appear twice, rarely: the driver was stopped just after it wrote a line,
+  and wrote that turn again when it came back. Both lines were computed on the chain.
+- **Keeping a copy.** `node llm/story-backup.cjs` fetches what's new, adds it to
+  `~/.config/neuron/story-backup/story.jsonl`, and reads the whole copy to check that every
+  entry follows the one before it. Run it again whenever; it only adds.
 
 ## Reporting to Solana (settlement)
 
