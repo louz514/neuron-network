@@ -11,6 +11,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 **How viewers reach it.** The driver serves Server-Sent Events on port 8080, on Railway's private network only; the service has no public domain.
 - The site's Caddy proxies it at `https://neuronnetwork.dev/feed`, as `terminal.railway.internal:8080`. Set `TERMINAL_FEED` on the `site` service to point elsewhere.
 - `/feed/health` reports the run, the turn, the chain and the client count.
+- `/feed/ask` takes readers' questions, where they're switched on (see below).
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
 - `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, and how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character).
@@ -120,6 +121,38 @@ The keys live with the chain, on the volume. A required key that's lost can't be
 
 To rehearse on your machine, `node llm/story-check.cjs --pq-upgrade --turns 3` starts a chain
 without the keys, switches them on mid-story and checks every signature it reads back.
+
+## Questions from readers
+
+Set `VISITOR_ASKS=1` on the service and the terminal page shows a form under the story: a reader
+connects a Solana wallet, picks Lily, Ben, Max or the narrator, and writes a short question. The
+character answers it on its next turn. The site has to pass `/feed/ask` through
+(`deploy/site/Caddyfile`), so deploy the site with it.
+
+- **What the reader signs.** Their wallet signs the question as a plain-text message that names
+  who it's for, the wallet, this chain (its genesis blockhash) and the time. It costs nothing,
+  moves no funds, and needs no balance on any network.
+- **Who checks it.** The driver (`llm/asks.cjs`): the signature against the wallet, the chain,
+  and that the message is under five minutes old. The chain doesn't check a wallet's signature
+  itself yet, because it has no program for a signed message.
+- **What goes on chain.** The question becomes that turn's prompt, so it's in the turn's first
+  transaction, with the answer worked out after it. The wallet's address isn't in that
+  transaction.
+- **The record.** Every signed question, and what became of it (the turn, the line, the
+  transaction, the blocks), is added to `/data/asks.jsonl`, beside `TERMINAL_STATE` (or the file
+  `TERMINAL_ASKS` names). A line there proves by itself that the wallet asked: it holds the
+  message, the signature and the address. Keep that file. The chain's old blocks are deleted
+  past 20 GB, and nothing else says who took part.
+- **What a question may say.** 3 to 100 characters: letters, numbers and simple punctuation, with
+  no links and none of the words in the list in `llm/asks.cjs` (swearing, violence, politics,
+  and anything about coins or money). An answer to a reader is held to the same list.
+- **Limits.** One waiting question per wallet, then three minutes before its next; six every
+  ten minutes from one viewer; thirty in line for everyone.
+- **Switching it off.** Unset the variable and deploy: the page hides the form, and questions
+  still in line are not asked.
+
+To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --asks` and
+`npm run site`, then open `http://localhost:4173/terminal/` in a browser with a wallet.
 
 ## Reporting to Solana (settlement)
 

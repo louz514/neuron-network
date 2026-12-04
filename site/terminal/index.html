@@ -47,6 +47,23 @@
           </div>
         </div>
         <div class="log" role="log" aria-label="Story" data-log></div>
+        <!-- A question for the cast, where the live terminal takes them (terminal.js): the
+             reader's wallet signs it as a message, and the character answers on its next turn. -->
+        <form class="ask" data-ask hidden novalidate>
+          <div class="ask__row" data-ask-closed>
+            <p class="ask__lede">Ask Lily, Ben, Max or the narrator a question, and they answer on their next turn.</p>
+            <button type="button" class="btn btn--primary btn--small" data-ask-connect>Connect wallet</button>
+          </div>
+          <div class="ask__row" data-ask-wallets hidden></div>
+          <div class="ask__row" data-ask-open hidden>
+            <label class="sr-only" for="ask-to">Who the question is for</label>
+            <select class="ask__to" id="ask-to" data-ask-to></select>
+            <label class="sr-only" for="ask-text">Your question</label>
+            <input class="ask__text" id="ask-text" data-ask-text type="text" maxlength="100" autocomplete="off" enterkeyhint="send">
+            <button type="submit" class="btn btn--primary btn--small ask__send" data-ask-send>Sign and ask</button>
+          </div>
+          <p class="ask__note" role="status" aria-live="polite" data-ask-note></p>
+        </form>
       </section>
     </main>
     <footer class="status">

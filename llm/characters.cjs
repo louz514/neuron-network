@@ -142,6 +142,14 @@ function turnAsk(kind, who, to, narration = ["What happens next?"], n = 0) {
 }
 
 /** Where the first `max` sentences of `t` end (or the last complete one before), -1 if none. */
+/** A reader's question as a turn's prompt (asks.cjs): put to a character, or to the narrator
+ *  as what happens next. `text` holds no quotes of its own. */
+function readerAsk(kind, who, text) {
+  const said = /[.!?]$/.test(text) ? text : `${text}.`;
+  return kind === "narration"
+    ? `A reader of the story says: "${said}" What happens next? Describe what they do, not what they say.`
+    : `A reader of the story asks ${who.name}: "${said}" What does ${who.name} say?`;
+}
 function sentenceEnd(t, max) {
   let n = 0;
   let end = -1;
@@ -230,4 +238,4 @@ function isEcho(line, recent) {
   });
 }
 
-module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, chatLine, isEcho };
+module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, readerAsk, chatLine, isEcho };

@@ -141,3 +141,9 @@ test("narration is the reply's first two sentences", () => {
   assert.equal(chatLine("They all went home", "narration", "Narrator", true).line, "They all went home");
 
 });
+
+test("a reader's question becomes the turn's prompt, to a character or to the narrator", () => {
+  const { readerAsk } = require("./characters.cjs");
+  assert.strictEqual(readerAsk("speech", { name: "Lily" }, "What is your favourite star?"), 'A reader of the story asks Lily: "What is your favourite star?" What does Lily say?');
+  assert.strictEqual(readerAsk("narration", { name: "Narrator" }, "Then it starts to snow"), 'A reader of the story says: "Then it starts to snow." What happens next? Describe what they do, not what they say.');
+});

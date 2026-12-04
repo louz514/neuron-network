@@ -143,12 +143,18 @@
         renderCast();
         renderIntro();
         showModel(ev.model, ev.chain);
+        setAsks(ev.asks || null);
         sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
         sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is computed by a Solana program` : `${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
         break;
       }
+      case "ask":
+        // A reader's question joined the line.
+        if (asks) asks.waiting = ev.waiting;
+        break;
       case "turn": {
         const c = cast.get(ev.who);
+        if (ev.ask) readerLine(ev, c);
         const p = document.createElement("p");
         const story = ev.kind === "narration";
         p.className = `l${story ? " l--story c-dim" : ` c-${c ? c.color : "dim"}`}`;
@@ -198,6 +204,7 @@
           t.el.classList.add("l--pass");
           turns.delete(ev.n);
         }
+        if (ev.ask) askDone(ev, false);
         const c = cast.get(ev.who);
         if (c) {
           c.speaking = false;
@@ -242,6 +249,7 @@
         totals.tokens += ev.tokens;
         for (let s = ev.slots[0]; s <= ev.slots[1]; s++) totals.slots.add(s);
         updateFoot();
+        if (ev.ask) askDone(ev, true);
         break;
       }
       case "cast": {
@@ -369,6 +377,7 @@
 
   async function replay() {
     replaying = true;
+    setAsks(null);
     watchForLive();
     let data;
     try {
@@ -450,6 +459,238 @@
         if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
       }
     };
+  }
+
+  // ---- a question for the cast ---------------------------------------------------------------
+  // Where the live terminal takes questions (its hello says so), a reader connects a Solana
+  // wallet, picks who to ask and writes a short question. The wallet signs it as a message,
+  // which costs nothing and moves no funds; the terminal checks the signature, and the
+  // character answers on its next turn. Wallets are found the Wallet Standard way, with
+  // Phantom's own object as a fallback.
+  const askEl = $("[data-ask]");
+  const ui = askEl
+    ? { closed: $("[data-ask-closed]", askEl), wallets: $("[data-ask-wallets]", askEl), open: $("[data-ask-open]", askEl), to: $("[data-ask-to]", askEl), text: $("[data-ask-text]", askEl), send: $("[data-ask-send]", askEl), note: $("[data-ask-note]", askEl), connect: $("[data-ask-connect]", askEl) }
+    : null;
+  let asks = null; // { max, waiting } while the feed takes questions
+  let me = null; // the connected wallet: { name, address, sign(bytes) }
+  let mine = null; // the id of my question while it waits
+  let sending = false;
+  const found = []; // Wallet Standard wallets that can sign a message
+  const usable = (w) => Boolean(w && w.features && w.features["standard:connect"] && w.features["solana:signMessage"]);
+  const registry = Object.freeze({
+    register(...ws) {
+      for (const w of ws) if (usable(w) && !found.some((f) => f.name === w.name)) found.push(w);
+      return () => {};
+    },
+  });
+  window.addEventListener("wallet-standard:register-wallet", (e) => { try { e.detail(registry); } catch (_) {} });
+  try { window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: registry })); } catch (_) {}
+
+  const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+  const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
+  /** Wallets this browser has, each as { name, icon, open() -> { name, address, sign } }. */
+  function walletChoices() {
+    const list = found.map((w) => ({
+      name: w.name,
+      icon: typeof w.icon === "string" && w.icon.startsWith("data:image/") ? w.icon : null,
+      open: async () => {
+        const out = await w.features["standard:connect"].connect();
+        const account = (out && out.accounts && out.accounts[0]) || (w.accounts && w.accounts[0]);
+        if (!account) throw new Error("no account");
+        return {
+          name: w.name,
+          address: account.address,
+          sign: async (bytes) => {
+            const [res] = await w.features["solana:signMessage"].signMessage({ account, message: bytes });
+            // The wallet has to sign exactly what the page showed, or the terminal turns it down.
+            if (res.signedMessage && !sameBytes(res.signedMessage, bytes)) throw new Error("the wallet changed the message");
+            return res.signature;
+          },
+        };
+      },
+    }));
+    const p = window.phantom && window.phantom.solana;
+    if (!list.length && p && p.isPhantom) {
+      list.push({
+        name: "Phantom",
+        icon: null,
+        open: async () => {
+          const r = await p.connect();
+          return { name: "Phantom", address: r.publicKey.toString(), sign: async (bytes) => (await p.signMessage(bytes, "utf8")).signature };
+        },
+      });
+    }
+    return list;
+  }
+
+  /** The line under the form. Plain text, or nodes; `told` for news the reader is waiting on. */
+  function say(parts, told = false) {
+    if (!ui) return;
+    ui.note.classList.toggle("is-told", told);
+    ui.note.replaceChildren(...[].concat(parts));
+  }
+  const link = (text, href) => {
+    const a = document.createElement("a");
+    a.href = href;
+    a.textContent = text;
+    if (/^https?:/.test(href)) Object.assign(a, { target: "_blank", rel: "noopener" });
+    return a;
+  };
+  const voiceName = (id) => (id === "narrator" ? "the narrator" : nameOf(cast.get(id), id));
+  /** What the line says when nothing is going on: who's asking, and what signing means. */
+  function idle() {
+    if (!me) return say("");
+    const leave = document.createElement("button");
+    leave.type = "button";
+    leave.className = "ask__link";
+    leave.textContent = "Disconnect";
+    leave.addEventListener("click", () => {
+      me = null;
+      renderAsk();
+    });
+    say([`Asking as ${short(me.address)}. `, leave, ". Signing is free and moves no funds. Your question and wallet address are public."]);
+  }
+
+  function renderAsk() {
+    if (!ui) return;
+    askEl.hidden = !asks;
+    if (!asks) return;
+    ui.closed.hidden = Boolean(me);
+    ui.open.hidden = !me;
+    ui.wallets.hidden = true;
+    ui.text.maxLength = asks.max;
+    const voices = [...cast.values()];
+    if (ui.to.options.length !== voices.length) {
+      ui.to.replaceChildren(...voices.map((c) => new Option(c.id === "narrator" ? "The narrator" : nameOf(c, c.id), c.id)));
+    }
+    ui.text.placeholder = ui.to.value === "narrator" ? "Tell the narrator what happens next" : `Ask ${voiceName(ui.to.value)} a question`;
+    ui.send.disabled = sending || Boolean(mine);
+    if (!sending && !mine) idle();
+  }
+  function setAsks(a) {
+    asks = a;
+    if (!a) mine = null;
+    renderAsk();
+  }
+
+  /** A reader's question in the story, right above the line that answers it. */
+  function readerLine(ev, c) {
+    const p = document.createElement("p");
+    p.className = "l l--ask";
+    p.innerHTML = `<span class="l__who"></span><span class="l__body"></span>`;
+    $(".l__who", p).textContent = me && ev.ask.by === me.address ? "You" : short(ev.ask.by);
+    $(".l__body", p).textContent = ev.kind === "narration" ? `tells the narrator, "${ev.ask.text}"` : `asks ${nameOf(c, ev.who)}, "${ev.ask.text}"`;
+    if (fresh()) p.classList.add("is-new");
+    keepScrolled(() => log.append(p));
+    if (mine && ev.ask.id === mine) say(`${cap(voiceName(ev.who))} is answering your question now.`, true);
+  }
+  /** The turn that took a reader's question ended: with a line, or with nothing. */
+  function askDone(ev, answered) {
+    if (asks && (answered || !ev.ask.again)) asks.waiting = Math.max(0, asks.waiting - 1);
+    if (!mine || ev.ask.id !== mine) return;
+    const who = cap(voiceName(ev.who));
+    if (answered) {
+      mine = null;
+      renderAsk();
+      say([`${who} answered your question. `, link("See the transaction that asked it", `../explorer/?network=live#/tx/${ev.promptTx}`), "."], true);
+    } else if (ev.ask.again) {
+      say(`${who} had nothing to say that time, so your question gets one more turn.`, true);
+    } else {
+      mine = null;
+      renderAsk();
+      say(`${who} had no answer for that one. You can ask again in a few minutes.`, true);
+    }
+  }
+
+  async function postAsk(body) {
+    const r = await fetch(`${FEED}/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      return await r.json();
+    } catch (_) {
+      return { error: "down", message: "The story isn't taking questions right now. Try again in a minute." };
+    }
+  }
+  async function connectWallet(choice) {
+    try {
+      me = await choice.open();
+    } catch (_) {
+      me = null;
+      renderAsk();
+      return say("The wallet didn't connect. Nothing was shared.", true);
+    }
+    renderAsk();
+    ui.text.focus();
+  }
+  if (ui) {
+    ui.connect.addEventListener("click", () => {
+      const choices = walletChoices();
+      if (choices.length === 1) return connectWallet(choices[0]);
+      if (!choices.length) {
+        const here = encodeURIComponent(location.href);
+        const phone = window.matchMedia("(pointer: coarse)").matches;
+        return say(
+          phone
+            ? ["This browser has no Solana wallet. ", link("Open this page in Phantom", `https://phantom.app/ul/browse/${here}?ref=${encodeURIComponent(location.origin)}`), ", a free one, to ask a question."]
+            : ["This browser has no Solana wallet. ", link("Phantom", "https://phantom.app/download"), " is a free one. Install it, then reload this page."],
+          true
+        );
+      }
+      // More than one wallet: the reader picks.
+      ui.wallets.replaceChildren(
+        ...choices.map((c) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn--secondary btn--small ask__wallet";
+          if (c.icon) b.append(Object.assign(document.createElement("img"), { src: c.icon, alt: "" }));
+          b.append(c.name);
+          b.addEventListener("click", () => connectWallet(c));
+          return b;
+        })
+      );
+      ui.wallets.hidden = false;
+      say("Pick the wallet to ask with.");
+    });
+    ui.to.addEventListener("change", renderAsk);
+    askEl.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!me || !asks || sending || mine) return;
+      const text = ui.text.value.trim();
+      if (!text) {
+        say("Write your question first.", true);
+        return ui.text.focus();
+      }
+      sending = true;
+      renderAsk();
+      try {
+        // The terminal checks the question and hands back the exact message to sign.
+        const first = await postAsk({ wallet: me.address, to: ui.to.value, text });
+        if (!first.sign) return say(first.message || "The story isn't taking questions right now.", true);
+        say("Approve the message in your wallet. It's free and moves no funds.", true);
+        let signature;
+        try {
+          signature = await me.sign(new TextEncoder().encode(first.sign));
+        } catch (_) {
+          return say("Nothing was sent, because the wallet didn't sign the question.", true);
+        }
+        const second = await postAsk({ message: first.sign, signature: base64(signature) });
+        if (!second.ok) return say(second.message || "The story isn't taking questions right now.", true);
+        mine = second.id;
+        // If its answer never shows up here (the terminal restarted, say), the form opens again.
+        setTimeout(() => {
+          if (mine !== second.id) return;
+          mine = null;
+          renderAsk();
+        }, 6 * 60_000);
+        ui.text.value = "";
+        const who = cap(voiceName(second.to));
+        say(second.ahead > 0 ? `Your question is in line, with ${second.ahead} ahead of it. ${who} answers on a turn of their own.` : `Your question is in line. ${who} answers on their next turn.`, true);
+      } catch (_) {
+        say("The question didn't go through. Check your connection and send it again.", true);
+      } finally {
+        sending = false;
+        ui.send.disabled = Boolean(mine);
+      }
+    });
   }
 
   // "How each line was made": word pieces, blocks, transactions and sessions under each line,
