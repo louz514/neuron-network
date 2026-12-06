@@ -85,7 +85,7 @@ function table() {
   const total = suites.reduce((a, s) => a + s.tests, 0);
   return [
     START,
-    "| Suite | Where | Tests | Run it with | Runs on every push |",
+    "| Suite | Where | Tests | Run it with | In the push checks |",
     "|---|---|---|---|---|",
     ...rows,
     `| **All** | | **${total}** | | |`,

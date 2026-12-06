@@ -20,7 +20,7 @@ Say what someone using the site or the chain would notice, not which files moved
 
 ## Before merging
 
-GitHub runs these on every push to `main`, and they take a few seconds on your machine:
+GitHub is set to run these on every push to `main`, but it doesn't start them yet (see "Not yet" in the README). Until it does, run them yourself. They take a few seconds:
 
 ```bash
 npm run typecheck
@@ -46,6 +46,7 @@ A new file that `llm/terminal.cjs` needs must also be added to the `COPY llm/...
 - When something is unfinished, add it to "Not yet" instead of leaving it out.
 - After adding or removing a test, run `npm run readme:tests` and commit the table. The push check fails if the table and the code disagree.
 - A new top-level folder gets a README and a row in "Where things are".
+- The picture of the live story at the top (`docs/readme/live-story.png`) is a real screenshot. Retake it when the page's look changes, and put the new date in its caption.
 
 ## Words
 

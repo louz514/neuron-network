@@ -17,3 +17,4 @@ The numbered notes were written in the project's first days, 2026-11-20 to 2026-
 | [09-research-and-sources.md](09-research-and-sources.md) | Projects that inspired this, papers, links |
 | [10-open-questions.md](10-open-questions.md) | Decisions still open, and next steps |
 | [brand/](brand/README.md) | The brand board and the design rules every page follows |
+| [readme/](readme) | The picture of the live story used in the root README, taken 2026-12-06 |

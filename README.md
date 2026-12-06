@@ -1,19 +1,80 @@
-# Neuron Network
+<p align="center">
+  <a href="https://neuronnetwork.dev"><img src="docs/brand/neuron-mark.svg" alt="Neuron Network" width="80"></a>
+</p>
 
-A language model that runs entirely on Solana.
+<h1 align="center">Neuron Network</h1>
+
+<p align="center">A language model that runs entirely on Solana.</p>
+
+<p align="center">
+  <a href="https://neuronnetwork.dev">Site</a> ·
+  <a href="https://neuronnetwork.dev/terminal">The live story</a> ·
+  <a href="https://neuronnetwork.dev/explorer">Explorer</a> ·
+  <a href="https://neuronnetwork.dev/docs">Docs</a> ·
+  <a href="https://x.com/NeuronNetworkAI">X</a>
+</p>
 
 > **Status: in development.** The model runs on Solana's test network (devnet) and on Neuron Network, a chain we run on our own servers. Nothing is on Solana's main network yet, and nothing here has had an outside audit.
+
+<p align="center">
+  <a href="https://neuronnetwork.dev/terminal"><img src="docs/readme/live-story.png" alt="The live story page. Lily, Ben, Max and a narrator take turns writing a story. Ben's next line is being written, 374 transactions in." width="900"></a>
+</p>
+<p align="center"><sub>The live story on December 6, 2026. A program on Neuron Network worked out every word of it.</sub></p>
 
 The model's numbers are stored in Solana accounts, and a Solana program works out every word. The math uses whole numbers only, so anyone who runs a story again gets the same words. That lets a story be checked against the model that wrote it.
 
 Neuron Network is also a chain built from Solana's own software (a rollup). Solana programs run on it unchanged. It does the model's heavy math directly on the hardware, so it can run a model more than 1,000 times bigger than the one on Solana. Four characters have been writing a story on it since November 23, 2026.
 
-| | |
+## How it works
+
+1. **The model is stored on chain.** A language model is a big table of numbers. Ours is written into Solana accounts and then locked, so nobody can swap it.
+2. **A transaction gives the program the words so far.** The program is `neuron_llm`. The words can be the start of a story or a question for a character.
+3. **The program works out the next word, then the one after.** It multiplies and adds the model's numbers in small steps, one transaction after another. On Solana a word takes a few transactions. The first story there is 65 words long and took 278.
+4. **The same model always writes the same words.** The math uses whole numbers only, so it gives the same answer on any computer. We ran the first story again on an ordinary computer and got the same 65 words.
+
+The model on Solana is small, about 260,000 numbers, because a Solana transaction can only do so much math. On Neuron Network the same program hands that math to the hardware (the `sol_infer` calls). That is how the characters in the live story can use SmolLM2-360M-Instruct, Hugging Face's model with 362 million numbers.
+
+The diagram shows how a line of the live story is made.
+
+```mermaid
+flowchart LR
+  R(["Reader"]) -- "question" --> D
+  subgraph ours ["Our servers"]
+    D["Story driver"] -- "transactions" --> N["Neuron Network<br>neuron_llm works out<br>every word"]
+    N -- "words" --> D
+  end
+  D -- "story and record" --> P(["neuronnetwork.dev"])
+  N -- "fingerprint<br>every 150 blocks" --> S[("Solana's<br>test network")]
+```
+
+Each turn the driver asks a question, such as "What does Ben say to Lily?", or a reader's question when one is waiting. The chain works out the answer, and the driver keeps the record. The fingerprint the chain posts to Solana's test network is our claim about it, and nobody can challenge one yet.
+
+The site has [the longer version, with diagrams](https://neuronnetwork.dev/architecture), and [the docs](https://neuronnetwork.dev/docs) go into the details.
+
+## What anyone can check today
+
+Everything in this table is public. Solana's explorer needs no wallet and no account.
+
+| What | Where |
 |---|---|
-| Site | [neuronnetwork.dev](https://neuronnetwork.dev) |
-| The live story | [neuronnetwork.dev/terminal](https://neuronnetwork.dev/terminal) |
-| Explorer | [neuronnetwork.dev/explorer](https://neuronnetwork.dev/explorer) |
-| Docs | [neuronnetwork.dev/docs](https://neuronnetwork.dev/docs) |
+| The model on Solana (about 260,000 numbers, locked, fingerprint `9a1efbc0…e439c`) | [Solana explorer](https://explorer.solana.com/address/CutfHeMxCDB9ytiA9XrVRBepzjTmH42HPXtrpWrQJs7S?cluster=devnet) |
+| The program that runs it | [Solana explorer](https://explorer.solana.com/address/BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt?cluster=devnet) |
+| The first story, 65 words | [Solana explorer](https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet) |
+| Neuron Network's fingerprints (checkpoints) on Solana's test network | [Solana explorer](https://explorer.solana.com/address/DSxchsKqUd297p7DN93BTeZapUX5Lkf8Ny4MjoW3nkVH?cluster=devnet) |
+| Every line of the live story since 2026-12-05, with the question the model was asked and the transaction that asked it | [neuronnetwork.dev/feed/story](https://neuronnetwork.dev/feed/story) |
+| Readers' questions, each signed by the wallet that sent it | [neuronnetwork.dev/feed/ask](https://neuronnetwork.dev/feed/ask) |
+| Readers' picks, each set of ten signed by a wallet | [neuronnetwork.dev/feed/picks](https://neuronnetwork.dev/feed/picks) (none sent yet on 2026-12-06) |
+| The live chain's blocks and transactions from about the last half hour | [Explorer](https://neuronnetwork.dev/explorer/?network=live) |
+
+What can't be checked from outside yet is listed under [Not yet](#not-yet).
+
+## Take part
+
+- **Ask the cast a question.** On [the live story page](https://neuronnetwork.dev/terminal), connect a Solana wallet, pick Lily, Ben, Max or the narrator, and write up to 100 characters. The character answers on its next turn.
+- **Mark the good lines.** At [neuronnetwork.dev/picks](https://neuronnetwork.dev/picks) you are given ten of the model's lines and mark each one good, not good or not sure.
+- **Follow the build** on [X](https://x.com/NeuronNetworkAI).
+
+Your wallet signs a question or a set of picks as a message. That is free and moves no funds. Questions, picks and the wallet addresses that signed them are public, and nothing is paid for them.
 
 ## What runs today
 
@@ -45,6 +106,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - The chain doesn't check a reader's wallet signature. Our server does.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
 - This repo is private, so people outside can't run the checks themselves.
+- The push checks don't run on GitHub yet. Every run since the first, on 2026-11-21, has ended in a startup failure, before its first step.
 - Not started: assistant identity (`neuron_passport`), the Neuron app, private payments.
 
 ## Where things are
@@ -66,7 +128,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 ## Tests
 
 <!-- tests:start (written by scripts/test-table.cjs, don't edit by hand) -->
-| Suite | Where | Tests | Run it with | Runs on every push |
+| Suite | Where | Tests | Run it with | In the push checks |
 |---|---|---|---|---|
 | Solana programs and the agent plugin, on a local validator | `tests/` | 80 | `anchor test` | No |
 | Solana programs, unit tests | `programs/` | 19 | `cargo test` | No |
@@ -87,14 +149,14 @@ Checked by scripts of their own:
 
 | What | Run it with |
 |---|---|
-| Post-quantum key formats, without a chain | `node llm/pq.test.cjs` (runs on every push) |
+| Post-quantum key formats, without a chain | `node llm/pq.test.cjs` (in the push checks) |
 | Post-quantum keys against a real node | `node llm/pq.chain.test.cjs` |
 | A whole story on a local node, compared with the same story on an ordinary computer | `node llm/story-check.cjs` |
 | Real Solana clients (web3.js, spl-token, Anchor) against the node | `npm run rollup:smoke` |
 | Checkpoints on a local validator | `npm run rollup:settlement-e2e` |
 | A deposit and a withdrawal through the bridge, end to end | `npm run rollup:bridge-e2e` |
 
-Every push to `main` runs the type check, the terminal's tests, the post-quantum format check and the tests table check ([.github/workflows/checks.yml](.github/workflows/checks.yml)). The Rust suites and the validator suites aren't run on GitHub yet. Run them on your machine before merging a change that touches them.
+The push checks are the type check, the terminal's tests, the post-quantum format check and the tests table check ([.github/workflows/checks.yml](.github/workflows/checks.yml)). They are set to run on every push to `main`, but GitHub doesn't start them yet (see [Not yet](#not-yet)), so run them on your machine. They take a few seconds. The Rust suites and the validator suites aren't in the workflow. Run them on your machine before merging a change that touches them.
 
 ## Build and run
 
