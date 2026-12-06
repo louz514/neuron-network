@@ -1,0 +1,44 @@
+# The quick checks, on every push to main and every pull request: types, the terminal's tests,
+# the post-quantum key formats, and that the README's tests table matches the code.
+# The Rust suites and the validator suites aren't here yet (see README.md, "Tests").
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    name: Types, terminal tests, README table
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        run: npm ci
+      # The tests import each program's types from target/types, which `anchor build` writes.
+      # Nothing is built here, so use the copies `npm run sync-idl` keeps in sdk/idl.
+      - name: Type check
+        run: |
+          mkdir -p target/types
+          cp sdk/idl/*.ts target/types/
+          npm run typecheck
+      - name: The terminal's tests
+        run: npm run terminal:test
+      - name: Post-quantum key formats
+        run: node llm/pq.test.cjs
+      - name: README tests table matches the code
+        run: npm run readme:check

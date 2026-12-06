@@ -1,0 +1,17 @@
+# tests
+
+Tests for the Solana programs and the agent plugin. `anchor test` builds the programs, starts a local validator and runs every file here.
+
+| File | Covers |
+|---|---|
+| `neuron_allowance.ts` | The allowance program: limits, ask-first requests, the payee list, Pause |
+| `neuron_receipts.ts` | The receipts program: batch roots, the hash chain, proofs checked on chain |
+| `neuron_settlement.ts` | The settlement program: checkpoints in order, the challenge window, pausing, rewinding past a bad checkpoint |
+| `neuron_bridge.ts` | The bridge on both sides: deposits and caps on Solana, relaying and withdrawing on the rollup, and withdrawals proven against a settled checkpoint |
+| `agent_plugin.ts` | The agent plugin against the programs on the validator |
+| `plugin_unit.ts` | The plugin's parts without a chain: the guard, the allowance rail, the batcher, the private RPC config |
+| `helpers.ts` | Shared setup. No tests of its own |
+
+The last group in `agent_plugin.ts` runs the plugin through Neuron Agent's real plugin loader. It looks for Neuron Agent in `~/neuron-agent` (or `NEURON_AGENT_DIR`) and is skipped when it isn't there.
+
+The rollup's tests are in [`rollup/sequencer/tests`](../rollup/sequencer/tests) and [`rollup/node/tests`](../rollup/node/tests). The model's and the terminal's are in [`llm/`](../llm). The [root README](../README.md#tests) lists every suite and how to run it.

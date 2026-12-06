@@ -25,7 +25,9 @@
     "llm:scorecard": "node llm/scorecard.cjs",
     "llm:judge": "cargo build --release --manifest-path llm/Cargo.toml -p neuron-llm && llm/target/release/neuron-llm judge",
     "site": "python3 -m http.server 4173 --bind 127.0.0.1 --directory site",
-    "docs:reference": "node scripts/gen-program-reference.cjs"
+    "docs:reference": "node scripts/gen-program-reference.cjs",
+    "readme:tests": "node scripts/test-table.cjs",
+    "readme:check": "node scripts/test-table.cjs --check"
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.32.1",
@@ -45,6 +47,6 @@
     "typescript": "^5.7.3"
   },
   "name": "neuron-network",
-  "description": "Agentic layer on Solana: allowances, identity and receipts for AI assistants",
+  "description": "A language model that runs entirely on Solana",
   "private": "true"
 }
