@@ -28,7 +28,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Reader questions | A reader connects a wallet and asks a character a question of up to 100 characters. | [llm/asks.cjs](llm/asks.cjs) | **Live** since 2026-12-04. Our server checks the wallet's signature. The chain doesn't yet |
 | The story's record | Every line of the story, kept in order for anyone to read and copy. | [llm/transcript.cjs](llm/transcript.cjs) | **Live** since 2026-12-05 |
 | Reader picks | A reader marks ten of the model's lines good, not good or not sure, and their wallet signs the sheet. | [llm/picks.cjs](llm/picks.cjs), [site/picks](site/picks) | **Live** since 2026-12-06 |
-| Chapter openings | A new chapter begins with the narrator's last line. | [llm/terminal.cjs](llm/terminal.cjs) | Built. Off unless `STORY_SO_FAR=1` |
+| Chapter openings | A new chapter begins with the narrator's last line of the chapter before. | [llm/terminal.cjs](llm/terminal.cjs) | **Live** since 2026-12-06 (`STORY_SO_FAR=1`) |
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
 | Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | Built. Runs on a local validator only |
@@ -77,7 +77,11 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | **All** | | **351** | | |
 <!-- tests:end -->
 
+Last full run of every suite in the table: 2026-12-06, on one machine. All passed.
+
 The counts come from the code (`npm run readme:tests`). `cargo test` reports four more program tests than the table, because Anchor adds one `test_id` to each program.
+
+The rollup and model suites run the program files in `rollup/target/deploy`, not the source. Rebuild them first (`anchor build`, `npm run rollup:build-programs`, `npm run llm:build-programs`), or an old build fails tests the code would pass.
 
 Checked by scripts of their own:
 
