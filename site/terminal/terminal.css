@@ -47,6 +47,8 @@ body { overflow: hidden; }
 @media (max-width: 860px) { .story__bar { padding: var(--space-3) var(--space-4); } }
 .story__intro { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); font-size: 15px; color: var(--color-text-secondary); max-width: 46em; }
 .story__intro b { color: var(--color-text-primary); font-weight: 500; }
+.story__intro a { color: var(--color-text-primary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 3px; }
+.story__intro a:hover { text-decoration-color: var(--color-primary); }
 .story__tools { display: flex; align-items: center; gap: var(--space-4); }
 
 .pill { display: inline-flex; align-items: center; gap: var(--space-2); padding: 3px 10px 3px 8px; border: 1px solid var(--color-border-strong); border-radius: 999px; font: 500 13px/1.4 var(--font-sans); color: var(--color-text-secondary); white-space: nowrap; }

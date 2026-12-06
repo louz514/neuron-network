@@ -24,7 +24,8 @@
 // node (or, without --keep-chain, starts a fresh chain) instead of the process. With a chat
 // model and TERMINAL_STATE set (a file on a volume), the story survives restarts too: see
 // loadState. Beside that file the terminal keeps the whole story, line by line, for anyone to
-// read at /feed/story (see STORY_LOG).
+// read at /feed/story (see STORY_LOG), and readers can be dealt ten of its lines and sign their
+// picks on them (see READER_PICKS).
 
 const fs = require("fs");
 const http = require("http");
@@ -35,7 +36,8 @@ const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSys
 const { chatInfo, Encoder, ChatModel, StorySession, DONE } = require("./story.cjs");
 const pq = require("./pq.cjs");
 const { Asks, AskError, TEXT_MAX, blocked } = require("./asks.cjs");
-const { Transcript } = require("./transcript.cjs");
+const { Transcript, each } = require("./transcript.cjs");
+const { Picks, PickError } = require("./picks.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -144,6 +146,14 @@ function logAsk(entry) {
 // its question, its transaction and its blocks, in a file beside the saved story that only ever
 // grows. Anyone can read it (GET /feed/story) and keep a checked copy (llm/story-backup.cjs).
 const STORY_LOG = process.env.TERMINAL_STORY || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "story.jsonl") : null);
+
+// Readers' picks (READER_PICKS=1 on the server, chat models only, and only where the story has
+// a record): a reader's wallet is dealt ten lines of the record and signs a pick on each one,
+// "good", "not good" or "not sure" (picks.cjs). Every signed sheet is added to a log beside the
+// record and kept the same way, each entry naming the hash of the one before. Anyone can read it
+// (GET /feed/picks) and keep a checked copy (llm/picks-backup.cjs).
+const READER_PICKS = arg("picks", null) !== null || process.env.READER_PICKS === "1";
+const PICKS_LOG = process.env.TERMINAL_PICKS || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "picks.jsonl") : null);
 
 function loadState() {
   if (!STATE_FILE) return null;
@@ -258,42 +268,70 @@ async function proxyRpc(req, res, nodeUrl) {
   send(200, batch ? out : out[0]);
 }
 
-// A reader's question, in two steps (see asks.cjs): { wallet, to, text } gets back the message
-// to sign ({ sign }); { message, signature } puts the question in line. Limits are per wallet and per
-// viewer (told apart the way /rpc tells them apart).
-const ASK_MAX_BODY = 4096;
-async function takeAsk(req, res, ask) {
-  const send = (status, body) => {
-    res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    res.end(JSON.stringify(body));
-  };
-  if (!ask) return send(404, { error: "closed", message: "Questions aren't open right now." });
+// What a page posts for a reader (a question, picks): a small JSON object. Gives back
+// { body }, or { status } when it's too long (413) or isn't one (400).
+const POST_MAX_BODY = 4096;
+async function postedObject(req) {
   let size = 0;
   const chunks = [];
   for await (const c of req) {
     size += c.length;
-    if (size > ASK_MAX_BODY) return send(413, { error: "size", message: "That's too long to be a question." });
+    if (size > POST_MAX_BODY) return { status: 413 };
     chunks.push(c);
   }
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = null; }
-  if (!body || typeof body !== "object" || Array.isArray(body)) return send(400, { error: "body", message: "That isn't a question this page made. Send it again." });
-  const client = String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  return body && typeof body === "object" && !Array.isArray(body) ? { body } : { status: 400 };
+}
+const sendJson = (res, status, body) => {
+  res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(body));
+};
+const clientOf = (req) => String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+
+// A reader's question, in two steps (see asks.cjs): { wallet, to, text } gets back the message
+// to sign ({ sign }); { message, signature } puts the question in line. Limits are per wallet and per
+// viewer (told apart the way /rpc tells them apart).
+async function takeAsk(req, res, ask) {
+  if (!ask) return sendJson(res, 404, { error: "closed", message: "Questions aren't open right now." });
+  const { body, status } = await postedObject(req);
+  if (status === 413) return sendJson(res, 413, { error: "size", message: "That's too long to be a question." });
+  if (!body) return sendJson(res, 400, { error: "body", message: "That isn't a question this page made. Send it again." });
+  const client = clientOf(req);
   try {
-    send(200, body.signature !== undefined ? ask.submit(body, client) : ask.prepare(body, client));
+    sendJson(res, 200, body.signature !== undefined ? ask.submit(body, client) : ask.prepare(body, client));
   } catch (e) {
     if (!(e instanceof AskError)) throw e;
-    send(e.status, { error: e.code, message: e.message, retryIn: e.retryIn });
+    sendJson(res, e.status, { error: e.code, message: e.message, retryIn: e.retryIn });
   }
 }
 
-// The terminal's two logs, for anyone to read and check: readers' questions (GET /feed/ask)
-// and the story (GET /feed/story). `?from=<byte>` gives whole lines from that offset, up to
-// LOG_CHUNK, with where the next read starts and the log's size in headers (X-Asks-Next and
-// X-Asks-Size, or X-Story-…). A log only ever grows, so a copy is kept up to date by asking for
-// what comes after the copy's own size (llm/asks-backup.cjs, llm/story-backup.cjs). Each
-// "asked" line of the questions carries the message and the wallet's signature of it; each
-// entry of the story names the hash of the entry before it.
+// A reader's picks, in three steps (see picks.cjs): { wallet } gets back ten lines to read;
+// { wallet, sheet, picks } the message to sign ({ sign }); { message, signature } sends the
+// signed picks. Limits are per wallet and per viewer, as for questions; and since a signature
+// is checked for anything that looks like picks, every post also counts against the viewer's
+// and everyone's allowance of calls (rpcAllowed), five calls each.
+async function takePick(req, res, pick) {
+  if (!pick) return sendJson(res, 404, { error: "closed", message: "Picks aren't open right now." });
+  if (!rpcAllowed(clientOf(req), 5)) return sendJson(res, 429, { error: "rate", message: "That's a lot at once from one place. Try again in a few seconds." });
+  const { body, status } = await postedObject(req);
+  if (!body) return sendJson(res, status, { error: status === 413 ? "size" : "body", message: "That isn't a set of picks this page made. Send it again." });
+  try {
+    sendJson(res, 200, body.signature !== undefined ? pick.submit(body) : body.picks !== undefined ? pick.prepare(body) : pick.deal(body, clientOf(req)));
+  } catch (e) {
+    if (!(e instanceof PickError)) throw e;
+    sendJson(res, e.status, { error: e.code, message: e.message, retryIn: e.retryIn });
+  }
+}
+
+// The terminal's three logs, for anyone to read and check: readers' questions (GET /feed/ask),
+// the story (GET /feed/story) and readers' picks (GET /feed/picks). `?from=<byte>` gives whole
+// lines from that offset, up to LOG_CHUNK, with where the next read starts and the log's size
+// in headers (X-Asks-Next and X-Asks-Size, or X-Story-…, X-Picks-…). A log only ever grows, so
+// a copy is kept up to date by asking for what comes after the copy's own size
+// (llm/asks-backup.cjs, llm/story-backup.cjs, llm/picks-backup.cjs). Each "asked" line of the
+// questions and each sheet of picks carries the message and the wallet's signature of it; each
+// entry of the story and of the picks names the hash of the entry before it.
 const LOG_CHUNK = 256 * 1024;
 function serveLog(req, res, file, name, none) {
   const fail = (status, error, message) => {
@@ -301,8 +339,7 @@ function serveLog(req, res, file, name, none) {
     res.end(JSON.stringify({ error, message }));
   };
   if (!file || !fs.existsSync(file)) return fail(404, "none", none);
-  const client = String(req.headers["x-real-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
-  if (!rpcAllowed(client, 10)) return fail(429, "rate", "Too many requests; try again in a few seconds");
+  if (!rpcAllowed(clientOf(req), 10)) return fail(429, "rate", "Too many requests; try again in a few seconds");
   const size = fs.statSync(file).size;
   const from = Number(new URLSearchParams((req.url || "").split("?")[1] || "").get("from") || 0);
   if (!Number.isInteger(from) || from < 0 || from > size) return fail(416, "range", `The log is ${size} bytes long.`);
@@ -319,14 +356,14 @@ function serveLog(req, res, file, name, none) {
   res.end(buf.subarray(0, end));
 }
 
-function serveFeed(hello, status, rpc, ask = null) {
+function serveFeed(hello, status, rpc, ask = null, pick = null) {
   const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
     .createServer((req, res) => {
       const origin = req.headers.origin;
       if (origin && allow.has(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
       const url = (req.url || "").split("?")[0];
-      if ((url === "/rpc" || url === "/feed/ask") && req.method === "OPTIONS") {
+      if ((url === "/rpc" || url === "/feed/ask" || url === "/feed/picks") && req.method === "OPTIONS") {
         res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "600" });
         res.end();
       } else if (url === "/rpc" && req.method === "POST") {
@@ -337,6 +374,10 @@ function serveFeed(hello, status, rpc, ask = null) {
         serveLog(req, res, STORY_LOG, "Story", "The story has no record here yet.");
       } else if (url === "/feed/ask" && req.method === "POST") {
         takeAsk(req, res, ask).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/feed/picks" && req.method === "GET") {
+        serveLog(req, res, PICKS_LOG, "Picks", "No picks have been sent here.");
+      } else if (url === "/feed/picks" && req.method === "POST") {
+        takePick(req, res, pick).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
       } else if (url === "/rpc/info") {
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
         res.end(JSON.stringify(rpc.info()));
@@ -858,7 +899,44 @@ async function runChat() {
   } catch (e) {
     console.error(`no record of the story is being kept: ${STORY_LOG}: ${e.message}`);
   }
-  const keep = (entry) => transcript && transcript.add({ chain: chainNo, ...entry });
+  // Readers' picks, where they're switched on and the story has a record. The lines that can be
+  // dealt are the newest of the record, on this chain; the log of signed picks says who has
+  // already read which.
+  let picks = null;
+  let picksLog = null;
+  if (READER_PICKS && !(transcript && PICKS_LOG)) console.error("picks aren't open: the story has no record here (TERMINAL_STATE)");
+  else if (READER_PICKS) {
+    try {
+      picksLog = new Transcript(PICKS_LOG);
+      picks = new Picks({ cast: voices.map((v) => ({ id: v.id, name: v.name })), chain: chain.node.genesis.genesis_blockhash });
+      each(STORY_LOG, (e, hash) => { if (e.chain === chainNo) picks.addLine(e, hash); }, picks.limits.window * 2048);
+      if (fs.existsSync(PICKS_LOG)) each(PICKS_LOG, (e) => picks.addLogged(e));
+      if (sameChain) picks.restore(saved.picks);
+    } catch (e) {
+      picks = null;
+      console.error(`picks aren't open: ${PICKS_LOG}: ${e.message}`);
+    }
+  }
+  const picksInfo = () => (picks ? picks.info() : null);
+  const pickApi = picks && {
+    deal: (body, client) => picks.deal(body, client),
+    prepare: (body) => ({ sign: picks.prepare(body) }),
+    submit: (body) => {
+      // Counted only once they're in the log: the log is what the picks are.
+      const sheet = picks.submit(body);
+      if (!picksLog.add({ type: "picks", ...sheet })) throw new PickError("down", "Your picks couldn't be saved just now. Send them again in a minute.", { status: 503 });
+      picks.taken(sheet);
+      return { ok: true, id: sheet.id, ...picks.info() };
+    },
+  };
+  const keep = (entry) => {
+    if (!transcript) return false;
+    const whole = { chain: chainNo, ...entry };
+    const kept = transcript.add(whole);
+    // A line that's in the record can be dealt to readers, under its hash there.
+    if (kept && picks) picks.addLine(whole, transcript.head);
+    return kept;
+  };
   // What it takes to follow the entries after it: the chain, the model, what the model is told
   // before the first question of every chapter (`system`), how its words are drawn, and the
   // turn that comes next.
@@ -891,6 +969,8 @@ async function runChat() {
     started: new Date(feed.started).toISOString(),
     // Whether readers can ask the cast a question, how long one may be and how many wait.
     asks: asksInfo(),
+    // Whether readers can send picks on the story's lines, and how many have been sent.
+    picks: picksInfo(),
   });
   const recentTurns = [];
   const rpcInfo = () => ({
@@ -915,6 +995,9 @@ async function runChat() {
     asks: asksInfo(),
     // The record of the story at /feed/story: its length and the hash of its last entry.
     record: transcript ? transcript.info() : null,
+    // Readers' picks at /feed/picks: how many lines a sheet holds, the counts so far, and the
+    // log's length and the hash of its last entry.
+    picks: picks ? { ...picks.info(), record: picksLog.info() } : null,
     turns: recentTurns,
   });
   const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, asksWaiting: asks ? asks.waiting : null, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
@@ -936,6 +1019,7 @@ async function runChat() {
     chainNo += 1;
     turnsOnChain = 0;
     if (asks) asks.chain = chain.node.genesis.genesis_blockhash;
+    if (picks) picks.reset(chain.node.genesis.genesis_blockhash);
     for (const v of voices) v.chainLines = 0;
     recentTurns.length = 0;
     keepStart(turnNow);
@@ -944,7 +1028,7 @@ async function runChat() {
   };
 
   if (RECORD) emit(hello());
-  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi);
+  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi, pickApi);
   console.error(`${info.name} (${info.fingerprint.slice(0, 16)}…) at genesis on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` + (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") + (KEEP_CHAIN ? `; one chain, kept in ${process.env.TERMINAL_WORK || "target/terminal"}` + (SETTLEMENT ? `, checkpointed to Solana every ${SETTLEMENT.every_blocks} blocks` : "") : Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : ""));
 
   const lines = [];
@@ -988,6 +1072,7 @@ async function runChat() {
     voices: voices.map((v) => ({ id: v.id, likes: v.likes, lines: v.lines, spoken: v.spoken || 0, tokens: v.tokens, spokeAt: v.spokeAt ?? null, chainLines: v.chainLines || 0 })),
     lines: lines.slice(-200),
     asks: asks ? asks.toJSON() : undefined,
+    picks: picks ? picks.toJSON() : undefined,
   });
   keepStart(saved ? saved.n : next);
   if (saved) {

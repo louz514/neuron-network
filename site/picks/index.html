@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reader picks · Neuron Network</title>
+  <meta name="description" content="Read ten lines the language model wrote for the live story and mark each one good or not good. Your wallet signs your picks, which costs nothing.">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:url" content="https://neuronnetwork.dev/picks/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Neuron Network">
+  <meta property="og:title" content="Reader picks">
+  <meta property="og:description" content="Read ten lines the language model wrote for the live story and mark each one good or not good.">
+  <meta property="og:image" content="https://neuronnetwork.dev/brand/og-card.png?v=2">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Neuron Network. A language model that runs entirely on Solana.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@NeuronNetworkAI">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="picks.css">
+</head>
+<body>
+  <!-- One job: a reader is dealt ten lines of the live story, marks each one, and signs all ten
+       picks with a wallet (picks.js; the terminal deals the lines and keeps the log, see
+       llm/picks.cjs). One panel shows at a time: start, a line, the ten picks, done. -->
+  <div class="site-header" data-site-header data-root="../" data-current="" data-section="Picks"></div>
+  <main class="picks" id="main">
+    <header class="picks__head">
+      <p class="hud">Reader picks</p>
+      <h1>Which lines are good?</h1>
+      <p class="lead">A language model on Neuron Network writes every line of the <a href="../terminal/">live story</a>. Read ten of its lines and mark each one good or not good.</p>
+    </header>
+
+    <!-- Start: what it takes, and the wallet. -->
+    <section class="card panel" data-panel="start" aria-labelledby="start-h">
+      <h2 class="panel__h" id="start-h">How it works</h2>
+      <ol class="steps">
+        <li><b>Connect a Solana wallet.</b> It says who is picking. Nothing is paid and nothing moves.</li>
+        <li><b>Read ten lines.</b> Each one comes with the lines before it and the question the model was asked.</li>
+        <li><b>Sign your picks.</b> Your wallet signs all ten at once, for free. They go into a public log beside your wallet address.</li>
+      </ol>
+      <div class="panel__row" data-start-row>
+        <button type="button" class="btn btn--primary" data-connect disabled>Connect wallet</button>
+        <a class="btn btn--secondary" href="../terminal/">Watch the story</a>
+      </div>
+      <div class="panel__row" data-wallets hidden></div>
+      <p class="panel__note" role="status" aria-live="polite" data-note>Checking whether picks are open…</p>
+    </section>
+
+    <!-- One line of the ten. -->
+    <section class="card panel" data-panel="read" aria-labelledby="read-h" hidden>
+      <div class="progress">
+        <h2 class="hud" id="read-h" tabindex="-1" data-read-count>Line 1 of 10</h2>
+        <ol class="pips" aria-hidden="true" data-pips></ol>
+      </div>
+      <div class="before" data-before-box>
+        <p class="hud">The story so far</p>
+        <div data-before></div>
+      </div>
+      <div class="asked">
+        <p class="hud">The model was asked</p>
+        <p class="asked__q" data-question></p>
+      </div>
+      <div class="wrote">
+        <p class="hud">It wrote</p>
+        <p class="s s--big" data-line><span class="s__who"></span><span class="s__body"></span></p>
+        <p class="exact" data-exact-box hidden>Its exact words: <span data-exact></span></p>
+      </div>
+      <div class="choices" role="group" aria-label="Your pick for this line">
+        <button type="button" class="btn btn--secondary choice" data-pick="good">Good</button>
+        <button type="button" class="btn btn--secondary choice" data-pick="not good">Not good</button>
+        <button type="button" class="btn btn--secondary choice" data-pick="not sure">Not sure</button>
+      </div>
+      <div class="panel__foot">
+        <button type="button" class="link" data-back>Back a line</button>
+        <button type="button" class="link" data-to-review hidden>See all ten picks</button>
+      </div>
+      <p class="panel__note" role="status" aria-live="polite" data-read-note></p>
+    </section>
+
+    <!-- The ten picks, before signing. -->
+    <section class="card panel" data-panel="review" aria-labelledby="review-h" hidden>
+      <h2 class="panel__h" id="review-h" tabindex="-1">Your ten picks</h2>
+      <p class="panel__lede">Choose a line to change its pick. When they look right, your wallet signs all ten.</p>
+      <ol class="review" data-review></ol>
+      <div class="panel__row">
+        <button type="button" class="btn btn--primary" data-send>Sign and send</button>
+      </div>
+      <p class="panel__note" role="status" aria-live="polite" data-review-note></p>
+    </section>
+
+    <!-- Sent. -->
+    <section class="card panel" data-panel="done" aria-labelledby="done-h" hidden>
+      <h2 class="panel__h" id="done-h" tabindex="-1">Your picks are in</h2>
+      <p class="panel__lede" data-done-text></p>
+      <div class="panel__row">
+        <button type="button" class="btn btn--primary" data-more>Read ten more</button>
+        <a class="btn btn--secondary" href="../terminal/">Back to the story</a>
+      </div>
+      <p class="panel__note" role="status" aria-live="polite" data-done-note></p>
+    </section>
+
+    <section class="about" aria-label="About picks">
+      <div>
+        <h2>What makes a line good</h2>
+        <dl class="rubric">
+          <div><dt>Good</dt><dd>It answers what the model was asked, fits the story so far, and reads like something that character would say.</dd></div>
+          <div><dt>Not good</dt><dd>It makes no sense, repeats an earlier line, leaves the story, or speaks for the wrong character.</dd></div>
+          <div><dt>Not sure</dt><dd>You can't tell either way. A set of ten needs at least one line marked good or not good.</dd></div>
+        </dl>
+      </div>
+      <div>
+        <h2>What happens to your picks</h2>
+        <ul class="facts">
+          <li>Each set of ten goes into a public log with the wallet address that signed it. Anyone can read <a href="/feed/picks" data-log-link>the log</a> and check every signature.</li>
+          <li>You don't choose the lines. Each line goes to up to three readers, so picks can be compared.</li>
+          <li>We want the next version of the model to learn from the lines readers mark good.</li>
+        </ul>
+        <p class="fine" data-counts hidden></p>
+      </div>
+    </section>
+  </main>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
+  <script src="../wallet.js" defer></script>
+  <script src="picks.js" defer></script>
+</body>
+</html>

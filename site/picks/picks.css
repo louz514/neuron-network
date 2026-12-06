@@ -1,0 +1,110 @@
+/* Reader picks, in the site's own style (tokens.css, site.css): one reading column, flat cards
+   on Deep Black, Satoshi for the story, JetBrains Mono for labels and counts, one colour per
+   character (the --cast-* tokens). One filled pink button per panel: the step that moves the
+   reader on. */
+
+.picks { max-width: 820px; margin: 0 auto; padding: var(--space-12) max(var(--space-4), env(safe-area-inset-left, 0px)) var(--space-16) max(var(--space-4), env(safe-area-inset-right, 0px)); }
+@media (min-width: 720px) { .picks { padding-top: var(--space-16); padding-bottom: var(--space-24); } }
+
+.hud { font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); }
+
+.picks__head { display: grid; gap: var(--space-4); margin-bottom: var(--space-8); }
+.picks__head h1 { font-size: clamp(34px, 5.4vw, 56px); }
+.picks__head .lead { max-width: 34em; }
+/* Once the reader is on a line, the lines get the room: the heading steps down. */
+.picks.is-busy .picks__head { gap: var(--space-2); margin-bottom: var(--space-5); }
+.picks.is-busy .picks__head h1 { font-size: clamp(24px, 3vw, 30px); letter-spacing: -0.015em; }
+.picks.is-busy .picks__head .lead { display: none; }
+@media (min-width: 720px) { .picks.is-busy { padding-top: var(--space-8); } }
+
+/* ----- A panel: start, a line, the ten picks, done ----- */
+.panel { display: grid; gap: var(--space-5); }
+.panel[hidden], .panel__row[hidden] { display: none; }
+.panel__h { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
+.panel__h:focus, .progress .hud:focus { outline: none; }
+.panel__lede { color: var(--color-text-secondary); max-width: 36em; }
+.panel__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.panel__note { min-height: 1.5em; font-size: 14px; line-height: 1.5; color: var(--color-text-faint); }
+.panel__note:empty { display: none; }
+.panel__note.is-told { color: var(--color-text-primary); }
+.panel__note a, .link { color: var(--color-text-secondary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 2px; }
+.panel__note a:hover, .link:hover { color: var(--color-text-primary); }
+.link { display: inline-flex; align-items: center; min-height: 36px; padding: 0; border: 0; background: none; font: inherit; font-size: 15px; cursor: pointer; }
+.link[hidden] { display: none; }
+.link:disabled { opacity: 0.45; cursor: not-allowed; }
+@media (pointer: coarse) { .link { min-height: var(--target); } }
+.wallet { display: inline-flex; align-items: center; gap: var(--space-2); }
+.wallet img { width: 20px; height: 20px; border-radius: 4px; }
+
+.steps { display: grid; gap: var(--space-3); margin: 0; padding-left: 1.4em; color: var(--color-text-secondary); }
+.steps b { color: var(--color-text-primary); font-weight: 500; }
+.steps li::marker { font: 500 14px var(--font-mono); color: var(--color-text-faint); }
+
+/* ----- One line ----- */
+.progress { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.pips { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pips li { width: 18px; height: 4px; border-radius: 2px; background: var(--color-border); transition: background-color var(--fast) var(--ease); }
+.pips li.is-marked { background: var(--color-text-secondary); }
+.pips li.is-now { background: var(--color-primary); }
+
+.before, .asked, .wrote { display: grid; gap: var(--space-2); }
+.before[hidden] { display: none; }
+.before { padding-bottom: var(--space-5); border-bottom: 1px solid var(--color-border); }
+.asked__q { color: var(--color-text-secondary); }
+
+/* A line of the story: who, then what they said (the terminal's own layout). */
+.s { display: grid; grid-template-columns: 88px minmax(0, 1fr); column-gap: var(--space-4); margin: 0 0 var(--space-2); font-size: 16px; line-height: 1.5; color: var(--color-text-secondary); }
+.s:last-child { margin-bottom: 0; }
+.s__who { font: 600 12px/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--cast-story); padding-top: 0.5em; }
+.s__body { overflow-wrap: anywhere; }
+.s--story .s__body { font-style: italic; }
+.s--big { font-size: clamp(20px, 2.6vw, 26px); line-height: 1.4; color: var(--color-text-primary); }
+.s--big .s__who { padding-top: 0.75em; }
+.w-lily .s__who { color: var(--cast-lily); }
+.w-ben .s__who { color: var(--cast-ben); }
+.w-max .s__who { color: var(--cast-max); }
+.w-narrator .s__who { color: var(--cast-story); }
+.w-narrator .s__body { color: var(--cast-story); }
+.s--big.w-narrator .s__body { color: var(--color-text-primary); }
+.exact { padding-left: calc(88px + var(--space-4)); font-size: 14px; line-height: 1.5; color: var(--color-text-faint); overflow-wrap: anywhere; }
+.exact[hidden] { display: none; }
+.exact span { color: var(--color-text-secondary); }
+/* On a phone the lines before run on after their names, so four of them stay short; the line
+   being read keeps its name on a row of its own. */
+@media (max-width: 560px) {
+  .s { display: block; }
+  .s__who { display: inline; margin-right: var(--space-2); padding-top: 0; }
+  .s--big { display: grid; grid-template-columns: 1fr; row-gap: 2px; }
+  .s--big .s__who { display: block; margin-right: 0; padding-top: 0; }
+  .exact { padding-left: 0; }
+}
+
+/* The three picks: equal buttons, so none is suggested; the one chosen is marked. They stay at
+   the bottom of the screen while a long line and the lines before it scroll, so the next pick
+   is always under the thumb. */
+.choices { position: sticky; bottom: 0; z-index: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-3); padding-block: var(--space-3) max(var(--space-3), env(safe-area-inset-bottom, 0px)); background: var(--color-surface); }
+.choice { min-height: 52px; padding-inline: var(--space-2); }
+.choice[aria-pressed="true"] { border-color: var(--color-primary); background: var(--color-primary-soft); color: var(--color-text-primary); }
+@media (max-width: 420px) { .choices { gap: var(--space-2); } .choice { font-size: 16px; } }
+.panel__foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2) var(--space-5); }
+
+/* ----- The ten picks ----- */
+.review { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.review button { display: grid; grid-template-columns: 2ch minmax(0, 1fr) auto; align-items: baseline; gap: var(--space-3); width: 100%; min-height: 40px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-background); color: var(--color-text-primary); font: inherit; font-size: 15px; text-align: left; cursor: pointer; transition: border-color var(--fast) var(--ease); }
+.review button:hover { border-color: var(--color-secondary); }
+@media (pointer: coarse) { .review button { min-height: var(--target); } }
+.review__n { font: 500 12px var(--font-mono); color: var(--color-text-faint); }
+.review__line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--color-text-secondary); }
+.review__pick { font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-primary); white-space: nowrap; }
+.review__pick.is-unsure { color: var(--color-text-faint); }
+
+/* ----- About ----- */
+.about { display: grid; gap: var(--space-8); margin-top: var(--space-12); }
+@media (min-width: 720px) { .about { grid-template-columns: 1fr 1fr; gap: var(--space-12); } }
+.about h2 { margin-bottom: var(--space-4); font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+.rubric, .facts { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; font-size: 15px; line-height: 1.55; color: var(--color-text-secondary); }
+.rubric dt { font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-primary); }
+.rubric dd { margin: 2px 0 0; }
+.facts a { color: var(--color-text-primary); }
+.about .fine { margin-top: var(--space-4); font-family: var(--font-mono); font-size: 12px; color: var(--color-text-faint); }
+.about .fine[hidden] { display: none; }

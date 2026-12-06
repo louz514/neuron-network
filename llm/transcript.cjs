@@ -6,7 +6,7 @@
 // Each entry names the sha256 of the entry before it (`prev`, over that entry's exact bytes),
 // so the sha256 of the last entry is a fingerprint of the whole file: two copies that end with
 // the same fingerprint hold the same story, and a changed, missing or reordered entry shows up
-// in `check`.
+// in `check`. The log of readers' picks is kept the same way (terminal.cjs, picks.cjs).
 
 const crypto = require("crypto");
 const fs = require("fs");
@@ -133,4 +133,40 @@ function check(file) {
   return out;
 }
 
-module.exports = { Transcript, check };
+/** Calls `fn(entry, hash)` for each whole entry of a record, oldest first: all of them, or
+ *  with `tail` only those that begin in its last `tail` bytes. `hash` is the sha256 of the
+ *  entry's bytes (what the next entry's `prev` names). Anything that isn't an entry is skipped. */
+function each(file, fn, tail = Infinity) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    let at = Math.max(0, size - tail);
+    // Not from the start: what comes first is the end of an entry that began earlier.
+    let skip = at > 0;
+    let rest = Buffer.alloc(0);
+    while (at < size) {
+      const buf = read(fd, at, Math.min(CHUNK, size - at));
+      if (!buf.length) break;
+      at += buf.length;
+      const data = rest.length ? Buffer.concat([rest, buf]) : buf;
+      let from = 0;
+      for (let nl; (nl = data.indexOf(10, from)) >= 0; from = nl + 1) {
+        if (skip) {
+          skip = false;
+          continue;
+        }
+        const raw = data.subarray(from, nl);
+        let e = null;
+        try {
+          e = JSON.parse(raw.toString("utf8"));
+        } catch (_) {}
+        if (e && typeof e === "object") fn(e, sha256(raw));
+      }
+      rest = Buffer.from(data.subarray(from));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+module.exports = { Transcript, check, each };

@@ -13,9 +13,10 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/health` reports the run, the turn, the chain and the client count.
 - `/feed/ask` takes readers' questions, where they're switched on (see below).
 - `/feed/story` is the whole story so far, line by line, for anyone to read and copy (see below).
+- `/feed/picks` deals readers lines of the story to mark, and is the log of their picks, where that's switched on (see below).
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
-- `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character), and the length and fingerprint of the record of the story (`record`).
+- `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character), the length and fingerprint of the record of the story (`record`), and the counts and fingerprint of the log of readers' picks (`picks`, or null where they're off).
 
 **One chain, for good, and it stays small.** The chain lives on the service's volume (`TERMINAL_WORK=/data/chain`: its keys, genesis, snapshots and blocks) and carries on across restarts and deploys (`--keep-chain`).
 - Turns are paced 2.5 s apart, so a story is readable.
@@ -198,6 +199,54 @@ Each line of the file is one JSON entry:
 - **Keeping a copy.** `node llm/story-backup.cjs` fetches what's new, adds it to
   `~/.config/neuron/story-backup/story.jsonl`, and reads the whole copy to check that every
   entry follows the one before it. Run it again whenever; it only adds.
+
+## Readers' picks
+
+Set `READER_PICKS=1` on the service and readers can say which of the model's lines are good. At
+`https://neuronnetwork.dev/picks/` a reader connects a Solana wallet, is given ten lines of the
+story, marks each one good, not good or not sure, and their wallet signs all ten picks at once.
+The terminal page links to it while it's on. It needs the record of the story (above), and the
+site has to pass `/feed/picks` through (`deploy/site/Caddyfile`), so deploy the site with it.
+
+- **The reader doesn't choose the lines.** The driver (`llm/picks.cjs`) deals them. Lines that
+  other readers have begun on come first, oldest first, and the rest are drawn at random from
+  the newest 3,000 lines of the record (about nine hours of story). A line stops being dealt
+  once three readers have marked it good or not good; "not sure" doesn't count towards the
+  three. A wallet is never given the same line twice. Each line comes with up to four lines of
+  its chapter before it and the question the model was asked.
+- **What the reader signs.** A plain-text message that lists the ten lines by turn number with
+  the pick beside each, then `Sheet`, the wallet, this chain (its genesis blockhash) and the
+  time. `Sheet` is the sha256 of the ten lines' own hashes in the record of the story, joined
+  by newlines in the order dealt, so the picks can't be moved onto other lines. Signing costs
+  nothing, moves no funds, and needs no balance on any network.
+- **Who checks it.** The driver: that the wallet was dealt exactly those ten lines, the
+  signature against the wallet, the chain, and that the message is under five minutes old. The
+  chain doesn't check a wallet's signature itself yet, and nothing about a pick goes on chain.
+- **The log.** Every signed set of ten is added to `/data/picks.jsonl`, beside `TERMINAL_STATE`
+  (or the file `TERMINAL_PICKS` names), and counts only once it's written there. Anyone can
+  read it at `https://neuronnetwork.dev/feed/picks`. An entry holds the wallet, the chain, the
+  sheet, when it was dealt, each line (`n`, its hash in the record as `entry`, the `pick`), the
+  `message` and the `signature`. That is enough by itself to check that the wallet made those
+  picks. Like the record of the story, every entry carries `prev`, the sha256 of the entry
+  before it.
+- **Limits.** A set of ten needs at least one line marked good or not good. A reader has 30
+  minutes to send the ten they were given, and asking again in that time gives the same ten. A
+  wallet may send 20 sets in 24 hours; one address on the network gets 12 new sets every ten
+  minutes; 500 sets can be out at once for everyone. The limits are in `llm/picks.cjs`. Each
+  post to `/feed/picks` also counts as five calls against the `/rpc` allowance above.
+- **Across a restart.** The driver rebuilds what can be dealt from the end of the record, who
+  has read what from the log, and the sets readers were in the middle of from `TERMINAL_STATE`.
+- **Keeping a copy.** `node llm/picks-backup.cjs` fetches what's new, adds it to
+  `~/.config/neuron/picks-backup/picks.jsonl`, and checks every entry and signature in the
+  copy. With a copy of the story beside it (`llm/story-backup.cjs`), it also checks that every
+  line picked is a line of that story. Run it again whenever; it only adds.
+- **What it's for.** Picks say which lines readers think are good, so a later version of the
+  model can be trained on those. Nothing is paid for a pick, and the page doesn't say otherwise.
+- **Switching it off.** Unset the variable and deploy: the picks page says picks aren't open,
+  the terminal page drops its link, and the log stays where it is.
+
+To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --picks` and
+`npm run site`, then open `http://localhost:4173/picks/` in a browser with a wallet.
 
 ## Reporting to Solana (settlement)
 

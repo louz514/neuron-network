@@ -144,6 +144,7 @@
         renderIntro();
         showModel(ev.model, ev.chain);
         setAsks(ev.asks || null);
+        setPicks(Boolean(ev.picks));
         sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
         sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is computed by a Solana program` : `${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
         break;
@@ -378,6 +379,7 @@
   async function replay() {
     replaying = true;
     setAsks(null);
+    setPicks(false);
     watchForLive();
     let data;
     try {
@@ -465,8 +467,7 @@
   // Where the live terminal takes questions (its hello says so), a reader connects a Solana
   // wallet, picks who to ask and writes a short question. The wallet signs it as a message,
   // which costs nothing and moves no funds; the terminal checks the signature, and the
-  // character answers on its next turn. Wallets are found the Wallet Standard way, with
-  // Phantom's own object as a fallback.
+  // character answers on its next turn.
   const askEl = $("[data-ask]");
   const ui = askEl
     ? { closed: $("[data-ask-closed]", askEl), wallets: $("[data-ask-wallets]", askEl), open: $("[data-ask-open]", askEl), to: $("[data-ask-to]", askEl), text: $("[data-ask-text]", askEl), send: $("[data-ask-send]", askEl), note: $("[data-ask-note]", askEl), connect: $("[data-ask-connect]", askEl) }
@@ -475,53 +476,9 @@
   let me = null; // the connected wallet: { name, address, sign(bytes) }
   let mine = null; // the id of my question while it waits
   let sending = false;
-  const found = []; // Wallet Standard wallets that can sign a message
-  const usable = (w) => Boolean(w && w.features && w.features["standard:connect"] && w.features["solana:signMessage"]);
-  const registry = Object.freeze({
-    register(...ws) {
-      for (const w of ws) if (usable(w) && !found.some((f) => f.name === w.name)) found.push(w);
-      return () => {};
-    },
-  });
-  window.addEventListener("wallet-standard:register-wallet", (e) => { try { e.detail(registry); } catch (_) {} });
-  try { window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: registry })); } catch (_) {}
-
-  const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-  const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
-  /** Wallets this browser has, each as { name, icon, open() -> { name, address, sign } }. */
-  function walletChoices() {
-    const list = found.map((w) => ({
-      name: w.name,
-      icon: typeof w.icon === "string" && w.icon.startsWith("data:image/") ? w.icon : null,
-      open: async () => {
-        const out = await w.features["standard:connect"].connect();
-        const account = (out && out.accounts && out.accounts[0]) || (w.accounts && w.accounts[0]);
-        if (!account) throw new Error("no account");
-        return {
-          name: w.name,
-          address: account.address,
-          sign: async (bytes) => {
-            const [res] = await w.features["solana:signMessage"].signMessage({ account, message: bytes });
-            // The wallet has to sign exactly what the page showed, or the terminal turns it down.
-            if (res.signedMessage && !sameBytes(res.signedMessage, bytes)) throw new Error("the wallet changed the message");
-            return res.signature;
-          },
-        };
-      },
-    }));
-    const p = window.phantom && window.phantom.solana;
-    if (!list.length && p && p.isPhantom) {
-      list.push({
-        name: "Phantom",
-        icon: null,
-        open: async () => {
-          const r = await p.connect();
-          return { name: "Phantom", address: r.publicKey.toString(), sign: async (bytes) => (await p.signMessage(bytes, "utf8")).signature };
-        },
-      });
-    }
-    return list;
-  }
+  // Wallets come from ../wallet.js. Without it (an old copy of this page, say) there are none
+  // to pick from, and the story itself still shows.
+  const { choices: walletChoices, base64 } = window.NeuronWallet || { choices: () => [], base64: () => "" };
 
   /** The line under the form. Plain text, or nodes; `told` for news the reader is waiting on. */
   function say(parts, told = false) {
@@ -571,6 +528,12 @@
     asks = a;
     if (!a) mine = null;
     renderAsk();
+  }
+  // Where the live terminal takes readers' picks (its hello says so), the sentence above the
+  // story links to the page for them (../picks/).
+  const picksLink = $("[data-picks-link]");
+  function setPicks(on) {
+    if (picksLink) picksLink.hidden = !on;
   }
 
   /** A reader's question in the story, right above the line that answers it. */
