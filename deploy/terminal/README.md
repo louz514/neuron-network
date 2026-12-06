@@ -174,7 +174,7 @@ Each line of the file is one JSON entry:
 | `type` | Written when | What it holds |
 |---|---|---|
 | `start` | the driver starts, or starts a new chain | the chain (`genesis`), the program, the model and its fingerprint, what the model is told before the first question of every chapter (`system`), how its words are drawn (`sampling`), and the turn that comes next |
-| `chapter` | a new chapter begins | its number and its opening |
+| `chapter` | a new chapter begins | its number, its opening, and the line it carries from the chapter before (`sofar`), where the story so far is on (below) and there is one |
 | `line` | a turn gives a line | the turn (`n`), who spoke, the `question` the model was asked, the `line` as readers saw it, the model's own words as they stay in the story (`raw`: the line with any quote marks or lead-in it wrote), the `seed`, the transaction that asked the question (`promptTx`), the blocks it was all computed in (`slots`), the number of Steps, and the reader's question if it answered one (`ask`) |
 | `pass` | a turn gives no line in three draws | the same, without the line |
 
@@ -199,6 +199,36 @@ Each line of the file is one JSON entry:
 - **Keeping a copy.** `node llm/story-backup.cjs` fetches what's new, adds it to
   `~/.config/neuron/story-backup/story.jsonl`, and reads the whole copy to check that every
   entry follows the one before it. Run it again whenever; it only adds.
+
+## The story so far
+
+Every chapter starts again from what the model is told about the cast, so it knows nothing of
+the chapters before it. Set `STORY_SO_FAR=1` on the service and a chapter's first question
+begins with the narrator's last line of the chapter before, word for word as readers saw it:
+
+> The story so far: The three friends carefully examine the new rock, looking for any signs of
+> other treasures. The story goes on: On a windy day, the three friends went out to play again.
+> (Lily keeps talking about rocks.) What happens next?
+
+- **What is carried.** One line, the narrator's last in the chapter that just ended (a full
+  chapter ends on the narrator's turn). A line that answered a reader's question is carried
+  like any other. Nothing new is computed for it and no turn is spent on it. A story's first
+  chapter has nothing to carry and starts as it does with this off ("The story begins: …").
+- **Across a restart.** The line is saved with the story (`TERMINAL_STATE`). A stop opens a new
+  chapter, and that chapter carries the narrator's last line of the one the stop cut short. So
+  does a chapter started over after a failed turn. If the narrator hadn't written in the
+  chapter yet, the line that chapter carried is carried again. The first chapter after the
+  deploy that brings this in carries nothing, because the state saved before it holds no line.
+- **In the record.** The `chapter` entry holds the line as `sofar`, and the chapter's first
+  `question` holds it too, so "what the model read" (above) needs nothing more. The picks page
+  shows it wherever it shows that question.
+- **What it does.** In test stories on local chains (three with it and three without, 23
+  chapter changes each), a quarter of the less common words in a chapter's last narrator line
+  came back in the next chapter, against 8% without it. So a chapter picks up where the last
+  one stopped more often than before. It is one line of memory and doesn't make a plot.
+- **Switching it off.** Unset the variable and deploy. The next chapter starts as before.
+
+To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --so-far`.
 
 ## Readers' picks
 

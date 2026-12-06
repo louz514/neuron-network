@@ -701,6 +701,11 @@ const CHAT_MAX_NEW = 40; // tokens an answer may take; a line is at most two sen
 const CHAT_SAMPLING = { temp: 1.0, minP: 0.1, repeat: 1.25, repeatWindow: 64 };
 const CHAPTER_TURNS = 16; // a small model starts to repeat itself in a long chapter
 const CHAT_ROOM = 220; // positions kept free for the next turn; less starts a new chapter
+// The story so far (STORY_SO_FAR=1 on the server, chat models only): a chapter's first question
+// begins with the narrator's last line of the chapter before, so the story carries on from
+// where it stopped and doesn't begin again each time. The model's own words, as readers saw
+// them; nothing more is computed for it.
+const SO_FAR = arg("so-far", null) !== null || process.env.STORY_SO_FAR === "1";
 
 /** A rollup chain with the model placed in its first block, already locked: a fresh one, or
  *  with KEEP_CHAIN the one in TERMINAL_WORK, carrying on. */
@@ -1036,12 +1041,20 @@ async function runChat() {
   let chapter = 1;
   let chapterTurn = 0; // turns in this chapter so far; 0 starts it
   let opening = null;
+  // Where the story stopped: the narrator's last line before this chapter, which the chapter's
+  // first question begins with (SO_FAR).
+  let sofar = null;
+  let lastNarration = null; // the narrator's latest line in the chapter being written
   const newChapter = () => {
+    // The chapter that ends hands on its last narration. One the narrator never wrote in (a
+    // stop or a failed turn came first) leaves what was carried as it is.
+    if (lastNarration) sofar = lastNarration;
+    lastNarration = null;
     chapter += 1;
     chapterTurn = 0;
     opening = chapterOpening(CAST_FILE.openings, chapter, SEED_RUN);
     emit({ type: "chapter", chapter, opening });
-    keep({ type: "chapter", chapter, opening });
+    keep({ type: "chapter", chapter, opening, sofar: (SO_FAR && sofar) || undefined });
   };
   const growLikes = (n) => {
     if (n % 6 !== 0) return;
@@ -1062,6 +1075,8 @@ async function runChat() {
     backlog: feed.backlog,
     n: turn ?? next,
     chapter,
+    sofar,
+    lastNarration,
     narrations,
     chainNo,
     // The chain and story session it's on, so a restart on the same chain carries on with them.
@@ -1082,6 +1097,8 @@ async function runChat() {
     }
     lines.push(...saved.lines);
     chapter = saved.chapter;
+    // The chapter the stop cut short hands on its last narration, like any other.
+    sofar = saved.lastNarration || saved.sofar || null;
     narrations = saved.narrations;
     last = voices.find((v) => v.id === saved.last) || null;
     next = saved.n;
@@ -1103,7 +1120,7 @@ async function runChat() {
     const who = narrate ? voices[voices.length - 1] : asked ? pool.find((c) => c.id === asked.to) : pool[0];
     const to = last && last !== who ? last : cast.find((c) => c !== who);
     const kind = narrate ? "narration" : "speech";
-    const question = starts ? chapterAsk(cast, opening) : asked ? readerAsk(kind, who, asked.text) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
+    const question = starts ? chapterAsk(cast, opening, SO_FAR ? sofar : null) : asked ? readerAsk(kind, who, asked.text) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
     const ask = asked ? { id: asked.id, by: asked.wallet, text: asked.text } : undefined;
     const seed = (SEED_RUN * 1000003 + n * 7919) >>> 0;
 
@@ -1229,6 +1246,7 @@ async function runChat() {
     if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}   (${steps} Steps, ${(r.ms / 1000).toFixed(1)} s)`);
     growLikes(n);
+    if (narrate) lastNarration = line;
     const after = await story.read();
     const used = after.tokens.length;
     if (process.env.STORY_DEBUG) console.error(`---- the story the model reads (${used} tokens):\n${story.text(after.tokens)}\n----`);

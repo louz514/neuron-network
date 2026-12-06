@@ -126,11 +126,14 @@ function chatSystem(chars) {
 }
 
 /** A chapter's first question: where it starts, and as an aside what the friends keep talking
- *  about ("Lily likes kites." on its own line makes a small model answer "I like ..."). */
-function chapterAsk(chars, opening) {
+ *  about ("Lily likes kites." on its own line makes a small model answer "I like ..."). With
+ *  `sofar`, the narrator's last line of the chapter before comes first, so the story carries on
+ *  from where it stopped and doesn't begin again. */
+function chapterAsk(chars, opening, sofar = null) {
   const n = NUMBERS[chars.length] || String(chars.length);
   const keen = chars.filter((c) => c.likes.length).map((c, i) => (i === 0 ? `${c.name} keeps talking about ${list(c.likes)}` : `${c.name} about ${list(c.likes)}`));
   const aside = keen.length ? ` (${keen.length > 1 ? `${keen.slice(0, -1).join(", ")}, and ${keen[keen.length - 1]}` : keen[0]}.)` : "";
+  if (sofar) return `The story so far: ${sofar} The story goes on: ${opening || "Later,"} the ${n} friends went out to play again.${aside} What happens next?`;
   return `The story begins: ${opening || "Once upon a time,"} the ${n} friends went out to play.${aside} What happens first?`;
 }
 

@@ -94,6 +94,22 @@ test("a chat model gets the cast in its system message, likes at each chapter, a
   assert.equal(turnAsk("narration", c[1], c[0], cf.narration, 1), cf.narration[1]);
 });
 
+test("a chapter's first question can carry where the story stopped, and then asks what happens next", () => {
+  const c = cast([[], ["snowmen"]], [[], ["snowmen"]], [[], []]);
+  c[0].likes = ["kites", "the moon"];
+  c[1].likes = ["snowmen"];
+  const stopped = "Max found a red ball under the old tree. Lily laughed and threw it far.";
+  assert.equal(
+    chapterAsk(c, "One snowy morning,", stopped),
+    "The story so far: Max found a red ball under the old tree. Lily laughed and threw it far. The story goes on: One snowy morning, the three friends went out to play again. (Lily keeps talking about kites and the moon, and Ben about snowmen.) What happens next?"
+  );
+  c[0].likes = [];
+  c[1].likes = [];
+  assert.equal(chapterAsk(c, null, stopped), `The story so far: ${stopped} The story goes on: Later, the three friends went out to play again. What happens next?`);
+  // Nothing carried is the question as it always was.
+  for (const none of [null, undefined, ""]) assert.equal(chapterAsk(c, "One snowy morning,", none), "The story begins: One snowy morning, the three friends went out to play. What happens first?");
+});
+
 test("a speech is the words in the first quotes, at most two sentences; the rest of the reply is let go", () => {
   const keep = (raw, kind, name, ended) => {
     const r = chatLine(raw, kind, name, ended);
