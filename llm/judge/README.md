@@ -9,7 +9,8 @@ whole-number math, so anyone can rerun a decision and get the same answer.
 The allowance program asks it (`ask_judge` in
 [programs/neuron_allowance](../../programs/neuron_allowance/README.md)): it starts the judge's
 session itself, writes the facts into the prompt, and pays, waits for the owner or refuses on
-the answer. That runs on a local validator only so far.
+the answer. That runs on devnet since 2026-12-07; the allowance program's README links six
+payments it made there.
 
 ## What it reads
 

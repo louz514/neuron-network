@@ -92,8 +92,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Chapter openings | A new chapter begins with the narrator's last line of the chapter before. | [llm/terminal.cjs](llm/terminal.cjs) | **Live** since 2026-12-06 (`STORY_SO_FAR=1`) |
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
-| Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | Built. Runs on a local validator only |
-| Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program asks it and acts on its answer, on a local validator only |
+| Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | The allowance program is **live on devnet** since 2026-12-07. Not on mainnet. Receipts runs on a local validator only |
+| Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program on devnet asks it and acts on its answer |
 | Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Four models scored |
 
 ### Not yet
@@ -101,7 +101,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - Nothing is on Solana's main network.
 - We run the rollup's only sequencer. Its blocks stay on our servers, so nobody outside can run the chain again and compare.
 - A checkpoint can't be challenged. Fraud proofs aren't built.
-- The bridge, the allowance program and the receipts program aren't deployed anywhere.
+- The bridge and the receipts program aren't deployed anywhere. The allowance program is on devnet only.
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
@@ -161,6 +161,8 @@ The push checks are the type check, the terminal's tests, the post-quantum forma
 ## Build and run
 
 You need Rust 1.89.0 (pinned in `rust-toolchain.toml`), Solana CLI 3.0.x, Anchor 0.32.1 and Node 22 or newer.
+
+A program you deploy or upgrade on devnet or testnet has to be built in the newer program format (sBPFv3), which needs Solana CLI 4.3 or newer. The builds above are the older format, which those networks still run but no longer accept. [programs/neuron_allowance](programs/neuron_allowance/README.md#on-devnet) has the steps.
 
 ```bash
 npm ci
