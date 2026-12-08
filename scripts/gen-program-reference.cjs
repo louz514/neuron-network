@@ -8,34 +8,41 @@ const root = path.resolve(__dirname, "..");
 const idlDir = path.join(root, "sdk/idl");
 const out = path.join(root, "site/docs/programs.html");
 
+// `devnet` is true once the program is on Solana's test network at the address in its IDL.
+// Change it in the same commit as the README row that says so.
 const PROGRAMS = [
   {
     file: "neuron_allowance.json",
     title: "neuron_allowance",
+    devnet: true,
     blurb:
       "A USDC vault per assistant, spendable by its session key only within owner-set rules. Payments outside the rules become spend requests the owner approves or cancels. Events are emitted as CPI events (read them with <code>cpiEventsOf</code>).",
   },
   {
     file: "neuron_bridge.json",
     title: "neuron_bridge",
+    devnet: false,
     blurb:
       "Moves SPL tokens between Solana and Neuron Network (our rollup); one program on both chains. On Solana: per-asset vaults, numbered deposits folded into a hash chain, and <code>finalize_withdrawal</code>, which pays a Neuron Network withdrawal once a Merkle proof shows it in a state root <code>neuron_settlement</code> has settled. On Neuron Network (<code>rollup_*</code>): the relayer mints wrapped tokens in deposit order; <code>rollup_withdraw</code> burns them and writes a permanent withdrawal record.",
   },
   {
     file: "neuron_check.json",
     title: "neuron_check",
+    devnet: true,
     blurb:
       "Rules an ordinary wallet saves about its own transactions (limits for SOL and for each token, and its contacts). A wallet app puts <code>begin</code> first and <code>end</code> last in a transaction, and <code>end</code> refuses the whole transaction if a rule is broken. The money stays in the wallet. Events are ordinary log events.",
   },
   {
     file: "neuron_receipts.json",
     title: "neuron_receipts",
+    devnet: false,
     blurb:
       "One constant-size log per assistant. The runtime posts Merkle roots of receipt batches; each batch extends a hash chain, and the last 8 roots stay on chain for direct verification.",
   },
   {
     file: "neuron_settlement.json",
     title: "neuron_settlement",
+    devnet: true,
     blurb:
       "Records Neuron Network's checkpoints on Solana: forward-only, parent-linked and hash-chained. Recent state roots are verifiable on chain after a challenge window.",
   },
@@ -63,7 +70,7 @@ function section(p) {
   const eventNames = new Set((idl.events ?? []).map((e) => e.name));
   const id = slug(p.title);
   let h = `<h2 id="${id}">${esc(p.title)}</h2>\n`;
-  h += `<p>${p.blurb}</p>\n<p class="kv"><span>Program ID (localnet)</span><code>${esc(idl.address)}</code></p>\n`;
+  h += `<p>${p.blurb}</p>\n<p class="kv"><span>${p.devnet ? "Program ID (on devnet)" : "Program ID (local validator only, not deployed)"}</span><code>${esc(idl.address)}</code></p>\n`;
 
   h += `<h3 id="${id}-instructions">Instructions</h3>\n`;
   for (const ix of idl.instructions) {
@@ -117,6 +124,26 @@ function fieldsTable(t, programId) {
 }
 
 const body = PROGRAMS.map(section).join("\n");
+
+// Where each program is, said once at the top from the same flags the sections use.
+const named = (programs) => {
+  const names = programs.map((p) => `<code>${esc(p.title)}</code>`);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0];
+};
+const onDevnet = PROGRAMS.filter((p) => p.devnet);
+const notDeployed = PROGRAMS.filter((p) => !p.devnet);
+const where = [
+  onDevnet.length &&
+    `${named(onDevnet)} ${onDevnet.length > 1 ? "are" : "is"} on Solana's test network (devnet) at the address shown.`,
+  notDeployed.length &&
+    `${named(notDeployed)} ${notDeployed.length > 1 ? "aren't" : "isn't"} deployed anywhere, and the address shown is the one ${
+      notDeployed.length > 1 ? "they have" : "it has"
+    } on a local validator.`,
+  "Nothing is on mainnet.",
+]
+  .filter(Boolean)
+  .join(" ");
+const count = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight"][PROGRAMS.length] ?? PROGRAMS.length;
 const page = `<!doctype html>
 <html lang="en">
 <head>
@@ -142,7 +169,7 @@ const page = `<!doctype html>
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Build</p>
       <h1>Programs reference</h1>
-      <p class="lead">Every instruction, account, event and error in the five Solana programs, generated from their Anchor IDLs. Program IDs are the localnet ones and will change when the programs are deployed to devnet.</p>
+      <p class="lead">Every instruction, account, event and error in the ${count} Solana programs, generated from their Anchor IDLs. ${where}</p>
       <div class="callout"><strong>Signers.</strong> Instructions marked <span class="flag">signer</span> need that key's signature. The fee payer can be anyone (a relayer), which is how assistant session keys never need SOL. In <code>neuron_allowance</code>, Anchor clients fill in <code>event_authority</code> and <code>program</code> automatically.</div>
 ${body}
     </main>

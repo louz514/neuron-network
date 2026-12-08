@@ -23,11 +23,11 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Build</p>
       <h1>Programs reference</h1>
-      <p class="lead">Every instruction, account, event and error in the five Solana programs, generated from their Anchor IDLs. Program IDs are the localnet ones and will change when the programs are deployed to devnet.</p>
+      <p class="lead">Every instruction, account, event and error in the five Solana programs, generated from their Anchor IDLs. <code>neuron_allowance</code>, <code>neuron_check</code> and <code>neuron_settlement</code> are on Solana's test network (devnet) at the address shown. <code>neuron_bridge</code> and <code>neuron_receipts</code> aren't deployed anywhere, and the address shown is the one they have on a local validator. Nothing is on mainnet.</p>
       <div class="callout"><strong>Signers.</strong> Instructions marked <span class="flag">signer</span> need that key's signature. The fee payer can be anyone (a relayer), which is how assistant session keys never need SOL. In <code>neuron_allowance</code>, Anchor clients fill in <code>event_authority</code> and <code>program</code> automatically.</div>
 <h2 id="neuron-allowance">neuron_allowance</h2>
 <p>A USDC vault per assistant, spendable by its session key only within owner-set rules. Payments outside the rules become spend requests the owner approves or cancels. Events are emitted as CPI events (read them with <code>cpiEventsOf</code>).</p>
-<p class="kv"><span>Program ID (localnet)</span><code>2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh</code></p>
+<p class="kv"><span>Program ID (on devnet)</span><code>2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh</code></p>
 <h3 id="neuron-allowance-instructions">Instructions</h3>
 <div class="ref">
 <h4 id="neuron-allowance-add-payee"><code>add_payee</code></h4>
@@ -142,7 +142,7 @@
 
 <h2 id="neuron-bridge">neuron_bridge</h2>
 <p>Moves SPL tokens between Solana and Neuron Network (our rollup); one program on both chains. On Solana: per-asset vaults, numbered deposits folded into a hash chain, and <code>finalize_withdrawal</code>, which pays a Neuron Network withdrawal once a Merkle proof shows it in a state root <code>neuron_settlement</code> has settled. On Neuron Network (<code>rollup_*</code>): the relayer mints wrapped tokens in deposit order; <code>rollup_withdraw</code> burns them and writes a permanent withdrawal record.</p>
-<p class="kv"><span>Program ID (localnet)</span><code>3a9bnLetTB5TRzRmLW3c6tcKQ6Qcb9cU73BhaS4Qc4ji</code></p>
+<p class="kv"><span>Program ID (local validator only, not deployed)</span><code>3a9bnLetTB5TRzRmLW3c6tcKQ6Qcb9cU73BhaS4Qc4ji</code></p>
 <h3 id="neuron-bridge-instructions">Instructions</h3>
 <div class="ref">
 <h4 id="neuron-bridge-accept-admin"><code>accept_admin</code></h4>
@@ -233,7 +233,7 @@
 
 <h2 id="neuron-check">neuron_check</h2>
 <p>Rules an ordinary wallet saves about its own transactions (limits for SOL and for each token, and its contacts). A wallet app puts <code>begin</code> first and <code>end</code> last in a transaction, and <code>end</code> refuses the whole transaction if a rule is broken. The money stays in the wallet. Events are ordinary log events.</p>
-<p class="kv"><span>Program ID (localnet)</span><code>7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN</code></p>
+<p class="kv"><span>Program ID (on devnet)</span><code>7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN</code></p>
 <h3 id="neuron-check-instructions">Instructions</h3>
 <div class="ref">
 <h4 id="neuron-check-add-contact"><code>add_contact</code></h4>
@@ -299,7 +299,7 @@
 
 <h2 id="neuron-receipts">neuron_receipts</h2>
 <p>One constant-size log per assistant. The runtime posts Merkle roots of receipt batches; each batch extends a hash chain, and the last 8 roots stay on chain for direct verification.</p>
-<p class="kv"><span>Program ID (localnet)</span><code>2tMDBHGbzZ2WeDdErsoFANGkNJdrgxk26FQ7jvKSufmb</code></p>
+<p class="kv"><span>Program ID (local validator only, not deployed)</span><code>2tMDBHGbzZ2WeDdErsoFANGkNJdrgxk26FQ7jvKSufmb</code></p>
 <h3 id="neuron-receipts-instructions">Instructions</h3>
 <div class="ref">
 <h4 id="neuron-receipts-close-log"><code>close_log</code></h4>
@@ -339,7 +339,7 @@
 
 <h2 id="neuron-settlement">neuron_settlement</h2>
 <p>Records Neuron Network's checkpoints on Solana: forward-only, parent-linked and hash-chained. Recent state roots are verifiable on chain after a challenge window.</p>
-<p class="kv"><span>Program ID (localnet)</span><code>GkewMsEjtawJfjikMb3EajZFgfSQdZpLXBxxVKTv3yqu</code></p>
+<p class="kv"><span>Program ID (on devnet)</span><code>GkewMsEjtawJfjikMb3EajZFgfSQdZpLXBxxVKTv3yqu</code></p>
 <h3 id="neuron-settlement-instructions">Instructions</h3>
 <div class="ref">
 <h4 id="neuron-settlement-accept-admin"><code>accept_admin</code></h4>
