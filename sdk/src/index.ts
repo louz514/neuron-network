@@ -1,6 +1,7 @@
 export * from "./accounts";
 export * from "./allowance";
 export * from "./bridge";
+export * from "./check";
 export * from "./events";
 export * from "./judge";
 export * from "./money";

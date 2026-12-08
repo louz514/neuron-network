@@ -6,6 +6,7 @@ Tests for the Solana programs and the agent plugin. `anchor test` builds the pro
 |---|---|
 | `neuron_allowance.ts` | The allowance program: limits, ask-first requests, the payee list, Pause |
 | `neuron_guard.ts` | The allowance program's two guards: lookalike addresses are refused, and the judge's answer (run for real, on the model program) pays, waits for the owner or refuses |
+| `neuron_check.ts` | The check program: an ordinary wallet's limits, contacts and token accounts, checked inside its own transactions. The same drainer's transaction is sent from a wallet with the check and one without |
 | `neuron_receipts.ts` | The receipts program: batch roots, the hash chain, proofs checked on chain |
 | `neuron_settlement.ts` | The settlement program: checkpoints in order, the challenge window, pausing, rewinding past a bad checkpoint |
 | `neuron_bridge.ts` | The bridge on both sides: deposits and caps on Solana, relaying and withdrawing on the rollup, and withdrawals proven against a settled checkpoint |

@@ -975,6 +975,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuron_check"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+]
+
+[[package]]
 name = "neuron_receipts"
 version = "0.1.0"
 dependencies = [

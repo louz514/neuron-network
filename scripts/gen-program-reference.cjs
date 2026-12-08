@@ -22,6 +22,12 @@ const PROGRAMS = [
       "Moves SPL tokens between Solana and Neuron Network (our rollup); one program on both chains. On Solana: per-asset vaults, numbered deposits folded into a hash chain, and <code>finalize_withdrawal</code>, which pays a Neuron Network withdrawal once a Merkle proof shows it in a state root <code>neuron_settlement</code> has settled. On Neuron Network (<code>rollup_*</code>): the relayer mints wrapped tokens in deposit order; <code>rollup_withdraw</code> burns them and writes a permanent withdrawal record.",
   },
   {
+    file: "neuron_check.json",
+    title: "neuron_check",
+    blurb:
+      "Rules an ordinary wallet saves about its own transactions (limits for SOL and for each token, and its contacts). A wallet app puts <code>begin</code> first and <code>end</code> last in a transaction, and <code>end</code> refuses the whole transaction if a rule is broken. The money stays in the wallet. Events are ordinary log events.",
+  },
+  {
     file: "neuron_receipts.json",
     title: "neuron_receipts",
     blurb:
@@ -136,7 +142,7 @@ const page = `<!doctype html>
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Build</p>
       <h1>Programs reference</h1>
-      <p class="lead">Every instruction, account, event and error in the four Solana programs, generated from their Anchor IDLs. Program IDs are the localnet ones and will change when the programs are deployed to devnet.</p>
+      <p class="lead">Every instruction, account, event and error in the five Solana programs, generated from their Anchor IDLs. Program IDs are the localnet ones and will change when the programs are deployed to devnet.</p>
       <div class="callout"><strong>Signers.</strong> Instructions marked <span class="flag">signer</span> need that key's signature. The fee payer can be anyone (a relayer), which is how assistant session keys never need SOL. In <code>neuron_allowance</code>, Anchor clients fill in <code>event_authority</code> and <code>program</code> automatically.</div>
 ${body}
     </main>

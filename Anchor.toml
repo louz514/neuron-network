@@ -8,6 +8,7 @@ skip-lint = false
 [programs.localnet]
 neuron_bridge = "3a9bnLetTB5TRzRmLW3c6tcKQ6Qcb9cU73BhaS4Qc4ji"
 neuron_allowance = "2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh"
+neuron_check = "7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN"
 neuron_receipts = "2tMDBHGbzZ2WeDdErsoFANGkNJdrgxk26FQ7jvKSufmb"
 neuron_settlement = "GkewMsEjtawJfjikMb3EajZFgfSQdZpLXBxxVKTv3yqu"
 

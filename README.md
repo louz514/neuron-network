@@ -93,6 +93,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
 | Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | The allowance program is **live on devnet** since 2026-12-07. Not on mainnet. Receipts runs on a local validator only |
+| The check | Rules an ordinary wallet saves about its own transactions, such as how much may leave in a week and who its contacts are. A wallet app puts the check around a transaction, and the program refuses one that breaks a rule, hands a token account to someone else or pays an address made to look like a contact's. The money stays in the wallet. | [programs/neuron_check](programs/neuron_check/README.md), [sdk/src/check.ts](sdk/src/check.ts) | Built. Runs on a local validator only. No wallet app adds it yet |
 | Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program on devnet asks it and acts on its answer |
 | Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Four models scored |
 
@@ -101,7 +102,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - Nothing is on Solana's main network.
 - We run the rollup's only sequencer. Its blocks stay on our servers, so nobody outside can run the chain again and compare.
 - A checkpoint can't be challenged. Fraud proofs aren't built.
-- The bridge and the receipts program aren't deployed anywhere. The allowance program is on devnet only.
+- The bridge, the receipts program and the check aren't deployed anywhere. The allowance program is on devnet only.
+- The check only runs when the app that signs adds it, and no wallet app does yet. It doesn't stop someone who has the wallet's key.
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
@@ -115,7 +117,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 |---|---|
 | [llm/](llm/README.md) | The model. The whole-number math shared by the program and the tools (`core/`), the tool that converts and scores models (`cli/`), and the Node scripts that run the live story (`terminal.cjs` and the files beside it) |
 | [rollup/](rollup/README.md) | Neuron Network itself: the sequencer, the node (`neuron-node`), and the programs placed in its first block, including `neuron_llm` |
-| [programs/](programs) | Anchor programs for Solana: [allowance](programs/neuron_allowance/README.md), [receipts](programs/neuron_receipts/README.md), [settlement](programs/neuron_settlement/README.md), [bridge](programs/neuron_bridge/README.md) |
+| [programs/](programs) | Anchor programs for Solana: [allowance](programs/neuron_allowance/README.md), [check](programs/neuron_check/README.md), [receipts](programs/neuron_receipts/README.md), [settlement](programs/neuron_settlement/README.md), [bridge](programs/neuron_bridge/README.md) |
 | [sdk/](sdk/README.md) | TypeScript clients for those programs |
 | [plugins/agent](plugins/agent/README.md) | The plugin that connects an assistant running on Neuron Agent to the allowance and receipts programs |
 | [site/](site/README.md) | neuronnetwork.dev: the landing page, terminal, explorer, docs and reader picks. Static files, no build step |
@@ -130,18 +132,18 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 <!-- tests:start (written by scripts/test-table.cjs, don't edit by hand) -->
 | Suite | Where | Tests | Run it with | In the push checks |
 |---|---|---|---|---|
-| Solana programs and the agent plugin, on a local validator | `tests/` | 93 | `anchor test` | No |
-| Solana programs, unit tests | `programs/` | 30 | `cargo test` | No |
+| Solana programs and the agent plugin, on a local validator | `tests/` | 112 | `anchor test` | No |
+| Solana programs, unit tests | `programs/` | 39 | `cargo test` | No |
 | The rollup's sequencer | `rollup/sequencer/` | 102 (7 only run when asked for) | `npm run rollup:test` | No |
 | The rollup's node | `rollup/node/` | 77 (1 only run when asked for) | `npm run rollup:test` | No |
 | The model's math | `llm/core/` | 24 | `npm run llm:test` | No |
 | The terminal's driver | `llm/*.test.cjs` | 49 | `npm run terminal:test` | Yes |
-| **All** | | **375** | | |
+| **All** | | **403** | | |
 <!-- tests:end -->
 
-Last full run of every suite in the table: 2026-12-07, on one machine. All passed.
+Last full run of every suite in the table: 2026-12-08, on one machine. All passed.
 
-The counts come from the code (`npm run readme:tests`). `cargo test` reports four more program tests than the table, because Anchor adds one `test_id` to each program.
+The counts come from the code (`npm run readme:tests`). `cargo test` reports five more program tests than the table, because Anchor adds one `test_id` to each program.
 
 The rollup and model suites run the program files in `rollup/target/deploy`, not the source. Rebuild them first (`anchor build`, `npm run rollup:build-programs`, `npm run llm:build-programs`), or an old build fails tests the code would pass.
 

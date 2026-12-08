@@ -1,0 +1,804 @@
+{
+  "address": "7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN",
+  "metadata": {
+    "name": "neuron_check",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Neuron Network: a check a wallet adds to its own transactions, enforced on Solana"
+  },
+  "instructions": [
+    {
+      "name": "add_contact",
+      "docs": [
+        "Authority saves a contact. Addresses that look like it will be refused."
+      ],
+      "discriminator": [
+        184,
+        47,
+        126,
+        40,
+        45,
+        107,
+        85,
+        172
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "contact",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "begin",
+      "docs": [
+        "The check's first step, before everything else in the transaction."
+      ],
+      "discriminator": [
+        35,
+        150,
+        31,
+        42,
+        98,
+        141,
+        116,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "docs": [
+            "The wallet the transaction spends from."
+          ],
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  117,
+                  108,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions",
+          "docs": [
+            "The transaction's own instructions."
+          ],
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "close_rules",
+      "docs": [
+        "Authority closes the rules and gets the rent back."
+      ],
+      "discriminator": [
+        21,
+        128,
+        118,
+        128,
+        216,
+        83,
+        134,
+        207
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        },
+        {
+          "name": "recipient",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "end",
+      "docs": [
+        "The check's last step. It fails, and the transaction with it, if a rule was broken."
+      ],
+      "discriminator": [
+        180,
+        160,
+        249,
+        217,
+        194,
+        121,
+        70,
+        16
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "docs": [
+            "The wallet being checked. It signed `begin`."
+          ],
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  117,
+                  108,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "instructions",
+          "docs": [
+            "The transaction's own instructions."
+          ],
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_rules",
+      "docs": [
+        "Wallet makes its rules: who may change them, how long a period is, and how much SOL",
+        "may leave in one."
+      ],
+      "discriminator": [
+        21,
+        127,
+        246,
+        37,
+        36,
+        140,
+        232,
+        50
+      ],
+      "accounts": [
+        {
+          "name": "wallet",
+          "docs": [
+            "The wallet the rules are for."
+          ],
+          "signer": true
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays the rules account's rent (the wallet itself, or anyone for it)."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "rules",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  117,
+                  108,
+                  101,
+                  115
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        },
+        {
+          "name": "period_seconds",
+          "type": "i64"
+        },
+        {
+          "name": "sol_limit",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "remove_contact",
+      "docs": [
+        "Authority removes a contact."
+      ],
+      "discriminator": [
+        2,
+        132,
+        185,
+        93,
+        96,
+        119,
+        186,
+        89
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "contact",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_authority",
+      "docs": [
+        "Authority hands the rules to another key."
+      ],
+      "discriminator": [
+        133,
+        250,
+        37,
+        21,
+        110,
+        163,
+        26,
+        121
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "authority",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_limits",
+      "docs": [
+        "Authority changes the period and the SOL limit."
+      ],
+      "discriminator": [
+        207,
+        50,
+        250,
+        67,
+        211,
+        33,
+        70,
+        91
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "period_seconds",
+          "type": "i64"
+        },
+        {
+          "name": "sol_limit",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_token_limit",
+      "docs": [
+        "Authority sets how much of a token may leave in a period, or takes the token off the list."
+      ],
+      "discriminator": [
+        216,
+        80,
+        182,
+        245,
+        223,
+        87,
+        77,
+        53
+      ],
+      "accounts": [
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "rules"
+          ]
+        },
+        {
+          "name": "rules",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "mint",
+          "type": "pubkey"
+        },
+        {
+          "name": "limit",
+          "type": {
+            "option": "u64"
+          }
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "WalletRules",
+      "discriminator": [
+        50,
+        151,
+        8,
+        53,
+        7,
+        207,
+        166,
+        119
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "Checked",
+      "discriminator": [
+        104,
+        222,
+        171,
+        109,
+        20,
+        227,
+        82,
+        102
+      ]
+    },
+    {
+      "name": "RulesChanged",
+      "discriminator": [
+        246,
+        127,
+        52,
+        2,
+        91,
+        27,
+        175,
+        157
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "NotFirst",
+      "msg": "The check has to come before everything else in the transaction"
+    },
+    {
+      "code": 6001,
+      "name": "NoEnd",
+      "msg": "The transaction has to finish with the check's closing step for this wallet"
+    },
+    {
+      "code": 6002,
+      "name": "NotLast",
+      "msg": "The check's closing step has to be the last instruction"
+    },
+    {
+      "code": 6003,
+      "name": "NotTopLevel",
+      "msg": "The check can't be called by another program"
+    },
+    {
+      "code": 6004,
+      "name": "AlreadyBegun",
+      "msg": "This transaction is already being checked"
+    },
+    {
+      "code": 6005,
+      "name": "NotBegun",
+      "msg": "The check's closing step has nothing to close: the check never began"
+    },
+    {
+      "code": 6006,
+      "name": "RulesLocked",
+      "msg": "A checked transaction can't use this program for anything else, and rules can't change inside one"
+    },
+    {
+      "code": 6007,
+      "name": "AccountNotListed",
+      "msg": "An account this transaction can change wasn't shown to the check"
+    },
+    {
+      "code": 6008,
+      "name": "TooManyAccounts",
+      "msg": "This transaction can change more of the wallet's token accounts than one check covers"
+    },
+    {
+      "code": 6009,
+      "name": "ControlHandedOver",
+      "msg": "This transaction would hand control of the wallet or one of its token accounts to someone else"
+    },
+    {
+      "code": 6010,
+      "name": "DelegateAdded",
+      "msg": "This transaction would let someone else spend from one of the wallet's token accounts"
+    },
+    {
+      "code": 6011,
+      "name": "OverLimit",
+      "msg": "More would leave the wallet than its limit for this period allows"
+    },
+    {
+      "code": 6012,
+      "name": "NoLimitForToken",
+      "msg": "A token would leave the wallet that has no limit set"
+    },
+    {
+      "code": 6013,
+      "name": "LookalikeContact",
+      "msg": "An address in this transaction looks like one of the wallet's contacts and isn't that contact"
+    },
+    {
+      "code": 6014,
+      "name": "TooManyContacts",
+      "msg": "The contact list is full"
+    },
+    {
+      "code": 6015,
+      "name": "TooManyTokens",
+      "msg": "The token list is full"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidPeriod",
+      "msg": "Period length must be greater than zero seconds"
+    },
+    {
+      "code": 6017,
+      "name": "Overflow",
+      "msg": "Arithmetic overflow"
+    }
+  ],
+  "types": [
+    {
+      "name": "Checked",
+      "docs": [
+        "A transaction passed the check."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "sol_out",
+            "docs": [
+              "Lamports that left the wallet in this transaction."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "sol_spent",
+            "docs": [
+              "How much has left this period, this transaction included."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "watched",
+            "docs": [
+              "Token accounts of the wallet the transaction could change."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "tokens_out",
+            "docs": [
+              "Tokens of which some left the wallet."
+            ],
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RulesChanged",
+      "docs": [
+        "A wallet's rules were made or changed."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "period_seconds",
+            "type": "i64"
+          },
+          {
+            "name": "sol_limit",
+            "type": "u64"
+          },
+          {
+            "name": "tokens",
+            "type": "u8"
+          },
+          {
+            "name": "contacts",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TokenLimit",
+      "docs": [
+        "How much of one token may leave the wallet in a period."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "limit",
+            "docs": [
+              "In the token's smallest unit."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "spent",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WalletRules",
+      "docs": [
+        "A wallet's rules, and what one transaction looked like when its check began."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "docs": [
+              "Who may change the rules: the wallet itself, or a second key kept apart from it."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "period_seconds",
+            "type": "i64"
+          },
+          {
+            "name": "period_start",
+            "type": "i64"
+          },
+          {
+            "name": "sol_limit",
+            "docs": [
+              "Lamports that may leave the wallet in a period, and how many have."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "sol_spent",
+            "type": "u64"
+          },
+          {
+            "name": "tokens",
+            "docs": [
+              "A token with no limit here can't leave the wallet in a checked transaction."
+            ],
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "TokenLimit"
+                }
+              }
+            }
+          },
+          {
+            "name": "contacts",
+            "docs": [
+              "The marks of the wallet's saved contacts (see `marks`)."
+            ],
+            "type": {
+              "vec": {
+                "array": [
+                  "u8",
+                  16
+                ]
+              }
+            }
+          },
+          {
+            "name": "open",
+            "docs": [
+              "True from `begin` to `end`, which are always in one transaction."
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "lamports_before",
+            "docs": [
+              "The SOL the wallet and its watched token accounts held when the check began."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "watched",
+            "type": {
+              "vec": {
+                "defined": {
+                  "name": "Watched"
+                }
+              }
+            }
+          },
+          {
+            "name": "passed",
+            "docs": [
+              "Transactions that have passed the check."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Watched",
+      "docs": [
+        "One of the wallet's token accounts as it was when the check began."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "account",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "delegate",
+            "docs": [
+              "Who else could move tokens out (the default key: nobody), and how many."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "delegated",
+            "type": "u64"
+          },
+          {
+            "name": "close_authority",
+            "docs": [
+              "Who else could close the account (the default key: nobody)."
+            ],
+            "type": "pubkey"
+          }
+        ]
+      }
+    }
+  ]
+}
