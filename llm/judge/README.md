@@ -6,6 +6,11 @@ program as the story models, unchanged: a judge session's prompt is the request,
 token the model writes is the verdict. Every verdict is computed on chain with the program's
 whole-number math, so anyone can rerun a decision and get the same answer.
 
+The allowance program asks it (`ask_judge` in
+[programs/neuron_allowance](../../programs/neuron_allowance/README.md)): it starts the judge's
+session itself, writes the facts into the prompt, and pays, waits for the owner or refuses on
+the answer. That runs on a local validator only so far.
+
 ## What it reads
 
 | Part | Who sets it | Pieces |

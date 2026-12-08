@@ -92,8 +92,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Chapter openings | A new chapter begins with the narrator's last line of the chapter before. | [llm/terminal.cjs](llm/terminal.cjs) | **Live** since 2026-12-06 (`STORY_SO_FAR=1`) |
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
-| Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | Built. Runs on a local validator only |
-| Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. No program uses its answers yet |
+| Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | Built. Runs on a local validator only |
+| Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program asks it and acts on its answer, on a local validator only |
 | Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Four models scored |
 
 ### Not yet
@@ -130,16 +130,16 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 <!-- tests:start (written by scripts/test-table.cjs, don't edit by hand) -->
 | Suite | Where | Tests | Run it with | In the push checks |
 |---|---|---|---|---|
-| Solana programs and the agent plugin, on a local validator | `tests/` | 80 | `anchor test` | No |
-| Solana programs, unit tests | `programs/` | 19 | `cargo test` | No |
+| Solana programs and the agent plugin, on a local validator | `tests/` | 93 | `anchor test` | No |
+| Solana programs, unit tests | `programs/` | 30 | `cargo test` | No |
 | The rollup's sequencer | `rollup/sequencer/` | 102 (7 only run when asked for) | `npm run rollup:test` | No |
 | The rollup's node | `rollup/node/` | 77 (1 only run when asked for) | `npm run rollup:test` | No |
 | The model's math | `llm/core/` | 24 | `npm run llm:test` | No |
 | The terminal's driver | `llm/*.test.cjs` | 49 | `npm run terminal:test` | Yes |
-| **All** | | **351** | | |
+| **All** | | **375** | | |
 <!-- tests:end -->
 
-Last full run of every suite in the table: 2026-12-06, on one machine. All passed.
+Last full run of every suite in the table: 2026-12-07, on one machine. All passed.
 
 The counts come from the code (`npm run readme:tests`). `cargo test` reports four more program tests than the table, because Anchor adds one `test_id` to each program.
 

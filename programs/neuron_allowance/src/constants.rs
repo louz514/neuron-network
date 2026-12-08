@@ -16,3 +16,8 @@ pub const REQUEST_SEED: &[u8] = b"request";
 /// rent-locked accounts the owner has to cancel one by one.
 #[constant]
 pub const MAX_PENDING_REQUESTS: u32 = 16;
+
+/// Cap on the payee list. Each payee has a mark in the allowance account, used to catch
+/// addresses made to look like it (see `lookalike`).
+#[constant]
+pub const MAX_PAYEES: u32 = 32;

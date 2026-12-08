@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::error::NeuronError;
+use crate::{constants::MAX_PAYEES, error::NeuronError, lookalike::MARK_LEN};
 
 /// The rules an owner sets for an assistant. Shown to users as:
 /// "Spend up to $20 a week" / "Ask me before anything over $10" / "Only buy from these stores".
@@ -51,9 +51,21 @@ pub struct Allowance {
     /// Number of allowlist entries; must be zero to close.
     pub payee_count: u32,
     pub bump: u8,
+    /// The judge this allowance asks about payments outside its rules: a model account of
+    /// the `neuron_llm` program. The default key means no judge.
+    pub judge: Pubkey,
+    /// Categories the assistant may ask the judge about: bit `i` is the judge's category `i`.
+    pub judge_categories: u16,
+    /// A mark for each payee on the list, for catching addresses made to look like one.
+    #[max_len(MAX_PAYEES)]
+    pub payee_marks: Vec<[u8; MARK_LEN]>,
 }
 
 impl Allowance {
+    pub fn has_judge(&self) -> bool {
+        self.judge != Pubkey::default()
+    }
+
     /// Apply new rules. If the period length changes, the current period is first
     /// closed out under the old length, then a new period starts now and carries
     /// over what was already spent, so changing "per month" to "per week" can't
@@ -119,6 +131,68 @@ pub struct SpendRequest {
     pub payer: Pubkey,
     pub created_at: i64,
     pub bump: u8,
+    pub status: RequestStatus,
+    /// What the judge said, for a request that went to it.
+    pub verdict: JudgeVerdict,
+    /// Why a payment the judge approved is waiting for the owner anyway.
+    pub held: Held,
+    /// The judge's session for this request and the judge that was asked (the default key
+    /// for a request that never went to one). The session account is closed when the
+    /// request is settled; its transactions stay on chain as the record of the decision.
+    pub session: Pubkey,
+    pub judge: Pubkey,
+    /// What the judge was told: the ask-first amount the payment was compared with, whether
+    /// the payee was on the list, the category, and how many pieces the prompt had.
+    pub threshold: u64,
+    pub payee_known: bool,
+    pub category: u8,
+    pub prompt_len: u8,
+    /// SHA-256 of the prompt the judge was started on. The session must still hold it when
+    /// the answer is read.
+    pub prompt_fingerprint: [u8; 32],
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestStatus {
+    /// The owner approves or cancels it.
+    Waiting,
+    /// The judge hasn't answered yet.
+    Judging,
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JudgeVerdict {
+    /// The request never went to a judge, or the judge hasn't answered.
+    None,
+    Approve,
+    Ask,
+    Block,
+}
+
+/// Why an approved payment went to the owner instead of being paid.
+#[derive(AnchorSerialize, AnchorDeserialize, InitSpace, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    None,
+    Paused,
+    /// It would take the assistant past this period's limit.
+    OverLimit,
+    /// Payees are restricted and this one isn't on the list.
+    PayeeNotListed,
+    /// The ask-first amount, the judge or the payee list changed after the judge was asked.
+    RulesChanged,
+    /// The assistant's key was replaced after it asked.
+    AgentReplaced,
+    /// The destination token account changed owner after the request was made.
+    DestinationChanged,
+}
+
+/// How a request that went to the judge ended.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Paid,
+    /// Waiting for the owner.
+    Waiting,
+    Refused,
 }
 
 #[cfg(test)]
@@ -143,6 +217,9 @@ mod tests {
             pending_requests: 0,
             payee_count: 0,
             bump: 0,
+            judge: Pubkey::default(),
+            judge_categories: 0,
+            payee_marks: Vec::new(),
         }
     }
 

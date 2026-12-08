@@ -7,7 +7,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 use crate::{
     error::NeuronError,
     events::Spent,
-    state::{Allowance, SpendRequest},
+    state::{Allowance, RequestStatus, SpendRequest},
     vault,
 };
 
@@ -24,6 +24,7 @@ pub struct ApproveRequest<'info> {
         has_one = allowance,
         has_one = destination,
         close = rent_refund,
+        constraint = request.status == RequestStatus::Waiting @ NeuronError::StillJudging,
         constraint = request.agent == allowance.agent @ NeuronError::StaleRequest
     )]
     pub request: Account<'info, SpendRequest>,

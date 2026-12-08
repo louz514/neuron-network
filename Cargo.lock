@@ -951,11 +951,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "neuron-llm-core"
+version = "0.1.0"
+
+[[package]]
 name = "neuron_allowance"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "neuron-llm-core",
+ "solana-sha256-hasher",
 ]
 
 [[package]]

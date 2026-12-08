@@ -6,6 +6,8 @@
 
 use anchor_lang::prelude::*;
 
+use crate::state::{Held, JudgeVerdict, Outcome};
+
 #[event]
 pub struct AllowanceCreated {
     pub allowance: Pubkey,
@@ -93,4 +95,42 @@ pub struct Withdrawn {
 pub struct AllowanceClosed {
     pub allowance: Pubkey,
     pub returned_amount: u64,
+}
+
+#[event]
+pub struct JudgeChanged {
+    pub allowance: Pubkey,
+    /// The default key: no judge.
+    pub judge: Pubkey,
+    pub categories: u16,
+}
+
+/// The assistant asked the judge about a payment. `session` is where the judge works it
+/// out, in the open: anyone can run its steps and read its answer.
+#[event]
+pub struct JudgeAsked {
+    pub allowance: Pubkey,
+    pub request_id: u64,
+    pub session: Pubkey,
+    pub judge: Pubkey,
+    pub destination: Pubkey,
+    pub destination_owner: Pubkey,
+    pub amount: u64,
+    pub memo: [u8; 32],
+    /// The facts the judge was given: the amount piece (how the payment compares with the
+    /// ask-first amount), whether the payee was on the list, and the category.
+    pub amount_piece: u16,
+    pub payee_known: bool,
+    pub category: u8,
+}
+
+/// The judge answered and the request was settled.
+#[event]
+pub struct Judged {
+    pub allowance: Pubkey,
+    pub request_id: u64,
+    pub session: Pubkey,
+    pub verdict: JudgeVerdict,
+    pub outcome: Outcome,
+    pub held: Held,
 }

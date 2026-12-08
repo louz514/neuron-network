@@ -3,7 +3,7 @@
 use anchor_lang::prelude::*;
 
 use crate::{
-    events::{AgentChanged, PauseChanged, RulesUpdated},
+    events::{AgentChanged, JudgeChanged, PauseChanged, RulesUpdated},
     state::{Allowance, AllowanceRules},
 };
 
@@ -55,6 +55,22 @@ pub fn set_paused_handler(ctx: Context<OwnerOnly>, paused: bool) -> Result<()> {
     emit_cpi!(PauseChanged {
         allowance: allowance.key(),
         paused,
+    });
+    Ok(())
+}
+
+/// Chooses the judge the assistant asks about payments outside its rules, and the
+/// categories it may ask about. The default key turns the judge off. A request already
+/// with the old judge can no longer be paid on that judge's word: it goes to the owner.
+pub fn set_judge_handler(ctx: Context<OwnerOnly>, judge: Pubkey, categories: u16) -> Result<()> {
+    let allowance = &mut ctx.accounts.allowance;
+    allowance.judge = judge;
+    allowance.judge_categories = categories;
+
+    emit_cpi!(JudgeChanged {
+        allowance: allowance.key(),
+        judge,
+        categories,
     });
     Ok(())
 }

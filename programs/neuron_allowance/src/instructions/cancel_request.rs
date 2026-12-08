@@ -5,7 +5,7 @@ use anchor_lang::prelude::*;
 use crate::{
     error::NeuronError,
     events::RequestCancelled,
-    state::{Allowance, SpendRequest},
+    state::{Allowance, RequestStatus, SpendRequest},
 };
 
 #[event_cpi]
@@ -20,7 +20,12 @@ pub struct CancelRequest<'info> {
     )]
     pub allowance: Account<'info, Allowance>,
 
-    #[account(mut, has_one = allowance, close = rent_refund)]
+    #[account(
+        mut,
+        has_one = allowance,
+        close = rent_refund,
+        constraint = request.status == RequestStatus::Waiting @ NeuronError::StillJudging
+    )]
     pub request: Account<'info, SpendRequest>,
 
     /// CHECK: receives the request's rent; must be whoever paid it.

@@ -2,8 +2,9 @@
 members = [
     "programs/*"
 ]
-# The rollup is its own workspace (host build, newer dependencies).
-exclude = ["rollup"]
+# The rollup is its own workspace (host build, newer dependencies), and so is llm: the
+# allowance program uses llm/core, which takes its edition from llm's workspace.
+exclude = ["rollup", "llm"]
 resolver = "2"
 
 [profile.release]

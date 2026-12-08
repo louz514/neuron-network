@@ -205,6 +205,269 @@ export type NeuronAllowance = {
       "args": []
     },
     {
+      "name": "askJudge",
+      "docs": [
+        "Assistant asks the judge about a payment outside its rules."
+      ],
+      "discriminator": [
+        27,
+        71,
+        251,
+        246,
+        103,
+        51,
+        127,
+        171
+      ],
+      "accounts": [
+        {
+          "name": "agent",
+          "signer": true,
+          "relations": [
+            "allowance"
+          ]
+        },
+        {
+          "name": "payer",
+          "docs": [
+            "Pays rent for the request account (the assistant or a relayer). The request's rent",
+            "and the session's both go back here when the request is settled or cancelled."
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "allowance",
+          "writable": true
+        },
+        {
+          "name": "destination"
+        },
+        {
+          "name": "payeeEntry",
+          "docs": [
+            "Where the list entry for the destination's owner is, if it has one. The address is",
+            "fixed, so the judge is told \"known\" or \"new\" by what is really there."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  121,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allowance"
+              },
+              {
+                "kind": "account",
+                "path": "destination.owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "request",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  113,
+                  117,
+                  101,
+                  115,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allowance"
+              },
+              {
+                "kind": "account",
+                "path": "allowance.request_count",
+                "account": "allowance"
+              }
+            ]
+          }
+        },
+        {
+          "name": "session",
+          "docs": [
+            "An empty account owned by the model program, made in this transaction. It becomes",
+            "the judge's session for this request."
+          ],
+          "writable": true
+        },
+        {
+          "name": "judge",
+          "docs": [
+            "The allowance's judge, a model account of the model program."
+          ]
+        },
+        {
+          "name": "llmProgram",
+          "address": "BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt"
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "eventAuthority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "memo",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "category",
+          "type": "u8"
+        },
+        {
+          "name": "words",
+          "type": {
+            "vec": "u16"
+          }
+        }
+      ]
+    },
+    {
+      "name": "cancelJudged",
+      "docs": [
+        "Owner or assistant withdraws a request that is still with the judge."
+      ],
+      "discriminator": [
+        215,
+        217,
+        247,
+        247,
+        169,
+        4,
+        125,
+        137
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "allowance",
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "request",
+          "writable": true
+        },
+        {
+          "name": "session",
+          "docs": [
+            "The session this allowance started for the request. Only its authority, this",
+            "allowance, can close it."
+          ],
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "rentRefund",
+          "writable": true
+        },
+        {
+          "name": "llmProgram",
+          "address": "BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt"
+        },
+        {
+          "name": "eventAuthority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "cancelRequest",
       "discriminator": [
         65,
@@ -798,6 +1061,78 @@ export type NeuronAllowance = {
       ]
     },
     {
+      "name": "setJudge",
+      "docs": [
+        "Owner names the judge (the default key: none) and the categories the assistant may",
+        "ask it about."
+      ],
+      "discriminator": [
+        219,
+        203,
+        179,
+        29,
+        79,
+        58,
+        228,
+        185
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "allowance"
+          ]
+        },
+        {
+          "name": "allowance",
+          "writable": true
+        },
+        {
+          "name": "eventAuthority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": [
+        {
+          "name": "judge",
+          "type": "pubkey"
+        },
+        {
+          "name": "categories",
+          "type": "u16"
+        }
+      ]
+    },
+    {
       "name": "setPaused",
       "docs": [
         "The Pause button."
@@ -863,6 +1198,147 @@ export type NeuronAllowance = {
           "type": "bool"
         }
       ]
+    },
+    {
+      "name": "settleJudged",
+      "docs": [
+        "Anyone acts on the judge's answer once the model has written it."
+      ],
+      "discriminator": [
+        64,
+        102,
+        138,
+        116,
+        115,
+        166,
+        112,
+        187
+      ],
+      "accounts": [
+        {
+          "name": "allowance",
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "request",
+          "writable": true
+        },
+        {
+          "name": "session",
+          "docs": [
+            "The session this allowance started for the request."
+          ],
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "judge",
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "allowance"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "allowance"
+          ]
+        },
+        {
+          "name": "destination",
+          "writable": true,
+          "relations": [
+            "request"
+          ]
+        },
+        {
+          "name": "payeeEntry",
+          "docs": [
+            "Where the list entry for the destination's owner is, if it has one. The address is",
+            "fixed, so whoever settles can't leave a listed payee's entry out."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  97,
+                  121,
+                  101,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "allowance"
+              },
+              {
+                "kind": "account",
+                "path": "destination.owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "rentRefund",
+          "docs": [
+            "Receives the session's rent, and the request's when it closes."
+          ],
+          "writable": true
+        },
+        {
+          "name": "llmProgram",
+          "address": "BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt"
+        },
+        {
+          "name": "tokenProgram"
+        },
+        {
+          "name": "eventAuthority",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  95,
+                  95,
+                  101,
+                  118,
+                  101,
+                  110,
+                  116,
+                  95,
+                  97,
+                  117,
+                  116,
+                  104,
+                  111,
+                  114,
+                  105,
+                  116,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "program"
+        }
+      ],
+      "args": []
     },
     {
       "name": "spend",
@@ -1205,6 +1681,45 @@ export type NeuronAllowance = {
       ]
     },
     {
+      "name": "judgeAsked",
+      "discriminator": [
+        150,
+        192,
+        139,
+        153,
+        24,
+        96,
+        59,
+        162
+      ]
+    },
+    {
+      "name": "judgeChanged",
+      "discriminator": [
+        112,
+        22,
+        98,
+        87,
+        84,
+        209,
+        30,
+        204
+      ]
+    },
+    {
+      "name": "judged",
+      "discriminator": [
+        173,
+        105,
+        164,
+        5,
+        122,
+        160,
+        163,
+        232
+      ]
+    },
+    {
       "name": "pauseChanged",
       "discriminator": [
         238,
@@ -1389,6 +1904,66 @@ export type NeuronAllowance = {
       "code": 6015,
       "name": "tooManyPendingRequests",
       "msg": "Too many pending spend requests; approve or cancel some first"
+    },
+    {
+      "code": 6016,
+      "name": "lookalikePayee",
+      "msg": "This address begins or ends like a payee on the list but isn't that payee; the owner can add it to the list"
+    },
+    {
+      "code": 6017,
+      "name": "tooManyPayees",
+      "msg": "The payee list is full"
+    },
+    {
+      "code": 6018,
+      "name": "noJudge",
+      "msg": "This allowance has no judge; create a spend request instead"
+    },
+    {
+      "code": 6019,
+      "name": "judgeRequired",
+      "msg": "This allowance has a judge; ask it instead of creating a spend request"
+    },
+    {
+      "code": 6020,
+      "name": "wrongJudge",
+      "msg": "This is not the allowance's judge"
+    },
+    {
+      "code": 6021,
+      "name": "notAJudge",
+      "msg": "The judge account is not a locked model that can read a payment request"
+    },
+    {
+      "code": 6022,
+      "name": "categoryNotAllowed",
+      "msg": "The owner hasn't allowed this category"
+    },
+    {
+      "code": 6023,
+      "name": "badReason",
+      "msg": "The reason is too long or has a piece that isn't a word"
+    },
+    {
+      "code": 6024,
+      "name": "wrongSession",
+      "msg": "This session was not started by this allowance for this request"
+    },
+    {
+      "code": 6025,
+      "name": "verdictNotReady",
+      "msg": "The judge hasn't answered yet; run more steps"
+    },
+    {
+      "code": 6026,
+      "name": "stillJudging",
+      "msg": "This request is still with the judge; settle it or cancel it there"
+    },
+    {
+      "code": 6027,
+      "name": "notJudging",
+      "msg": "This request is not with the judge"
     }
   ],
   "types": [
@@ -1510,6 +2085,35 @@ export type NeuronAllowance = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "judge",
+            "docs": [
+              "The judge this allowance asks about payments outside its rules: a model account of",
+              "the `neuron_llm` program. The default key means no judge."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "judgeCategories",
+            "docs": [
+              "Categories the assistant may ask the judge about: bit `i` is the judge's category `i`."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "payeeMarks",
+            "docs": [
+              "A mark for each payee on the list, for catching addresses made to look like one."
+            ],
+            "type": {
+              "vec": {
+                "array": [
+                  "u8",
+                  16
+                ]
+              }
+            }
           }
         ]
       }
@@ -1603,6 +2207,213 @@ export type NeuronAllowance = {
               "When true, the assistant may only pay wallets on the allowlist."
             ],
             "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "held",
+      "docs": [
+        "Why an approved payment went to the owner instead of being paid."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "none"
+          },
+          {
+            "name": "paused"
+          },
+          {
+            "name": "overLimit"
+          },
+          {
+            "name": "payeeNotListed"
+          },
+          {
+            "name": "rulesChanged"
+          },
+          {
+            "name": "agentReplaced"
+          },
+          {
+            "name": "destinationChanged"
+          }
+        ]
+      }
+    },
+    {
+      "name": "judgeAsked",
+      "docs": [
+        "The assistant asked the judge about a payment. `session` is where the judge works it",
+        "out, in the open: anyone can run its steps and read its answer."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "allowance",
+            "type": "pubkey"
+          },
+          {
+            "name": "requestId",
+            "type": "u64"
+          },
+          {
+            "name": "session",
+            "type": "pubkey"
+          },
+          {
+            "name": "judge",
+            "type": "pubkey"
+          },
+          {
+            "name": "destination",
+            "type": "pubkey"
+          },
+          {
+            "name": "destinationOwner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "memo",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "amountPiece",
+            "docs": [
+              "The facts the judge was given: the amount piece (how the payment compares with the",
+              "ask-first amount), whether the payee was on the list, and the category."
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "payeeKnown",
+            "type": "bool"
+          },
+          {
+            "name": "category",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "judgeChanged",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "allowance",
+            "type": "pubkey"
+          },
+          {
+            "name": "judge",
+            "docs": [
+              "The default key: no judge."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "categories",
+            "type": "u16"
+          }
+        ]
+      }
+    },
+    {
+      "name": "judgeVerdict",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "none"
+          },
+          {
+            "name": "approve"
+          },
+          {
+            "name": "ask"
+          },
+          {
+            "name": "block"
+          }
+        ]
+      }
+    },
+    {
+      "name": "judged",
+      "docs": [
+        "The judge answered and the request was settled."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "allowance",
+            "type": "pubkey"
+          },
+          {
+            "name": "requestId",
+            "type": "u64"
+          },
+          {
+            "name": "session",
+            "type": "pubkey"
+          },
+          {
+            "name": "verdict",
+            "type": {
+              "defined": {
+                "name": "judgeVerdict"
+              }
+            }
+          },
+          {
+            "name": "outcome",
+            "type": {
+              "defined": {
+                "name": "outcome"
+              }
+            }
+          },
+          {
+            "name": "held",
+            "type": {
+              "defined": {
+                "name": "held"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "outcome",
+      "docs": [
+        "How a request that went to the judge ended."
+      ],
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "paid"
+          },
+          {
+            "name": "waiting"
+          },
+          {
+            "name": "refused"
           }
         ]
       }
@@ -1702,6 +2513,20 @@ export type NeuronAllowance = {
       }
     },
     {
+      "name": "requestStatus",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "waiting"
+          },
+          {
+            "name": "judging"
+          }
+        ]
+      }
+    },
+    {
       "name": "rulesUpdated",
       "type": {
         "kind": "struct",
@@ -1794,6 +2619,82 @@ export type NeuronAllowance = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "status",
+            "type": {
+              "defined": {
+                "name": "requestStatus"
+              }
+            }
+          },
+          {
+            "name": "verdict",
+            "docs": [
+              "What the judge said, for a request that went to it."
+            ],
+            "type": {
+              "defined": {
+                "name": "judgeVerdict"
+              }
+            }
+          },
+          {
+            "name": "held",
+            "docs": [
+              "Why a payment the judge approved is waiting for the owner anyway."
+            ],
+            "type": {
+              "defined": {
+                "name": "held"
+              }
+            }
+          },
+          {
+            "name": "session",
+            "docs": [
+              "The judge's session for this request and the judge that was asked (the default key",
+              "for a request that never went to one). The session account is closed when the",
+              "request is settled; its transactions stay on chain as the record of the decision."
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "judge",
+            "type": "pubkey"
+          },
+          {
+            "name": "threshold",
+            "docs": [
+              "What the judge was told: the ask-first amount the payment was compared with, whether",
+              "the payee was on the list, the category, and how many pieces the prompt had."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "payeeKnown",
+            "type": "bool"
+          },
+          {
+            "name": "category",
+            "type": "u8"
+          },
+          {
+            "name": "promptLen",
+            "type": "u8"
+          },
+          {
+            "name": "promptFingerprint",
+            "docs": [
+              "SHA-256 of the prompt the judge was started on. The session must still hold it when",
+              "the answer is read."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ]
       }
@@ -1917,6 +2818,15 @@ export type NeuronAllowance = {
       ],
       "type": "bytes",
       "value": "[97, 108, 108, 111, 119, 97, 110, 99, 101]"
+    },
+    {
+      "name": "maxPayees",
+      "docs": [
+        "Cap on the payee list. Each payee has a mark in the allowance account, used to catch",
+        "addresses made to look like it (see `lookalike`)."
+      ],
+      "type": "u32",
+      "value": "32"
     },
     {
       "name": "maxPendingRequests",

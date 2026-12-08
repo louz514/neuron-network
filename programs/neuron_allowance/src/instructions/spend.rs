@@ -6,6 +6,7 @@ use anchor_spl::token_interface::{Mint, TokenAccount, TokenInterface};
 use crate::{
     error::NeuronError,
     events::Spent,
+    lookalike,
     state::{Allowance, PayeeEntry},
     vault,
 };
@@ -52,6 +53,7 @@ pub fn handler(ctx: Context<Spend>, amount: u64, memo: [u8; 32]) -> Result<()> {
             amount <= allowance.approval_threshold,
             NeuronError::NeedsApproval
         );
+        lookalike::refuse_lookalike(&allowance.payee_marks, &payee_wallet)?;
 
         allowance.roll_period(now);
         let new_spent = allowance

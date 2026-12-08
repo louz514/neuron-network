@@ -76,6 +76,9 @@ pub fn handler(
     allowance.pending_requests = 0;
     allowance.payee_count = 0;
     allowance.bump = ctx.bumps.allowance;
+    allowance.judge = Pubkey::default();
+    allowance.judge_categories = 0;
+    allowance.payee_marks = Vec::new();
 
     emit_cpi!(AllowanceCreated {
         allowance: allowance.key(),

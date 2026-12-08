@@ -25,6 +25,10 @@ custom-panic = []
 [dependencies]
 anchor-lang = { version = "0.32.1", features = ["event-cpi", "init-if-needed"] }
 anchor-spl = "0.32.1"
+# The spend judge's prompt format and the model program's session layout.
+neuron-llm-core = { path = "../../llm/core" }
+# SHA-256 through the syscall on chain, for a request's prompt fingerprint.
+solana-sha256-hasher = { version = "2.3", features = ["sha2"] }
 
 
 [lints.rust]

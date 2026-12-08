@@ -25,3 +25,9 @@ test = "npm run -s sync-idl && npm run -s build:plugin && npx ts-mocha -p ./tsco
 # Load programs as upgradeable with the provider wallet as upgrade authority,
 # like a real deploy (neuron_settlement checks it in initialize).
 upgradeable = true
+
+# The model program, for the allowance's judge (tests/neuron_guard.ts). Build it first:
+# npm run llm:build-programs
+[[test.genesis]]
+address = "BfH35VV5cSVsxqU16YJLJQSvSKQjygY5X12Hn8Me5yMt"
+program = "rollup/target/deploy/neuron_llm.so"

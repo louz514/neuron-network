@@ -4,11 +4,18 @@
 //! only inside the owner's rules: a per-period limit, an ask-first threshold, an
 //! optional payee allowlist and a Pause button. Anything outside the rules
 //! becomes a spend request that the owner approves or cancels.
+//!
+//! Two guards sit on top of the rules:
+//! - An address made to look like a payee on the list is refused (`lookalike`).
+//! - An owner can name a judge, a model on chain that reads each request outside the rules
+//!   and answers approve, ask or block (`judge`). The program asks it and acts on the answer.
 
 pub mod constants;
 pub mod error;
 pub mod events;
 pub mod instructions;
+pub mod judge;
+pub mod lookalike;
 pub mod state;
 pub mod vault;
 
@@ -63,6 +70,33 @@ pub mod neuron_allowance {
     /// Assistant asks the owner for a payment outside its rules.
     pub fn request_spend(ctx: Context<RequestSpend>, amount: u64, memo: [u8; 32]) -> Result<()> {
         request_spend::handler(ctx, amount, memo)
+    }
+
+    /// Owner names the judge (the default key: none) and the categories the assistant may
+    /// ask it about.
+    pub fn set_judge(ctx: Context<OwnerOnly>, judge: Pubkey, categories: u16) -> Result<()> {
+        owner::set_judge_handler(ctx, judge, categories)
+    }
+
+    /// Assistant asks the judge about a payment outside its rules.
+    pub fn ask_judge(
+        ctx: Context<AskJudge>,
+        amount: u64,
+        memo: [u8; 32],
+        category: u8,
+        words: Vec<u16>,
+    ) -> Result<()> {
+        ask_judge::handler(ctx, amount, memo, category, words)
+    }
+
+    /// Anyone acts on the judge's answer once the model has written it.
+    pub fn settle_judged(ctx: Context<SettleJudged>) -> Result<()> {
+        settle_judged::handler(ctx)
+    }
+
+    /// Owner or assistant withdraws a request that is still with the judge.
+    pub fn cancel_judged(ctx: Context<CancelJudged>) -> Result<()> {
+        cancel_judged::handler(ctx)
     }
 
     pub fn approve_request(ctx: Context<ApproveRequest>) -> Result<()> {
