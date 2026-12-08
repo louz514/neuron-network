@@ -296,10 +296,12 @@ async function main() {
     const started = Date.now();
     let steps = 0;
     for (let round = 0; round < 200; round++) {
-      const state = readJudgeSession(
-        (await connection.getAccountInfo(session))!.data,
-        cfg
-      );
+      const account = await connection.getAccountInfo(session);
+      if (!account) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      const state = readJudgeSession(account.data, cfg);
       if (state.verdict)
         return {
           verdict: state.verdict,
@@ -435,9 +437,16 @@ async function main() {
         tokenProgram: TOKEN_PROGRAM_ID,
       })
       .rpc();
-    const event = (await cpiEventsOf(connection, program, settled)).find(
-      (e) => e.name === "judged"
-    )!.data;
+    // A public RPC can take a moment to serve a transaction it has just confirmed.
+    let event: any;
+    for (let i = 0; i < 30 && !event; i++) {
+      event = (await cpiEventsOf(connection, program, settled)).find(
+        (e) => e.name === "judged"
+      )?.data;
+      if (!event) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!event)
+      throw new Error(`no record of the judge's answer in ${settled}`);
     const outcome = Object.keys(event.outcome)[0];
     const paid = (await dollars(destination)) - before;
     const result =
