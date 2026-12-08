@@ -93,7 +93,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
 | Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | The allowance program is **live on devnet** since 2026-12-07. Not on mainnet. Receipts runs on a local validator only |
-| The check | Rules an ordinary wallet saves about its own transactions, such as how much may leave in a week and who its contacts are. A wallet app puts the check around a transaction, and the program refuses one that breaks a rule, hands a token account to someone else or pays an address made to look like a contact's. The money stays in the wallet. | [programs/neuron_check](programs/neuron_check/README.md), [sdk/src/check.ts](sdk/src/check.ts) | Built. Runs on a local validator only. No wallet app adds it yet |
+| The check | Rules an ordinary wallet saves about its own transactions, such as how much may leave in a week and who its contacts are. A wallet app puts the check around a transaction, and the program refuses one that breaks a rule, hands a token account to someone else or pays an address made to look like a contact's. The money stays in the wallet. | [programs/neuron_check](programs/neuron_check/README.md), [sdk/src/check.ts](sdk/src/check.ts) | **Live on devnet** since 2026-12-08. Not on mainnet. No wallet app adds it yet |
 | Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program on devnet asks it and acts on its answer |
 | Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Four models scored |
 
@@ -102,7 +102,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - Nothing is on Solana's main network.
 - We run the rollup's only sequencer. Its blocks stay on our servers, so nobody outside can run the chain again and compare.
 - A checkpoint can't be challenged. Fraud proofs aren't built.
-- The bridge, the receipts program and the check aren't deployed anywhere. The allowance program is on devnet only.
+- The bridge and the receipts program aren't deployed anywhere. The allowance program and the check are on devnet only.
 - The check only runs when the app that signs adds it, and no wallet app does yet. It doesn't stop someone who has the wallet's key.
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.

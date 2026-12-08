@@ -6,7 +6,7 @@ A wallet app puts the check around a transaction before the owner signs it. If t
 
 This is the lighter of two kinds of protection. The other is [neuron_allowance](../neuron_allowance/README.md), a vault that holds the money itself and can't be gone around. The check protects a wallet from being tricked into signing. It does not protect a wallet whose key has been stolen (see [What it doesn't stop](#what-it-doesnt-stop)).
 
-**Status.** Built and tested on a local validator. It isn't deployed anywhere, and no wallet app adds it yet.
+**Status.** On Solana's test network (devnet) since 2026-12-08, with a [demo of two wallets](#on-devnet) there. Not on mainnet, and no wallet app adds it yet.
 
 ## How it works
 
@@ -101,6 +101,26 @@ The newer-format build, the one devnet takes, uses less. The test that sends twe
 7. **Periods stay aligned.** A weekly limit always resets on the same weekday, even after idle weeks.
 8. **A separate program from the vault.** `neuron_allowance` holds money. This program holds none, so it can change without touching the one that does.
 
+## On devnet
+
+The program is on Solana's test network since 2026-12-08 (slot 530757646) at [`7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN`](https://explorer.solana.com/address/7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN?cluster=devnet). The file on chain is 244,440 bytes with SHA-256 `beb9881b1c3d30d2941267c6798611b226f629495bfff075f540a0ea173fada6`, and the key that deployed it (`7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot`) can upgrade it. It is not on mainnet.
+
+`npx ts-node scripts/check-demo.ts --cluster devnet` made two ordinary wallets there, each with 0.1 SOL and $500 of test dollars. [`9Z8LewkoVJ4fVkghGmuw6T6gcugJfB6X4WjZHcGUQLno`](https://explorer.solana.com/address/9Z8LewkoVJ4fVkghGmuw6T6gcugJfB6X4WjZHcGUQLno?cluster=devnet) [saved rules](https://explorer.solana.com/tx/5fQApQqzs4xMGQQGQBBKnBfp4mBh2sj4zRvbBtYX2CgUTcSSY6gSTeuKwUaqzK3QTa4ZNbJ9Za6tz77NhYNNXj6d?cluster=devnet) (0.02 SOL and $100 may leave a week, one saved contact) and sent its transactions with the check around them. [`3RMmLPUUBtyo1KtEmpJ5rLu66F7onFDub2RmRGV6SiYr`](https://explorer.solana.com/address/3RMmLPUUBtyo1KtEmpJ5rLu66F7onFDub2RmRGV6SiYr?cluster=devnet) has no rules. Both were asked to sign the same five transactions:
+
+| Asked to sign | The wallet with the check | The wallet without |
+|---|---|---|
+| $20 to the saved contact | [paid](https://explorer.solana.com/tx/64MeUS2fDXmhRBJt5apVT8QjnWHBjS7AXY4docLQjbmtgStiVAnGZMRk9KveREwivQ17zm4TtY1M5F8yip48HiUR?cluster=devnet) | [paid](https://explorer.solana.com/tx/59ZXzA9bXHykmCxBLJc8CX59CMiMqvNxAdPoXaCM42kJJdeNSfZ6NDu4R7FafVppFxZGtcyNJHKcECn4WPZvkuCx?cluster=devnet) |
+| $20 to an address made to end like the contact's (`F87T…9gaV` for `FAkB…9gaV`) | [refused](https://explorer.solana.com/tx/4aZgJkA2sL4iAGUC49EaRsAZeXiPAQrDweMo1rceB2Dyz1MjDugA2arUX5R2xEMVBsYCvWQE4HLDRzuZXcv4eMh?cluster=devnet) (`LookalikeContact`) | [paid](https://explorer.solana.com/tx/oHYsS277ox3bzFsaMXQihaywexXu4pvJcWv8UBf9jsS6JSrfCKGDeRoChyHRQnQMwFebBSY3M9hVwmaS7YvDv5U?cluster=devnet) |
+| A permission for a stranger to spend its dollars | [refused](https://explorer.solana.com/tx/2BUzwzGjEiZSNBFjgjrojR95suU5LLYk5bzMqNU6WscX7n5wia3FVCSwkLWdad5oKkMnEFhF9i3nfWLq9tHBVwCz?cluster=devnet) (`DelegateAdded`) | [granted](https://explorer.solana.com/tx/36XSvWcjnx2RRhUTsciWsXqGypRCuPbcJDDVgnnQbVBxF91gfj5y2YPD2vSBvdNWdmSqVYiwxUy6CApbowcunK4h?cluster=devnet), and the stranger later [took $200](https://explorer.solana.com/tx/4aTBCFCQda8v9ErbV5b3fsZtGHRZkbMzJjBJ7MrPXDUqo4XSqLEvUaceqRa4LDwV1QsUk37x7mms4fie9Qf6DiaK?cluster=devnet) with no signature from the wallet |
+| $150 to a stranger, over $100 a week | [refused](https://explorer.solana.com/tx/jhh59chHgCqJ4gEc35CVveuohH8n5Mpu1RYrDSvJBxDPrzMbZz1bmW2fXmBYa9qaqREHEqXNrLRaJiM9VUBk5hu?cluster=devnet) (`OverLimit`) | [paid](https://explorer.solana.com/tx/2oP2idydqocaYo6nt6JSwqPxCu2YVLigQ4qZ5MDY4YcuhX4vv76bKonaciMtKNVBfCFHgRHfF7jX49xD5ZtN1tCi?cluster=devnet) |
+| A drainer's transaction: the token account handed over, and nearly all the SOL | [refused](https://explorer.solana.com/tx/2a5AWCNtKf7KH7zznRwynVf87DomdxmmESUhRMUBUeNHb1tXNuAsNUzQN8RT3yf3APuGLWz6szHM2xZjRK2su8WQ?cluster=devnet) (`ControlHandedOver`) | [emptied](https://explorer.solana.com/tx/3g3yGp67EY8YePZmieJLeppzX8cUmWotvTk1j9FfCVfkKBkzUuh4AALhhKRuz8wibtm1zjaHQsvvJrbRFrAAX7Y9?cluster=devnet) |
+
+Afterwards the wallet with the check held its 0.1 SOL (less five fees) and $480. The other held 0.001 SOL and no dollars. The stranger's [attempt to take $200](https://explorer.solana.com/tx/3Px83jaGdmHxPBV1KDF9RxHrWznPBpcEqVVpNF5cQWUnx3kQFVHAFHemeE4Ub1tS4KvfWhZSaW9i2JTvCJhYrJhy?cluster=devnet) from the checked wallet failed, because it was never given the permission.
+
+On the first payment the check added 19,106 compute units and nothing to the fee. The rules account's deposit on devnet was 0.0074 SOL. The demo sends each transaction without trying it out first, which is why the refusals are recorded on chain. A wallet app would try a transaction out and show the refusal before anything is sent.
+
+The build for devnet is the newer program format, made as [neuron_allowance's README](../neuron_allowance/README.md#building-for-devnet) describes, with this program's file names. On 2026-12-08 all 19 tests passed against that build on a 4.4.2 local validator.
+
 ## Tests and the demo
 
 - `cargo test -p neuron_check --lib`: addresses written as wallets show them (compared with Solana's own on 2,000 keys), the marks, reading token accounts and the instructions sysvar, and periods.
@@ -111,4 +131,4 @@ Not tested on chain: another program calling `begin` or `end` (`NotTopLevel`), o
 
 ## Build
 
-`anchor build -p neuron_check`, then `npm run sync-idl`. A deploy to devnet needs the newer program format: the steps are in [neuron_allowance's README](../neuron_allowance/README.md#building-for-devnet).
+`anchor build -p neuron_check`, then `npm run sync-idl`. A deploy to devnet needs the newer program format (see [On devnet](#on-devnet)).
