@@ -5,8 +5,9 @@
 //! - **approve:** the payment goes out now, but only inside the owner's rules. It counts
 //!   against this period's limit, so the most a fooled judge can release is what the owner
 //!   already let the assistant spend on its own. If a rule stands in the way (the limit, a
-//!   restricted payee list, Pause) or something changed since the judge was asked, the
-//!   request waits for the owner instead.
+//!   restricted payee list, Pause) or something changed since the judge was asked (the
+//!   judge, the ask-first amount, the payee list, the categories the judge may decide, or a
+//!   newly listed payee that the destination looks like), the request waits for the owner.
 //!
 //! The session is closed here either way and its rent goes back to whoever paid.
 
@@ -20,6 +21,7 @@ use crate::{
     events::{Judged, Spent},
     instructions::payees::is_listed,
     judge::{self, LLM_PROGRAM},
+    lookalike::{self, Likeness},
     state::{Allowance, Held, JudgeVerdict, Outcome, RequestStatus, SpendRequest},
     vault,
 };
@@ -116,6 +118,11 @@ pub fn handler(ctx: Context<SettleJudged>) -> Result<()> {
             } else if allowance.judge != request.judge
                 || allowance.approval_threshold != request.threshold
                 || (request.payee_known && !listed)
+                // The owner took the request's category off the judge since it was asked.
+                || allowance.judge_categories & (1 << request.category) == 0
+                // The owner listed a payee since, and the destination now looks like it.
+                || lookalike::compare(&allowance.payee_marks, &payee_wallet)
+                    == Likeness::Lookalike
             {
                 Held::RulesChanged
             } else if allowance.restrict_payees && !listed {

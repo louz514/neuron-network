@@ -839,6 +839,33 @@ describe("neuron_allowance: the judge and lookalike addresses", () => {
       event = await judged(await settle(delisted, asked, storeUsdc));
       expect(event.held).to.deep.equal({ rulesChanged: {} });
 
+      // The owner took the request's category off the judge after it was asked.
+      const recategorized = await newAssistant("judge-category-off");
+      asked = await askSample(recategorized, s);
+      const category = s.prompt[3] - FIRST_CATEGORY;
+      await setJudge(
+        recategorized,
+        judge,
+        ALL_JUDGE_CATEGORIES & ~(1 << category)
+      );
+      await runJudge(asked.session);
+      event = await judged(await settleSample(recategorized, s, asked));
+      expect(event.held).to.deep.equal({ rulesChanged: {} });
+      expect(await balance(recategorized.vault)).to.equal(500);
+
+      // The owner listed a payee after the judge was asked, and the destination looks like it.
+      const lookalike = await newAssistant("judge-lookalike-listed");
+      const newPayee = sample("approve", 263, false);
+      asked = await askSample(lookalike, newPayee);
+      const b = Buffer.from(stranger.publicKey.toBytes());
+      b[30] ^= 0x5a;
+      b[31] ^= 0xa5;
+      await addPayee(lookalike, new PublicKey(b));
+      await runJudge(asked.session);
+      event = await judged(await settleSample(lookalike, newPayee, asked));
+      expect(event.held).to.deep.equal({ rulesChanged: {} });
+      expect(await balance(lookalike.vault)).to.equal(500);
+
       // Payees are restricted and the judge approved a new one.
       const restricted = await newAssistant("judge-restricted", {
         restrictPayees: true,

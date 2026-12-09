@@ -178,7 +178,8 @@ pub enum Held {
     OverLimit,
     /// Payees are restricted and this one isn't on the list.
     PayeeNotListed,
-    /// The ask-first amount, the judge or the payee list changed after the judge was asked.
+    /// The ask-first amount, the judge, the payee list or the judge's categories changed
+    /// after the judge was asked, or a payee listed since then looks like the destination.
     RulesChanged,
     /// The assistant's key was replaced after it asked.
     AgentReplaced,
