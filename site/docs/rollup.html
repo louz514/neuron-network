@@ -22,7 +22,7 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">The rollup</p>
       <h1>Neuron Network</h1>
-      <p class="lead">Neuron Network is a chain we built from Solana's own software. Every few seconds it posts a checkpoint to Solana. Technically, it's a single-sequencer SVM rollup built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. It settles to Solana through <code>neuron_settlement</code>.</p>
+      <p class="lead">Neuron Network is our chain built for AI. Every 150 blocks, a minute or two, it posts a checkpoint to Solana's test network. Technically, it's a single-sequencer SVM rollup built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. The checkpoints go through <code>neuron_settlement</code>.</p>
 
       <h2 id="kind">What kind of rollup it is</h2>
       <p>It isn't a ZK rollup. A ZK rollup attaches a mathematical proof to every checkpoint, and proving every step of a language model that way would cost far more than running it. Neuron Network works more like an optimistic rollup. Each checkpoint carries a slot, blockhash and state root, it's accepted once its challenge window passes, and a bad one can be thrown out before then.</p>

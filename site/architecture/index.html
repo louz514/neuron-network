@@ -138,7 +138,7 @@ ol.next { margin: 0; padding-left: 1.3em; display: grid; gap: 8px; max-width: 68
   <section aria-labelledby="s-system">
     <p class="eyebrow">01 · The system</p>
     <h2 id="s-system">From a client to the chain and back</h2>
-    <p>Clients never run the model. They upload it once, start a session, and send <code>Step</code> transactions; the program does the rest, and the clients read the result straight out of the session account. The same program also runs, faster, on Neuron Network, our own chain built from Solana's software (an SVM rollup), which posts checkpoints to Solana.</p>
+    <p>Clients never run the model. They upload it once, start a session, and send <code>Step</code> transactions; the program does the rest, and the clients read the result straight out of the session account. The same program also runs, faster, on Neuron Network, our chain built for AI (an SVM rollup), which posts checkpoints to Solana's test network.</p>
     <figure>
       <div class="scroll">
         <svg viewBox="0 0 960 560" role="img" aria-label="System overview: clients send Step transactions to the neuron_llm program, which keeps a model account and session accounts; the program runs on Solana and on Neuron Network, which posts checkpoints to Solana.">

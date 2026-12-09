@@ -23,7 +23,7 @@
 
 Every word it writes is chosen on chain. The model's numbers are stored in Solana accounts, and a Solana program does the math with whole numbers only, so anyone who runs a story again gets the same words. That lets a story be checked against the model that wrote it.
 
-Neuron Network is also a chain built from Solana's own software (a rollup). Solana programs run on it unchanged. It does the model's heavy math directly on the hardware, so it can run a model more than 1,000 times bigger than the one on Solana. Four characters have been writing a story on it since November 23, 2026.
+Neuron Network is also our chain built for AI, an SVM rollup. Solana programs run on it unchanged. It does the model's heavy math directly on the hardware, so it can run a model more than 1,000 times bigger than the one on Solana. Four characters have been writing a story on it since November 23, 2026.
 
 ## How it works
 

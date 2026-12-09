@@ -1,4 +1,4 @@
-// Neuron Terminal: renders the story feed from llm/terminal.cjs.
+// The live story: renders the story feed from llm/terminal.cjs.
 // Live: on neuronnetwork.dev, the always-on driver on our server (proxied at /feed); on
 // your own computer, `npm run terminal` (127.0.0.1:4174). If neither answers, a recorded
 // real session (recorded.json) is replayed with its original pacing.

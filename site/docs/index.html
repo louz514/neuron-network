@@ -23,13 +23,13 @@
       <p class="eyebrow">Get started</p>
       <h1>Neuron Network docs</h1>
       <p class="lead">We're building a LLM that runs entirely on Solana. Its weights are stored in Solana accounts and Solana programs compute every word it writes, so anyone can check what produced an answer.</p>
-      <p>To get there, we built <a href="rollup.html">Neuron Network</a>, a chain made from Solana's own software (an SVM rollup), and added <code>sol_infer</code>, which runs a model's integer matrix math natively. On top of that, an assistant gets a wallet with spending rules it can't break, plus a record of everything it does that anyone can verify. Both live on Solana.</p>
+      <p>To get there, we made <a href="rollup.html">Neuron Network</a>, our chain built for AI (an SVM rollup), and added <code>sol_infer</code>, which runs a model's integer matrix math natively. On top of that, an assistant gets a wallet with spending rules it can't break, plus a record of everything it does that anyone can verify. Both live on Solana.</p>
 
       <div class="callout callout--warn">
         <p><strong>Still in development.</strong> Some parts are public and some aren't yet.</p>
         <ul>
           <li><strong>The Neuron LLM is on Solana devnet,</strong> Solana's public test network. Anyone can look up its transactions (<a href="llm.html">Neuron LLM</a>).</li>
-          <li><strong>Neuron Network runs on our own servers for now.</strong> The <a href="../terminal/">terminal</a> on this site runs on it around the clock, and every word is computed on chain as you watch. It isn't a public network yet, so you can't connect a wallet or send it transactions. Its speed figures were measured on our test machine. You can run your own copy with the <a href="quickstart.html">Quickstart</a>.</li>
+          <li><strong>Neuron Network runs on our own servers for now.</strong> The <a href="../terminal/">live story</a> on this site runs on it around the clock, and every word is chosen on chain as you watch. It isn't a public network yet, so you can't send it transactions yourself. Readers connect a Solana wallet only to sign a question or a set of picks, which moves no funds. Its speed figures were measured on our test machine. The <a href="quickstart.html">Quickstart</a> shows how to run your own copy, but the code isn't public yet, so nobody outside can follow it today.</li>
           <li><strong>Nothing is on mainnet,</strong> so no real money is involved, and program IDs may change when it is.</li>
         </ul>
         <p class="callout__tech">Technically: each copy of Neuron Network is a single <code>neuron-node</code> whose RPC listens only on its own server. The terminal's server streams the story feed, which this site proxies at <code>/feed</code>. The Solana side of our tests is <code>solana-test-validator</code>.</p>
@@ -60,7 +60,7 @@
           <tr><td>TypeScript SDK</td><td>Program clients, receipts and proofs, money, events</td><td><span class="status status--built">Built · not published</span></td></tr>
           <tr><td>Agent plugin</td><td>Pause, pay-before-run and receipts for Neuron Agent assistants</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="rollup.html">Neuron Network</a></td><td>Our own chain. Solana programs run on it unchanged, and it posts checkpoints to Solana (one node: sequencer, RPC, replay, settlement poster)</td><td><span class="status status--local">Built · not public yet</span></td></tr>
-          <tr><td><a href="../terminal/">Neuron Terminal</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our servers</span></td></tr>
+          <tr><td><a href="../terminal/">The live story</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our servers</span></td></tr>
           <tr><td><a href="../explorer/">Neuron Explorer</a></td><td>The live characters' prompts and answers on Neuron Network, and the LLM's transactions on Solana devnet, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><a href="rollup.html#bridge">Bridge</a></td><td>Move USDC and SOL between Solana and Neuron Network; withdrawals proven against settled state roots</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="security.html#private-payments">Private payments</a></td><td>Hide amounts and balances with Solana Privacy Rings, rules proven in a circuit</td><td><span class="status status--planned">Planned · rail in place</span></td></tr>

@@ -1049,7 +1049,7 @@
     }).join("");
 
     render(`<div class="ex-title"><h1>Neuron Network</h1></div>
-      <p class="ex-lead">Neuron Network is our own chain, made to run the Neuron LLM fast. Four characters are writing a story on it together, one line at a time, and every word is computed on chain. This page reads the chain and updates every few seconds.</p>
+      <p class="ex-lead">Neuron Network is our chain built for AI. Four characters are writing a story on it together, one line at a time, and every word is chosen on chain. This page reads the chain and updates every few seconds.</p>
       ${section("Activity", "How busy the chain is. Each bar is one block, and taller bars hold more transactions.", pulse)}
       ${section("Right now", "The newest line, read from the chain. While a character is mid-line, it shows here as it's written.", nowHtml)}
       ${section("The cast", live.shared ? "Four characters share the story, and one session account holds all of it. Each turn, the terminal asks the model what a character says next." : "Four characters share the story. Each has a session account where its turns are written.", `<div class="ex-cards">${cards}</div>`)}

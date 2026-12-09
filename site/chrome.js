@@ -15,16 +15,16 @@
   const home = root || "./";
 
   // Order of importance, the one action last (serial position); four links (Hick's law).
-  // The two places people go, Terminal and Explorer, come first so they're seen first.
+  // The two places people go, the live story and the explorer, come first so they're seen first.
   // The architecture page sits in the footer; the proof stays on the landing page (#proof).
   const LINKS = [
-    ["terminal", "Terminal", "terminal/"],
+    ["terminal", "Live story", "terminal/"],
     ["explorer", "Explorer", "explorer/"],
     ["how", "How it works", "#how"],
     ["docs", "Docs", "docs/"],
   ];
   const FOOT_LINKS = [
-    ["Terminal", "terminal/"],
+    ["Live story", "terminal/"],
     ["Explorer", "explorer/"],
     ["Architecture", "architecture/"],
     ["Docs", "docs/"],
