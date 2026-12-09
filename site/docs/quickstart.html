@@ -22,7 +22,7 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Get started</p>
       <h1>Quickstart</h1>
-      <p class="lead">Build the programs, run the test suites, and run your own copy of Neuron Network on your computer. Ordinary Solana tools can talk to it. All commands run from the repository root.</p>
+      <p class="lead">Build the programs, run the test suites, and run your own copy of Neuron Network on your computer. Ordinary Solana tools can talk to it. The code is on <a href="https://github.com/louz514/neuron-network">GitHub</a>, and every command below runs from the repository root.</p>
 
       <h2 id="prerequisites">Prerequisites</h2>
       <table>
@@ -37,7 +37,9 @@
       </table>
 
       <h2 id="build">Build and test the programs</h2>
-<pre><code>npm install
+<pre><code>git clone https://github.com/louz514/neuron-network.git
+cd neuron-network
+npm install
 anchor build        # programs, IDLs and TypeScript types
 anchor test         # local validator: programs, SDK and plugin tests</code></pre>
       <p><code>anchor test</code> starts a validator, loads the three programs as upgradeable (the provider wallet is their upgrade authority, like a real deploy), refreshes the IDLs in <code>sdk/idl</code>, builds the agent plugin and runs every suite.</p>
