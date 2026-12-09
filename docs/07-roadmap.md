@@ -28,7 +28,7 @@ Earn in month three instead of waiting a year for a chain. Everything is SVM, so
 **Q3**
 - Permissionless verifier set, sampled re-execution, slashing
 - On-chain judge for high-value spends
-- $NEURO token launch, builder rewards loop
+- Builder rewards loop
 - Optional basket treasury where legally allowed
 
 **Q4**
@@ -39,4 +39,4 @@ Earn in month three instead of waiting a year for a chain. Everything is SVM, so
 ## Cost (honest)
 - **Team:** 3 to 5 strong engineers (SVM internals, GPU kernels, cryptoeconomics)
 - **Time:** devnet ~4 to 6 months, mainnet beta ~month 9 to 12 for the rollup
-- **Money:** GPU sequencer/verifier infra plus audits. Plan to raise.
+- **Money:** GPU sequencer/verifier infra plus audits.

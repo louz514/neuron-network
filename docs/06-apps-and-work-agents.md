@@ -36,7 +36,7 @@ Businesses care about getting the job done, control and an audit trail. Lead wit
 - Fee per verified task (core)
 - Seat-free enterprise plans: SLAs, private memory, audit exports
 - Marketplace take rate
-- Every work agent burns compute and pays the tool registry, driving $NEURO gas demand
+- Every work agent burns compute and pays the tool registry
 
 ### Go-to-market
 1. **Crypto teams first (#5):** already hold USDC; sell into own network. Target: 10 paying teams in Q2.

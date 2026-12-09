@@ -80,4 +80,4 @@ Until `data-endpoint` is set, the card shows no form: it says sign-ups aren't op
   - **0.27 transactions per token** on the rollup, with the `sol_infer` matrix and attention syscalls: `rollup/sequencer/tests/llm.rs`.
   - **The hero console** replays two measured runs at real speed. Rollup: `npm run llm:live -- --greedy` wrote 251 tokens in 0.68 s across 2 blocks. Solana: `run-chain.cjs --greedy` on `solana-test-validator` wrote 123 tokens in 14.1 s across 31 blocks. The text is the model's real output. If a speed changes, re-measure and update `RUNS` in `home.js`.
 - **Progress section:** "Done" means built, tested and (for devnet) verified on chain. Update it as milestones land.
-- The $NEURO token isn't mentioned. Its ticker and trademark checks are still open in `docs/10-open-questions.md`.
+- The page doesn't mention a token.

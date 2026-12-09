@@ -2,7 +2,7 @@
 
 ## Decision
 
-**Neuron Network.** Protocol/chain = Neuron Network, app = Neuron, each assistant = a neuron. Working ticker: **$NEURO**.
+**Neuron Network.** Protocol/chain = Neuron Network, app = Neuron, each assistant = a neuron.
 
 ## Conflicts found (not legal advice, run a proper trademark search)
 
@@ -11,7 +11,7 @@
 - Several small pump.fun "Neuron" tokens on Solana (noise, but clutters search).
 - neur.sh uses $NEUR on Solana (close in name and space).
 - Internet Computer uses "neurons" as a governance term.
-- Takeaway: bare "Neuron" and $NRN are taken in our category, so pair with a distinct mark and ticker.
+- Takeaway: bare "Neuron" and $NRN are taken in our category, so pair with a distinct mark.
 
 **Synapse (rejected)**
 - Synapse Protocol: established cross-chain bridge with SYN token; its DAO also governs Cortex, described as an AI-powered DeFi agent (our lane).

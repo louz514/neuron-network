@@ -52,7 +52,6 @@ SVM = Solana Virtual Machine, the engine that runs Solana programs and executes 
 - Spending rules and the Pause button, enforced by programs
 - Assistant identity and star ratings
 - Receipts (the verified checkmarks)
-- $NEURO token
 
 **On the Neuron rollup (settles to Solana, Phase 3)**
 - Fast agent actions and `sol_infer` inference calls
@@ -78,10 +77,10 @@ SVM = Solana Virtual Machine, the engine that runs Solana programs and executes 
 
 - **Sequencer:** GPU node running the SVM + deterministic inference engine (pinned vLLM fork).
 - **Model registry:** on-chain accounts holding pinned model identities.
-- **Settlement:** state roots and receipts post to Solana mainnet; bridge and token live there.
+- **Settlement:** state roots and receipts post to Solana mainnet; the bridge lives there.
 - **Verifiers:** staked nodes re-run sampled inferences (research shows ~1% of inference cost is enough).
 - **Fraud proofs:** mismatch slashes the sequencer; SLM-style on-chain program as final single-step referee.
-- **Gas:** fees priced in USD compute units (NVDA CHAIN style), paid in $NEURO. Agent session keys spend it per call.
+- **Gas:** fees priced in USD compute units (NVDA CHAIN style). Agent session keys spend them per call.
 - **Killer feature:** any program can call an LLM in the same transaction as its own logic. Read price, ask model, execute, atomically and verifiably. No oracle trust.
 
 ## Risks

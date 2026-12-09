@@ -2,7 +2,7 @@
 
 Planning notes and the brand board.
 
-The numbered notes were written in the project's first days, 2026-11-20 to 2026-11-22. They describe the plan as it stood then, with the assistant product in front. Parts of it are still undecided, such as the token and its working ticker, and parts have changed. For what is built and running today, read the [root README](../README.md). The docs people outside read are in [`site/docs`](../site/docs).
+The numbered notes were written in the project's first days, 2026-11-20 to 2026-11-22. They describe the plan as it stood then, with the assistant product in front. Parts of it are still undecided, and parts have changed. For what is built and running today, read the [root README](../README.md). The docs people outside read are in [`site/docs`](../site/docs).
 
 | File | What's in it |
 |---|---|

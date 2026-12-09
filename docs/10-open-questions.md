@@ -2,14 +2,14 @@
 
 ## Decisions still open
 - [ ] Tagline (A, B, C or D in [08-naming.md](08-naming.md))
-- [ ] $NEURO ticker conflict check + trademark search for "Neuron Network"
+- [ ] Trademark search for "Neuron Network"
 - [ ] Rollup framework choice (fork Agave vs existing SVM rollup stack)
 - [ ] Which open-weights model(s) for Tier 2 and Tier 3
 - [ ] Treasury: USDC only, or compute-linked / stock basket later (compliance: tokenized stocks restricted in Canada and US)
 - [ ] Onramp partner (card to USDC)
 - [ ] Three launch verticals and a first partner for each
 - [ ] Reach out to SLM team? (verification arm / acqui-hire)
-- [ ] Team plan and raise
+- [ ] Team plan
 
 ## Assumptions to validate with benchmarks
 - [x] Actual CU per int8 multiply-add on Solana: ~23 CU naive (rollup/README.md); ~4.25 CU with the packed kernel in `llm/core` (disassembly, 2026-11-20)
