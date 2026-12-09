@@ -107,7 +107,6 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
-- This repo is private, so people outside can't run the checks themselves.
 - The push checks don't run on GitHub yet. Every run since the first, on 2026-11-21, has ended in a startup failure, before its first step.
 - Not started: assistant identity (`neuron_passport`), the Neuron app, private payments.
 
