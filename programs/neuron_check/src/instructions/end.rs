@@ -6,7 +6,8 @@
 //! - No address the transaction could pay looks like a saved contact without being one.
 //! - What left stays inside this period's limits: SOL against the SOL limit, each token
 //!   against its own. A token with no limit can't leave at all. SOL means the wallet's own
-//!   and what its token accounts hold (their deposits, and wrapped SOL).
+//!   and what its token accounts hold (their deposits, and wrapped SOL), counting only the
+//!   accounts that nobody but the wallet could close, when the check began and now.
 //!
 //! An error here undoes every instruction before it, so nothing leaves.
 
@@ -140,9 +141,18 @@ pub fn handler(ctx: Context<End>) -> Result<()> {
                         CheckError::ControlHandedOver
                     );
                 }
-                lamports = lamports
-                    .checked_add(account.lamports())
-                    .ok_or(CheckError::Overflow)?;
+                // Counted only if the wallet alone could close it at `begin` too, so SOL
+                // can't count as the wallet's on one side and not the other.
+                let closer_before = if before.close_authority == Pubkey::default() {
+                    wallet
+                } else {
+                    before.close_authority
+                };
+                if closer_before == wallet && token.closer() == wallet {
+                    lamports = lamports
+                        .checked_add(account.lamports())
+                        .ok_or(CheckError::Overflow)?;
+                }
                 if token.native {
                     0
                 } else {

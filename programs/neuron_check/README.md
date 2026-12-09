@@ -40,6 +40,7 @@ So a transaction can't keep `begin` and drop `end`, add a payment after `end`, o
 What counts as leaving:
 
 - **SOL** is the wallet's own, plus what sits in the wallet's token accounts that the transaction can change: the small deposit each one keeps, and for wrapped SOL the balance itself. Closing a token account to someone else counts. Closing it back to the wallet doesn't.
+- **SOL in a token account that someone else can close isn't the wallet's.** Whoever can close an account takes all the SOL in it. A token account handed to the wallet keeps the close authority its maker gave it, so SOL moved into one with someone else's close authority counts as leaving.
 - **Tokens** are added up by token across the wallet's accounts. Moving a token between two of the wallet's existing accounts is not an outflow.
 - A swap counts as the token sold leaving. What comes back isn't set against it.
 - SOL a program takes while it runs, such as the deposit for a new token account, counts.
@@ -103,7 +104,7 @@ The newer-format build, the one devnet takes, uses less. The test that sends twe
 
 ## On devnet
 
-The program is on Solana's test network since 2026-12-08 (slot 530757646) at [`7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN`](https://explorer.solana.com/address/7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN?cluster=devnet). The file on chain is 244,440 bytes with SHA-256 `beb9881b1c3d30d2941267c6798611b226f629495bfff075f540a0ea173fada6`, and the key that deployed it (`7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot`) can upgrade it. It is not on mainnet.
+The program is on Solana's test network since 2026-12-08 (slot 530757646) at [`7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN`](https://explorer.solana.com/address/7ih4Mk7A2waGDDDCLMhBRVW3qv4pBqMybYzYiTfoXzsN?cluster=devnet). The file on chain is 244,440 bytes with SHA-256 `beb9881b1c3d30d2941267c6798611b226f629495bfff075f540a0ea173fada6`, and the key that deployed it (`7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot`) can upgrade it. It is not on mainnet. That build is from before 2026-12-09, when SOL moved into a token account someone else can close started counting as leaving. Until devnet is upgraded, the program there still counts that SOL as the wallet's.
 
 `npx ts-node scripts/check-demo.ts --cluster devnet` made two ordinary wallets there, each with 0.1 SOL and $500 of test dollars. [`9Z8LewkoVJ4fVkghGmuw6T6gcugJfB6X4WjZHcGUQLno`](https://explorer.solana.com/address/9Z8LewkoVJ4fVkghGmuw6T6gcugJfB6X4WjZHcGUQLno?cluster=devnet) [saved rules](https://explorer.solana.com/tx/5fQApQqzs4xMGQQGQBBKnBfp4mBh2sj4zRvbBtYX2CgUTcSSY6gSTeuKwUaqzK3QTa4ZNbJ9Za6tz77NhYNNXj6d?cluster=devnet) (0.02 SOL and $100 may leave a week, one saved contact) and sent its transactions with the check around them. [`3RMmLPUUBtyo1KtEmpJ5rLu66F7onFDub2RmRGV6SiYr`](https://explorer.solana.com/address/3RMmLPUUBtyo1KtEmpJ5rLu66F7onFDub2RmRGV6SiYr?cluster=devnet) has no rules. Both were asked to sign the same five transactions:
 
@@ -124,7 +125,7 @@ The build for devnet is the newer program format, made as [neuron_allowance's RE
 ## Tests and the demo
 
 - `cargo test -p neuron_check --lib`: addresses written as wallets show them (compared with Solana's own on 2,000 keys), the marks, reading token accounts and the instructions sysvar, and periods.
-- `tests/neuron_check.ts` (19 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
+- `tests/neuron_check.ts` (20 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
 - `npx ts-node scripts/check-demo.ts` asks two wallets that hold the same money to sign the same five transactions, one of them with the check.
 
 Not tested on chain: another program calling `begin` or `end` (`NotTopLevel`), or changing the rules from inside a checked transaction. The code refuses both, and a test of either needs a helper program this repo doesn't have.

@@ -643,6 +643,87 @@ describe("neuron_check: a wallet's rules on its own transactions", () => {
       );
     });
 
+    it("SOL moved into a token account someone else can close", async () => {
+      // A token account handed to the wallet keeps the close authority its maker gave it,
+      // and whoever can close an account takes the SOL in it.
+      const w = await newWallet({ solLimit: sol(0.1) });
+      const trap = Keypair.generate();
+      await createAccount(connection, payer, mint, attacker.publicKey, trap);
+      await provider.sendAndConfirm(
+        new Transaction().add(
+          createSetAuthorityInstruction(
+            trap.publicKey,
+            attacker.publicKey,
+            AuthorityType.CloseAccount,
+            attacker.publicKey
+          ),
+          createSetAuthorityInstruction(
+            trap.publicKey,
+            attacker.publicKey,
+            AuthorityType.AccountOwner,
+            w.wallet.publicKey
+          )
+        ),
+        [attacker]
+      );
+      const held = await lamports(trap.publicKey);
+
+      // Sent there, it has left: over the limit, refused.
+      await refused(
+        await checked(w, [paySol(w, trap.publicKey, 0.5)]),
+        [w.wallet],
+        "OverLimit"
+      );
+      expect(await lamports(trap.publicKey)).to.equal(held);
+
+      // One of the wallet's own empty accounts closed into it: its deposit has left.
+      const other = await createMint(
+        connection,
+        payer,
+        payer.publicKey,
+        null,
+        6
+      );
+      const empty = await createAssociatedTokenAccount(
+        connection,
+        payer,
+        other,
+        w.wallet.publicKey
+      );
+      const deposit = await lamports(empty);
+      await passes(
+        await checked(w, [
+          createCloseAccountInstruction(
+            empty,
+            trap.publicKey,
+            w.wallet.publicKey
+          ),
+        ]),
+        [w.wallet]
+      );
+      expect((await rulesOf(w.wallet.publicKey)).solSpent.toNumber()).to.equal(
+        deposit
+      );
+
+      // An account that only the wallet can close, its close authority the wallet itself,
+      // still holds the wallet's SOL: moving SOL into it isn't spending.
+      await provider.sendAndConfirm(
+        new Transaction().add(
+          createSetAuthorityInstruction(
+            w.usd,
+            w.wallet.publicKey,
+            AuthorityType.CloseAccount,
+            w.wallet.publicKey
+          )
+        ),
+        [w.wallet]
+      );
+      await passes(await checked(w, [paySol(w, w.usd, 0.5)]), [w.wallet]);
+      expect((await rulesOf(w.wallet.publicKey)).solSpent.toNumber()).to.equal(
+        deposit
+      );
+    });
+
     it("wrapped SOL counts as SOL", async () => {
       const w = await newWallet({ solLimit: sol(0.3) });
       const wrapped = await createWrappedNativeAccount(

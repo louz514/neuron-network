@@ -8,7 +8,8 @@
 //!
 //! The wallet's SOL here is what the wallet holds plus what sits in those token accounts:
 //! the deposit each one keeps, and for wrapped SOL the balance itself. Closing an account
-//! sends all of that wherever the transaction says.
+//! sends all of that wherever the closer says, so only accounts that nobody but the wallet
+//! can close count. SOL moved into one that someone else can close has left.
 
 use anchor_lang::{prelude::*, solana_program::system_program, Discriminator};
 
@@ -119,9 +120,11 @@ pub fn handler(ctx: Context<Begin>) -> Result<()> {
             watched.len() < MAX_WATCHED as usize,
             CheckError::TooManyAccounts
         );
-        lamports = lamports
-            .checked_add(account.lamports())
-            .ok_or(CheckError::Overflow)?;
+        if token.closer() == wallet {
+            lamports = lamports
+                .checked_add(account.lamports())
+                .ok_or(CheckError::Overflow)?;
+        }
         watched.push(Watched {
             account: *account.key,
             mint: token.mint,

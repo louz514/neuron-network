@@ -29,6 +29,14 @@ pub struct TokenAccount {
     pub close_authority: Option<Pubkey>,
 }
 
+impl TokenAccount {
+    /// Who can close the account, and so take all the SOL in it: its close authority, or else
+    /// its owner.
+    pub fn closer(&self) -> Pubkey {
+        self.close_authority.unwrap_or(self.owner)
+    }
+}
+
 fn key_at(data: &[u8], at: usize) -> Pubkey {
     let mut bytes = [0u8; 32];
     bytes.copy_from_slice(&data[at..at + 32]);
@@ -132,6 +140,17 @@ pub mod tests {
             ..plain
         };
         assert_eq!(read(&TOKEN_PROGRAM, &bytes(&wrapped)), Some(wrapped));
+    }
+
+    #[test]
+    fn the_closer_is_the_close_authority_or_else_the_owner() {
+        let t = sample();
+        assert_eq!(t.closer(), Pubkey::new_from_array([4; 32]));
+        let no_closer = TokenAccount {
+            close_authority: None,
+            ..t
+        };
+        assert_eq!(no_closer.closer(), t.owner);
     }
 
     #[test]
