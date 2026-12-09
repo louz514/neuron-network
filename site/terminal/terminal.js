@@ -117,7 +117,7 @@
   window.addEventListener("resize", castEdge);
 
   function updateFoot() {
-    footStats.textContent = `${fmt(totals.lines)} lines · ${fmt(totals.tokens)} word pieces worked out on chain · ${fmt(totals.slots.size)} blocks`;
+    footStats.textContent = `${fmt(totals.lines)} lines · ${fmt(totals.tokens)} word pieces chosen on chain · ${fmt(totals.slots.size)} blocks`;
   }
 
   // Same cuts the driver applies, so a line in progress reads cleanly.
@@ -146,7 +146,7 @@
         setAsks(ev.asks || null);
         setPicks(Boolean(ev.picks));
         sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
-        sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is computed by a Solana program` : `${ev.cast.length - 1} characters online, each a session account; every word is computed by a Solana program`, "note note--tech");
+        sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is chosen on chain` : `${ev.cast.length - 1} characters online, each a session account; every word is chosen on chain`, "note note--tech");
         break;
       }
       case "ask":

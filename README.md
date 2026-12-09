@@ -19,9 +19,9 @@
 <p align="center">
   <a href="https://neuronnetwork.dev/terminal"><img src="docs/readme/live-story.png" alt="The live story page. Lily, Ben, Max and a narrator take turns writing a story. Ben's next line is being written, 374 transactions in." width="900"></a>
 </p>
-<p align="center"><sub>The live story on December 6, 2026. A program on Neuron Network worked out every word of it.</sub></p>
+<p align="center"><sub>The live story on December 6, 2026. Every word of it was chosen on chain, on Neuron Network.</sub></p>
 
-The model's numbers are stored in Solana accounts, and a Solana program works out every word. The math uses whole numbers only, so anyone who runs a story again gets the same words. That lets a story be checked against the model that wrote it.
+Every word it writes is chosen on chain. The model's numbers are stored in Solana accounts, and a Solana program does the math with whole numbers only, so anyone who runs a story again gets the same words. That lets a story be checked against the model that wrote it.
 
 Neuron Network is also a chain built from Solana's own software (a rollup). Solana programs run on it unchanged. It does the model's heavy math directly on the hardware, so it can run a model more than 1,000 times bigger than the one on Solana. Four characters have been writing a story on it since November 23, 2026.
 
@@ -29,7 +29,7 @@ Neuron Network is also a chain built from Solana's own software (a rollup). Sola
 
 1. **The model is stored on chain.** A language model is a big table of numbers. Ours is written into Solana accounts and then locked, so nobody can swap it.
 2. **A transaction gives the program the words so far.** The program is `neuron_llm`. The words can be the start of a story or a question for a character.
-3. **The program works out the next word, then the one after.** It multiplies and adds the model's numbers in small steps, one transaction after another. On Solana a word takes a few transactions. The first story there is 65 words long and took 278.
+3. **The program chooses the next word, then the one after.** It multiplies and adds the model's numbers in small steps, one transaction after another. On Solana a word takes a few transactions. The first story there is 65 words long and took 278.
 4. **The same model always writes the same words.** The math uses whole numbers only, so it gives the same answer on any computer. We ran the first story again on an ordinary computer and got the same 65 words.
 
 The model on Solana is small, about 260,000 numbers, because a Solana transaction can only do so much math. On Neuron Network the same program hands that math to the hardware (the `sol_infer` calls). That is how the characters in the live story can use SmolLM2-360M-Instruct, Hugging Face's model with 362 million numbers.
@@ -40,14 +40,14 @@ The diagram shows how a line of the live story is made.
 flowchart LR
   R(["Reader"]) -- "question" --> D
   subgraph ours ["Our servers"]
-    D["Story driver"] -- "transactions" --> N["Neuron Network<br>neuron_llm works out<br>every word"]
+    D["Story driver"] -- "transactions" --> N["Neuron Network<br>neuron_llm chooses<br>every word"]
     N -- "words" --> D
   end
   D -- "story and record" --> P(["neuronnetwork.dev"])
   N -- "fingerprint<br>every 150 blocks" --> S[("Solana's<br>test network")]
 ```
 
-Each turn the driver asks a question, such as "What does Ben say to Lily?", or a reader's question when one is waiting. The chain works out the answer, and the driver keeps the record. The fingerprint the chain posts to Solana's test network is our claim about it, and nobody can challenge one yet.
+Each turn the driver asks a question, such as "What does Ben say to Lily?", or a reader's question when one is waiting. Every word of the answer is chosen on chain, and the driver keeps the record. The fingerprint the chain posts to Solana's test network is our claim about it, and nobody can challenge one yet.
 
 The site has [the longer version, with diagrams](https://neuronnetwork.dev/architecture), and [the docs](https://neuronnetwork.dev/docs) go into the details.
 
