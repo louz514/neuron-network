@@ -31,6 +31,12 @@ const MAX_COMPUTE_UNITS = 1_400_000;
 
 // ComputeBudget's SetComputeUnitLimit: one byte (2), then the units.
 const SET_COMPUTE_UNIT_LIMIT = 2;
+// ComputeBudget's SetComputeUnitPrice: one byte (3), then the price per unit in millionths
+// of a lamport.
+const SET_COMPUTE_UNIT_PRICE = 3;
+// The compute an instruction gets when the transaction sets no limit of its own (Solana's
+// default for a program; its own built-in programs get less).
+const DEFAULT_UNITS_PER_INSTRUCTION = 200_000;
 // The System program's AdvanceNonceAccount, which a transaction signed ahead of time starts with.
 const ADVANCE_NONCE = Buffer.from([4, 0, 0, 0]);
 
@@ -62,15 +68,48 @@ export function checkedAccounts(
 }
 
 /**
+ * The most priority fee, in lamports, that a transaction of exactly `instructions` can make
+ * its fee payer pay: the compute-unit price times the compute-unit limit, rounded up as
+ * Solana rounds it. Compute settings apply wherever they sit in a transaction. With no limit
+ * set, every instruction is counted at the default a program gets, up to the most a
+ * transaction can have.
+ */
+export function priorityFee(instructions: TransactionInstruction[]): bigint {
+  let price = 0n;
+  let limit: number | undefined;
+  for (const ix of instructions) {
+    if (!ix.programId.equals(ComputeBudgetProgram.programId)) continue;
+    const data = Buffer.from(ix.data);
+    if (data[0] === SET_COMPUTE_UNIT_PRICE && data.length >= 9) {
+      const p = data.readBigUInt64LE(1);
+      if (p > price) price = p;
+    } else if (data[0] === SET_COMPUTE_UNIT_LIMIT && data.length >= 5) {
+      limit = Math.max(limit ?? 0, data.readUInt32LE(1));
+    }
+  }
+  const units = Math.min(
+    limit ?? DEFAULT_UNITS_PER_INSTRUCTION * instructions.length,
+    MAX_COMPUTE_UNITS
+  );
+  return (price * BigInt(units) + 999_999n) / 1_000_000n;
+}
+
+/**
  * `instructions` with the check around them, for `wallet` to sign. Compute settings (and
  * the nonce advance of a transaction signed ahead of time) stay in front; everything else
  * sits between `begin` and `end`. Rules can't change inside a checked transaction, so
  * instructions of the check program itself are refused here, as the program would.
+ *
+ * Solana takes a transaction's fee even when the check refuses it, so the program can't limit
+ * the fee. This does, before signing: a transaction whose priority fee could be more than
+ * the SOL the wallet's rules still let leave this period (or more than `maxPriorityFee`
+ * lamports, if that's lower) is refused here.
  */
 export async function withCheck(
   program: Program<NeuronCheck>,
   wallet: PublicKey,
-  instructions: TransactionInstruction[]
+  instructions: TransactionInstruction[],
+  opts: { maxPriorityFee?: bigint | number } = {}
 ): Promise<TransactionInstruction[]> {
   const rules = rulesPda(wallet, program.programId);
   let lead = 0;
@@ -108,5 +147,33 @@ export async function withCheck(
     .accountsStrict(accounts)
     .remainingAccounts(shown)
     .instruction();
-  return [...head, begin, ...body, end];
+  const checked = [...head, begin, ...body, end];
+
+  const fee = priorityFee(checked);
+  if (fee > 0n) {
+    const r = await program.account.walletRules.fetch(rules);
+    // A period that has ended starts again with nothing spent.
+    const now = Math.floor(Date.now() / 1000);
+    const over =
+      r.periodSeconds.toNumber() > 0 &&
+      now >= r.periodStart.toNumber() + r.periodSeconds.toNumber();
+    const limit = BigInt(r.solLimit.toString());
+    const spent = over ? 0n : BigInt(r.solSpent.toString());
+    let cap = spent < limit ? limit - spent : 0n;
+    let by = "this wallet's rules still let leave this period";
+    if (
+      opts.maxPriorityFee !== undefined &&
+      BigInt(opts.maxPriorityFee) < cap
+    ) {
+      cap = BigInt(opts.maxPriorityFee);
+      by = "this app allows";
+    }
+    if (fee > cap) {
+      throw new Error(
+        `this transaction's priority fee could be ${fee} lamports, more than the ${cap} ${by}. ` +
+          "Solana takes the fee even when the check refuses a transaction, so it isn't wrapped."
+      );
+    }
+  }
+  return checked;
 }

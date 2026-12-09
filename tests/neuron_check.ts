@@ -35,7 +35,7 @@ import {
 } from "@solana/web3.js";
 import { expect } from "chai";
 import { NeuronCheck } from "../target/types/neuron_check";
-import { checkedAccounts, rulesPda, withCheck } from "../sdk/src";
+import { checkedAccounts, priorityFee, rulesPda, withCheck } from "../sdk/src";
 import { confirmedProvider, expectError } from "./helpers";
 
 const usd = (n: number) => Math.round(n * 1_000_000);
@@ -721,6 +721,48 @@ describe("neuron_check: a wallet's rules on its own transactions", () => {
       await passes(await checked(w, [paySol(w, w.usd, 0.5)]), [w.wallet]);
       expect((await rulesOf(w.wallet.publicKey)).solSpent.toNumber()).to.equal(
         deposit
+      );
+    });
+
+    it("a priority fee bigger than the limit still allows isn't wrapped", async () => {
+      // Solana takes the fee even from a transaction the check refuses, so withCheck stops
+      // it before the wallet signs.
+      const w = await newWallet({ solLimit: sol(0.01) });
+      const price = (microLamports: number) =>
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports });
+      const units = (n: number) =>
+        ComputeBudgetProgram.setComputeUnitLimit({ units: n });
+      const pay = paySol(w, friend.publicKey, 0.001);
+
+      // 238,000 units (200,000 and the check's room) at 1,000 lamports a unit.
+      await expectError(
+        checked(w, [units(200_000), price(1_000_000_000), pay]),
+        "priority fee could be 238000000 lamports"
+      );
+      // Set anywhere in the transaction, with no limit: every instruction gets 200,000.
+      await expectError(
+        checked(w, [pay, price(1_000_000_000)]),
+        "priority fee could be 800000000 lamports"
+      );
+
+      // A small one is wrapped and goes through.
+      const small = [units(200_000), price(10_000), pay];
+      expect(priorityFee(await checked(w, small))).to.equal(2_380n);
+      await passes(await checked(w, small), [w.wallet]);
+      // An app can set a lower cap of its own.
+      await expectError(
+        withCheck(program, w.wallet.publicKey, small, {
+          maxPriorityFee: 1_000,
+        }),
+        "more than the 1000 this app allows"
+      );
+      // With the limit used up, even a small fee isn't wrapped.
+      await passes(await checked(w, [paySol(w, friend.publicKey, 0.009)]), [
+        w.wallet,
+      ]);
+      await expectError(
+        checked(w, small),
+        "more than the 0 this wallet's rules still let leave"
       );
     });
 

@@ -45,7 +45,7 @@ What counts as leaving:
 - A swap counts as the token sold leaving. What comes back isn't set against it.
 - SOL a program takes while it runs, such as the deposit for a new token account, counts.
 
-The transaction fee is taken before `begin` runs, so it is not counted. The app that signs sets the fee and can see it exactly before signing.
+The transaction fee is taken before `begin` runs, and Solana takes it even from a transaction the check refuses, so the program can't limit it. `withCheck` limits it before the wallet signs. It refuses to wrap a transaction whose priority fee (the compute-unit price times the compute-unit limit) could be more than the SOL the wallet's rules still let leave this period. An app can pass a lower cap of its own as `maxPriorityFee`. Compute settings count wherever they sit in the transaction, and with no limit set each instruction is counted at the 200,000 units a program gets. The base fee, 5,000 lamports a signature, isn't counted.
 
 Lookalikes use the same marks as the allowance's payee list: the first four and last four characters of an address as wallets show it, plus eight bytes from the middle of the key. The check looks at every account the transaction can change and, for a token account that belongs to someone else, at that owner.
 
@@ -53,6 +53,7 @@ Lookalikes use the same marks as the allowance's payee list: the first four and 
 
 - **A stolen key.** The check runs only when the app that signs adds it. Someone holding the key can sign a transaction without it. The [allowance vault](../neuron_allowance/README.md) is the protection for that.
 - **A transaction signed in an app that doesn't add the check.** Until a wallet app or a browser extension of ours does, nothing adds it.
+- **Fees added up over many transactions.** Each transaction's priority fee is capped by `withCheck`, but fees aren't recorded against the limit: a refused transaction records nothing, and Solana has already taken its fee.
 - **Things it doesn't watch.** Stake accounts, positions held inside other programs, compressed NFTs and Token-2022 confidential balances.
 - **A token's own powers.** A Token-2022 mint with a permanent delegate can move its tokens with no transaction from the wallet at all.
 - **Payments inside the limits to a stranger.** A stranger's address is allowed. There is no list of known bad addresses yet, and the [Spend judge](../../llm/judge/README.md) isn't asked yet.
@@ -125,7 +126,7 @@ The build for devnet is the newer program format, made as [neuron_allowance's RE
 ## Tests and the demo
 
 - `cargo test -p neuron_check --lib`: addresses written as wallets show them (compared with Solana's own on 2,000 keys), the marks, reading token accounts and the instructions sysvar, and periods.
-- `tests/neuron_check.ts` (20 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
+- `tests/neuron_check.ts` (21 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
 - `npx ts-node scripts/check-demo.ts` asks two wallets that hold the same money to sign the same five transactions, one of them with the check.
 
 Not tested on chain: another program calling `begin` or `end` (`NotTopLevel`), or changing the rules from inside a checked transaction. The code refuses both, and a test of either needs a helper program this repo doesn't have.

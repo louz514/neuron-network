@@ -11,7 +11,7 @@ TypeScript clients for the Solana programs in [`programs/`](../programs). The te
 | `src/bridge.ts` | The off-chain half of `neuron_bridge`: deposit instructions, withdrawal records and their proofs |
 | `src/events.ts` | Reads the events `neuron_allowance` emits |
 | `src/judge.ts` | The client side of the allowance's judge: the size of a session account, the step instruction anyone can send, and reading a session to see the answer |
-| `src/check.ts` | The client side of `neuron_check`: `withCheck` puts the check's two steps around a list of instructions |
+| `src/check.ts` | The client side of `neuron_check`: `withCheck` puts the check's two steps around a list of instructions, and refuses one whose priority fee could be more than the wallet's rules still let leave |
 | `src/money.ts` | Dollars to base units and back, with no floating point |
 | `src/index.ts` | Exports all of the above |
 | `idl/` | Each program's interface file and types, copied from `target/` by `npm run sync-idl`. Don't edit these by hand |
