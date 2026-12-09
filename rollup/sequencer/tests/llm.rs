@@ -1146,6 +1146,16 @@ fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Co
         let len = KV_PART_HEADER + lay.kv_part(cfg, part_layers, j).1;
         ixs.push(solana_system_interface::instruction::create_account_with_seed(&e.payer.pubkey(), k, &session.pubkey(), &format!("kv{j}"), Rent::default().minimum_balance(len), len as u64, &e.program));
     }
+    let body = start_with_body(max_seq, part_layers, max_new, sampling, repeat, prompt);
+    let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
+    accts.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
+    ixs.push(ix(e.program, 9, &body, accts));
+    assert_ok(&one(&ixs, &[session], e), 0);
+    keys
+}
+
+/// StartSessionWith's instruction data, past its tag.
+fn start_with_body(max_seq: usize, part_layers: usize, max_new: usize, sampling: Sampling, repeat: (u32, u16), prompt: &[u16]) -> Vec<u8> {
     let mut body: Vec<u8> = [max_seq as u16, part_layers as u16, max_new as u16].iter().flat_map(|v| v.to_le_bytes()).collect();
     body.extend_from_slice(&sampling.temp_q16.to_le_bytes());
     body.extend_from_slice(&sampling.min_p_q16.to_le_bytes());
@@ -1153,11 +1163,7 @@ fn start_story(e: &mut Env, session: &Keypair, cfg: &neuron_llm_core::layout::Co
     body.extend_from_slice(&repeat.0.to_le_bytes());
     body.extend_from_slice(&repeat.1.to_le_bytes());
     body.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
-    let mut accts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
-    accts.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
-    ixs.push(ix(e.program, 9, &body, accts));
-    assert_ok(&one(&ixs, &[session], e), 0);
-    keys
+    body
 }
 
 /// Steps a story session (bringing every cache part) until its turn is over; returns the
@@ -1270,6 +1276,104 @@ fn llm_story_session_append_and_rewind() {
     let close = ix(e.program, 6, &[], [vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true), AccountMeta::new(stranger.pubkey(), false)], kv.iter().map(|k| AccountMeta::new(*k, false)).collect()].concat());
     assert_ok(&one(&[close], &[], &mut e), 0);
     assert!(is_gone(&e, &session.pubkey()) && kv.iter().all(|k| is_gone(&e, k)));
+}
+
+/// StartSession and StartSessionWith take only a new account or the signer's own session, and
+/// cache parts that are new or already the session's. A model, or someone else's session, is
+/// never taken over, even when its size fits.
+fn session_start_takes_only_new_or_own_accounts(so: &str) {
+    const WRONG_AUTHORITY: u32 = 0x4c03;
+    const ALREADY_INITIALIZED: u32 = 0x4c05;
+    const WRONG_KV_PART: u32 = 0x4c0e;
+    let blob = model_blob();
+    let (mut e, _) = setup(so, &blob);
+    let (payer, program, model) = (e.payer.pubkey(), e.program, e.model.pubkey());
+    let cfg = Model::parse(&blob).unwrap().cfg;
+    let rent = |space: usize| Rent::default().minimum_balance(space);
+    let stranger = keypair(13);
+    e.rollup.airdrop(&stranger.pubkey(), 10 * SOL);
+    let max_seq = 16;
+    let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+    let start = |acct: Pubkey, who: Pubkey| {
+        ix(program, 3, &start_body(max_seq as u16, Sampling::GREEDY, &[1]), vec![AccountMeta::new(acct, false), AccountMeta::new_readonly(model, false), AccountMeta::new_readonly(who, true)])
+    };
+    let data = |e: &Env, k: &Pubkey| e.rollup.get_account(k).unwrap().data().to_vec();
+
+    // A model still loading, exactly a session's size: neither a stranger nor the model's own
+    // authority can start a session in it, and it's left as it was.
+    let loading = keypair(12);
+    let init = [
+        create_account(&payer, &loading.pubkey(), rent(space), space as u64, &program),
+        ix(program, 0, &((space - MODEL_HEADER) as u32).to_le_bytes(), vec![AccountMeta::new(loading.pubkey(), false), AccountMeta::new_readonly(payer, true)]),
+    ];
+    assert_ok(&one(&init, &[&loading], &mut e), 0);
+    let before = data(&e, &loading.pubkey());
+    let b = one(&[start(loading.pubkey(), stranger.pubkey())], &[&stranger], &mut e);
+    assert!(failed_with(&b, ALREADY_INITIALIZED), "a stranger takes a loading model: {:?}", b.transactions[0].status);
+    let b = one(&[start(loading.pubkey(), payer)], &[], &mut e);
+    assert!(failed_with(&b, ALREADY_INITIALIZED), "its authority turns it into a session: {:?}", b.transactions[0].status);
+    assert_eq!(data(&e, &loading.pubkey()), before);
+
+    // A finalized model's header in an account of a session's size. No real model is that
+    // small, so the account is placed directly; the program reads only the header.
+    let finalized = keypair(61);
+    let mut header = data(&e, &model)[..MODEL_HEADER].to_vec();
+    header.resize(space, 0);
+    let acct = solana_account::Account { lamports: rent(space), data: header.clone(), owner: program, executable: false, rent_epoch: 0 };
+    e.rollup.set_account(finalized.pubkey(), acct.into());
+    let b = one(&[start(finalized.pubkey(), stranger.pubkey())], &[&stranger], &mut e);
+    assert!(failed_with(&b, ALREADY_INITIALIZED), "a stranger takes a finalized model: {:?}", b.transactions[0].status);
+    assert_eq!(data(&e, &finalized.pubkey()), header);
+
+    // A new account works, and only the session's authority can restart it.
+    let session = keypair(14);
+    let create = create_account(&payer, &session.pubkey(), rent(space), space as u64, &program);
+    assert_ok(&one(&[create, start(session.pubkey(), payer)], &[&session], &mut e), 0);
+    let b = one(&[start(session.pubkey(), stranger.pubkey())], &[&stranger], &mut e);
+    assert!(failed_with(&b, WRONG_AUTHORITY), "a stranger restarts someone's session: {:?}", b.transactions[0].status);
+    assert_ok(&one(&[start(session.pubkey(), payer)], &[], &mut e), 0);
+
+    // A cache part's address holding a model. Whoever holds the session's key can put one
+    // there, but starting the session must not reset it into a cache part.
+    let story = keypair(15);
+    let (story_seq, part_layers) = (32usize, 2usize);
+    let lay = SessionLayout::new(&cfg, story_seq).unwrap();
+    let head = SESSION_PREFIX + lay.head_len(part_layers);
+    let seed = |j: usize| format!("kv{j}");
+    let keys: Vec<Pubkey> = (0..lay.n_kv_parts(&cfg, part_layers)).map(|j| Pubkey::create_with_seed(&story.pubkey(), &seed(j), &program).unwrap()).collect();
+    let lens: Vec<usize> = (0..keys.len()).map(|j| KV_PART_HEADER + lay.kv_part(&cfg, part_layers, j).1).collect();
+    let create_part = |j: usize| solana_system_interface::instruction::create_account_with_seed(&payer, &keys[j], &story.pubkey(), &seed(j), rent(lens[j]), lens[j] as u64, &program);
+    let mut ixs = vec![create_account(&payer, &story.pubkey(), rent(head), head as u64, &program)];
+    ixs.extend((0..keys.len()).map(create_part));
+    ixs.push(ix(program, 0, &((lens[0] - MODEL_HEADER) as u32).to_le_bytes(), vec![AccountMeta::new(keys[0], false), AccountMeta::new_readonly(payer, true)]));
+    assert_ok(&one(&ixs, &[&story], &mut e), 0);
+    let mut accts = vec![AccountMeta::new(story.pubkey(), false), AccountMeta::new_readonly(model, false), AccountMeta::new_readonly(payer, true)];
+    accts.extend(keys.iter().map(|k| AccountMeta::new(*k, false)));
+    let start_story = ix(program, 9, &start_with_body(story_seq, part_layers, 0, Sampling::GREEDY, (0, 0), &[1]), accts);
+    let before = data(&e, &keys[0]);
+    let b = one(&[start_story.clone()], &[], &mut e);
+    assert!(failed_with(&b, WRONG_KV_PART), "a model reset into a cache part: {:?}", b.transactions[0].status);
+    assert_eq!(data(&e, &keys[0]), before);
+
+    // With the model gone and a new account in its place, the session starts, and its
+    // authority can restart it with the same cache parts.
+    let close = ix(program, 5, &[], vec![AccountMeta::new(keys[0], false), AccountMeta::new_readonly(payer, true), AccountMeta::new(payer, false)]);
+    assert_ok(&one(&[close], &[], &mut e), 0);
+    assert_ok(&one(&[create_part(0)], &[&story], &mut e), 0);
+    assert_ok(&one(&[start_story.clone()], &[], &mut e), 0);
+    let step = [ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT), ix(program, 4, &[&8u16.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), [vec![AccountMeta::new(story.pubkey(), false), AccountMeta::new_readonly(model, false)], keys.iter().map(|k| AccountMeta::new(*k, false)).collect()].concat())];
+    assert_ok(&one(&step, &[], &mut e), 0);
+    assert_ok(&one(&[start_story], &[], &mut e), 0);
+}
+
+#[test]
+fn llm_session_start_takes_only_new_or_own_accounts_in_bytecode() {
+    session_start_takes_only_new_or_own_accounts("rollup/target/deploy/neuron_llm.so");
+}
+
+#[test]
+fn llm_session_start_takes_only_new_or_own_accounts_on_the_rollup() {
+    session_start_takes_only_new_or_own_accounts("rollup/target/deploy/neuron_llm_rollup.so");
 }
 
 /// Puts a finalized model straight into the chain's state, the way a model is set at genesis

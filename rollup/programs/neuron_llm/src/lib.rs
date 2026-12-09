@@ -40,6 +40,7 @@
 //!   the vocabulary offsets, 8,192 at a time.
 //! - `3` StartSession `[max_seq u16][temp_q16 u32][min_p_q16 u32][seed u64][prompt u16…]`:
 //!   accounts `[session w, model, authority s]`. A new session, or a restart by its authority.
+//!   An account that already holds anything else (a model, a part, a cache part) is refused.
 //! - `4` Step `[max_units u16][budget u32]`: accounts `[session w, model, part 1, …]`, the
 //!   model's parts and the session's cache parts (writable) that its next units read, in any
 //!   order. A model
@@ -55,7 +56,7 @@
 //!   of `part_layers` layers (0: in the session's account, no parts), a limit of `max_new` new
 //!   tokens a turn (0: none), and a repetition penalty (`repeat_q16` over 65,536, 0 for none,
 //!   on the tokens of the last `repeat_window` positions, at most 256). Every part comes, in
-//!   order, each sized for its layers.
+//!   order, each sized for its layers, and each is a new account or already this session's.
 //! - `8` Append `[max_new u16][tokens u16…]`: accounts `[session w, model, authority s]`. The
 //!   session's authority adds a turn to a session whose last turn ended (on its end-of-turn
 //!   token, or at its limit), and the model writes again, up to `max_new` new tokens (0: no
@@ -191,7 +192,8 @@ pub enum LlmError {
     WrongPart,
     /// FinalizeModel before SealModel finished, or SealModel on a one-part model.
     NotSealed,
-    /// A cache part isn't at its address, or doesn't belong to the session.
+    /// A cache part isn't at its address, or doesn't belong to the session (when a session
+    /// starts: holds something other than this session's cache).
     WrongKvPart,
     /// Append to a session whose turn isn't over, or with no room left.
     NotAppendable,
@@ -1050,6 +1052,13 @@ fn begin_session(program_id: &Pubkey, accounts: &[AccountInfo], shape: SessionSh
         if d.len() != KV_PART_HEADER + lay.kv_part(&cfg, shape.part_layers, j).1 {
             return Err(LlmError::BadLength.into());
         }
+        // A new account, or already this session's cache part. Never a model or a model's
+        // part, even one its creator placed at this address.
+        let fresh = d[..KV_PART_HEADER].iter().all(|&b| b == 0);
+        let own = d[0..4] == KV_PART_MAGIC && &d[kh::SESSION..kh::SESSION + 32] == session.key.as_ref();
+        if !fresh && !own {
+            return Err(LlmError::WrongKvPart.into());
+        }
         d[..KV_PART_HEADER].fill(0);
         d[0..4].copy_from_slice(&KV_PART_MAGIC);
         wr_u32(&mut d, kh::INDEX, j as u32);
@@ -1061,9 +1070,17 @@ fn begin_session(program_id: &Pubkey, accounts: &[AccountInfo], shape: SessionSh
         return Err(LlmError::BadLength.into());
     }
     let (owner, body) = data.split_at_mut(SESSION_PREFIX);
-    // A fresh account, or a restart by the session's authority.
-    if Session::tag(body).is_some() && &*owner != authority.key.as_ref() {
-        return Err(LlmError::WrongAuthority.into());
+    // A new account, or a restart by the session's authority. Every account this program
+    // writes starts with a nonzero magic (model, part, cache part) or with its session's
+    // authority, so an account whose first 32 bytes are zero has never been used, and
+    // anything else must be a session that the signer owns.
+    if owner.iter().any(|&b| b != 0) {
+        if Session::tag(body).is_none() {
+            return Err(LlmError::AlreadyInitialized.into());
+        }
+        if &*owner != authority.key.as_ref() {
+            return Err(LlmError::WrongAuthority.into());
+        }
     }
     owner.copy_from_slice(authority.key.as_ref());
     let model_key: [u8; 32] = model.key.to_bytes();
