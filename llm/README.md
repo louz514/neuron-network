@@ -80,6 +80,22 @@ node llm/run-chain.cjs --cluster devnet --greedy   # uploads + locks the model o
 `RPC_URL=http://127.0.0.1:18899 sh llm/deploy.sh localnet` and `--cluster localnet --url ...`
 run the same flow against a local `solana-test-validator`.
 
+Devnet now takes a deploy or an upgrade only in the newer program format (sBPFv3), and
+`deploy.sh` sends the regular build, so devnet refuses it. Build with Solana CLI 4.3 or newer
+and deploy that file instead:
+
+```bash
+cargo build-sbf --arch v3 --manifest-path rollup/programs/neuron_llm/Cargo.toml --sbf-out-dir rollup/target/deploy-v3
+solana program deploy rollup/target/deploy-v3/neuron_llm.so --program-id ~/.config/neuron/neuron_llm-program.json --url devnet --keypair ~/.config/neuron/devnet-deployer.json
+```
+
+A bigger file needs the program's space extended first, by at least 10,240 bytes, in a
+transaction of its own (`solana program extend`). Devnet runs the build from commit `40c06b5`,
+which has the session fix from `256e668`, since 2026-12-09 (slot 531276501, 153,552 bytes, SHA-256
+`026661549f399fd661f930bf3345ead066d9131b53d080ded554f43684a42078`). Before that upgrade, the
+vault's 34 tests and its six-payment demo with devnet's judge passed on a 4.4.2 local validator
+running that file with devnet's features.
+
 ```bash
 node llm/close.cjs <account> --cluster devnet         # dry run: what it is, its deposit, its authority
 node llm/close.cjs <account> --cluster devnet --yes   # close it; the deposit goes to the keypair (or --to)
