@@ -766,6 +766,71 @@ describe("neuron_check: a wallet's rules on its own transactions", () => {
       );
     });
 
+    it("moving money where someone else may spend it", async () => {
+      // A delegate approved earlier can take what lands in that account with no signature
+      // from the wallet, so money moved there counts as leaving, up to what it may take.
+      const w = await newWallet({ solLimit: sol(0.1) });
+      const reachable = await createAccount(
+        connection,
+        payer,
+        mint,
+        w.wallet.publicKey,
+        Keypair.generate()
+      );
+      const wrapped = await createWrappedNativeAccount(
+        connection,
+        payer,
+        w.wallet.publicKey,
+        0,
+        Keypair.generate()
+      );
+      await provider.sendAndConfirm(
+        new Transaction().add(
+          createApproveInstruction(
+            reachable,
+            attacker.publicKey,
+            w.wallet.publicKey,
+            usd(1_000)
+          ),
+          createApproveInstruction(
+            wrapped,
+            attacker.publicKey,
+            w.wallet.publicKey,
+            sol(1)
+          )
+        ),
+        [w.wallet]
+      );
+      const move = (from: PublicKey, to: PublicKey, dollars: number) =>
+        createTransferInstruction(from, to, w.wallet.publicKey, usd(dollars));
+      const spentUsd = async () =>
+        (await rulesOf(w.wallet.publicKey)).tokens[0].spent.toNumber();
+
+      // $150 between the wallet's own accounts is over the $100 limit.
+      await refused(
+        await checked(w, [move(w.usd, reachable, 150)]),
+        [w.wallet],
+        "OverLimit"
+      );
+      // $60 goes, and counts.
+      await passes(await checked(w, [move(w.usd, reachable, 60)]), [w.wallet]);
+      expect(await spentUsd()).to.equal(usd(60));
+      // Moving it back out of the delegate's reach isn't spending.
+      await passes(await checked(w, [move(reachable, w.usd, 60)]), [w.wallet]);
+      expect(await spentUsd()).to.equal(usd(60));
+
+      // SOL sent into wrapped SOL the delegate may take counts, synced or not.
+      await refused(
+        await checked(w, [paySol(w, wrapped, 0.5)]),
+        [w.wallet],
+        "OverLimit"
+      );
+      await passes(await checked(w, [paySol(w, wrapped, 0.05)]), [w.wallet]);
+      expect((await rulesOf(w.wallet.publicKey)).solSpent.toNumber()).to.equal(
+        sol(0.05)
+      );
+    });
+
     it("wrapped SOL counts as SOL", async () => {
       const w = await newWallet({ solLimit: sol(0.3) });
       const wrapped = await createWrappedNativeAccount(

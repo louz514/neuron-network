@@ -19,6 +19,7 @@ pub struct TokenLimit {
 pub struct Watched {
     pub account: Pubkey,
     pub mint: Pubkey,
+    /// Its tokens. For wrapped SOL, the lamports past its rent reserve.
     pub amount: u64,
     /// Who else could move tokens out (the default key: nobody), and how many.
     pub delegate: Pubkey,

@@ -783,6 +783,9 @@ export type NeuronCheck = {
           },
           {
             "name": "amount",
+            "docs": [
+              "Its tokens. For wrapped SOL, the lamports past its rent reserve."
+            ],
             "type": "u64"
           },
           {

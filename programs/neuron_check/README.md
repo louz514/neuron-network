@@ -41,6 +41,7 @@ What counts as leaving:
 
 - **SOL** is the wallet's own, plus what sits in the wallet's token accounts that the transaction can change: the small deposit each one keeps, and for wrapped SOL the balance itself. Closing a token account to someone else counts. Closing it back to the wallet doesn't.
 - **SOL in a token account that someone else can close isn't the wallet's.** Whoever can close an account takes all the SOL in it. A token account handed to the wallet keeps the close authority its maker gave it, so SOL moved into one with someone else's close authority counts as leaving.
+- **Money moved where someone else may spend it counts as leaving.** A delegate the wallet approved earlier can take tokens from that account without the wallet signing. Tokens or wrapped SOL moved into such an account count as leaving, up to what the delegate may take. Wrapped SOL is counted by the account's lamports, whether or not they have been synced.
 - **Tokens** are added up by token across the wallet's accounts. Moving a token between two of the wallet's existing accounts is not an outflow.
 - A swap counts as the token sold leaving. What comes back isn't set against it.
 - SOL a program takes while it runs, such as the deposit for a new token account, counts.
@@ -126,7 +127,7 @@ The build for devnet is the newer program format, made as [neuron_allowance's RE
 ## Tests and the demo
 
 - `cargo test -p neuron_check --lib`: addresses written as wallets show them (compared with Solana's own on 2,000 keys), the marks, reading token accounts and the instructions sysvar, and periods.
-- `tests/neuron_check.ts` (21 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
+- `tests/neuron_check.ts` (22 tests) on a local validator: what goes through, what is refused, and that the frame can't be bent. One test sends the same drainer's transaction from two wallets and only the one without the check is emptied. It covers Token-2022 accounts, wrapped SOL and transactions that name accounts through a lookup table.
 - `npx ts-node scripts/check-demo.ts` asks two wallets that hold the same money to sign the same five transactions, one of them with the check.
 
 Not tested on chain: another program calling `begin` or `end` (`NotTopLevel`), or changing the rules from inside a checked transaction. The code refuses both, and a test of either needs a helper program this repo doesn't have.

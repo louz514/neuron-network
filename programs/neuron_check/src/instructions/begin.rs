@@ -128,8 +128,9 @@ pub fn handler(ctx: Context<Begin>) -> Result<()> {
         watched.push(Watched {
             account: *account.key,
             mint: token.mint,
-            // Wrapped SOL is counted as SOL, by the account's lamports.
-            amount: if token.native { 0 } else { token.amount },
+            // For wrapped SOL too, though its SOL is counted by the account's lamports: `end`
+            // needs it for what a delegate could take.
+            amount: token.balance(account.lamports()),
             delegate: token.delegate.unwrap_or_default(),
             delegated: if token.delegate.is_some() {
                 token.delegated_amount

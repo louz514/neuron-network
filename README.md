@@ -132,13 +132,13 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 <!-- tests:start (written by scripts/test-table.cjs, don't edit by hand) -->
 | Suite | Where | Tests | Run it with | In the push checks |
 |---|---|---|---|---|
-| Solana programs and the agent plugin, on a local validator | `tests/` | 114 | `anchor test` | No |
-| Solana programs, unit tests | `programs/` | 40 | `cargo test` | No |
+| Solana programs and the agent plugin, on a local validator | `tests/` | 115 | `anchor test` | No |
+| Solana programs, unit tests | `programs/` | 41 | `cargo test` | No |
 | The rollup's sequencer | `rollup/sequencer/` | 104 (7 only run when asked for) | `npm run rollup:test` | No |
 | The rollup's node | `rollup/node/` | 77 (1 only run when asked for) | `npm run rollup:test` | No |
 | The model's math | `llm/core/` | 24 | `npm run llm:test` | No |
 | The terminal's driver | `llm/*.test.cjs` | 49 | `npm run terminal:test` | Yes |
-| **All** | | **408** | | |
+| **All** | | **410** | | |
 <!-- tests:end -->
 
 Last full run of every suite in the table: 2026-12-08, on one machine. All passed.

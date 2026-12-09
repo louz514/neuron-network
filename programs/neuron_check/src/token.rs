@@ -22,6 +22,8 @@ pub struct TokenAccount {
     pub amount: u64,
     /// Wrapped SOL: the balance is the account's own lamports.
     pub native: bool,
+    /// For wrapped SOL, the lamports kept for rent. The balance is the rest.
+    pub native_reserve: u64,
     /// Who else may move tokens out, and how many.
     pub delegate: Option<Pubkey>,
     pub delegated_amount: u64,
@@ -34,6 +36,16 @@ impl TokenAccount {
     /// its owner.
     pub fn closer(&self) -> Pubkey {
         self.close_authority.unwrap_or(self.owner)
+    }
+
+    /// The tokens in the account, which holds `lamports`. For wrapped SOL that's every
+    /// lamport past the rent reserve, synced or not: anyone can sync it.
+    pub fn balance(&self, lamports: u64) -> u64 {
+        if self.native {
+            lamports.saturating_sub(self.native_reserve)
+        } else {
+            self.amount
+        }
     }
 }
 
@@ -75,11 +87,13 @@ pub fn read(program: &Pubkey, data: &[u8]) -> Option<TokenAccount> {
     if !is_token_account || data[108] == 0 {
         return None;
     }
+    let native = data[109..113] != [0, 0, 0, 0];
     Some(TokenAccount {
         mint: key_at(data, 0),
         owner: key_at(data, 32),
         amount: u64_at(data, 64),
-        native: data[109..113] != [0, 0, 0, 0],
+        native,
+        native_reserve: if native { u64_at(data, 113) } else { 0 },
         delegate: optional_key_at(data, 72),
         delegated_amount: u64_at(data, 121),
         close_authority: optional_key_at(data, 129),
@@ -103,6 +117,7 @@ pub mod tests {
         d[108] = 1;
         if t.native {
             d[109] = 1;
+            d[113..121].copy_from_slice(&t.native_reserve.to_le_bytes());
         }
         d[121..129].copy_from_slice(&t.delegated_amount.to_le_bytes());
         if let Some(k) = t.close_authority {
@@ -118,6 +133,7 @@ pub mod tests {
             owner: Pubkey::new_from_array([2; 32]),
             amount: 1_234_567,
             native: false,
+            native_reserve: 0,
             delegate: Some(Pubkey::new_from_array([3; 32])),
             delegated_amount: 99,
             close_authority: Some(Pubkey::new_from_array([4; 32])),
@@ -137,9 +153,25 @@ pub mod tests {
         assert_eq!(read(&TOKEN_2022_PROGRAM, &bytes(&plain)), Some(plain));
         let wrapped = TokenAccount {
             native: true,
+            native_reserve: 2_039_280,
             ..plain
         };
         assert_eq!(read(&TOKEN_PROGRAM, &bytes(&wrapped)), Some(wrapped));
+    }
+
+    #[test]
+    fn wrapped_sol_is_every_lamport_past_the_reserve() {
+        let t = sample();
+        assert_eq!(t.balance(9_999_999), t.amount);
+        let wrapped = TokenAccount {
+            native: true,
+            amount: 5,
+            native_reserve: 2_039_280,
+            ..t
+        };
+        // Lamports sent in but not synced yet count too.
+        assert_eq!(wrapped.balance(2_039_280 + 700), 700);
+        assert_eq!(wrapped.balance(1_000), 0);
     }
 
     #[test]

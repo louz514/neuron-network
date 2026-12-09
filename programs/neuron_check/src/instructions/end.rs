@@ -8,13 +8,15 @@
 //!   against its own. A token with no limit can't leave at all. SOL means the wallet's own
 //!   and what its token accounts hold (their deposits, and wrapped SOL), counting only the
 //!   accounts that nobody but the wallet could close, when the check began and now.
+//! - Tokens or wrapped SOL moved into one of the wallet's accounts that a delegate could
+//!   take from count as leaving too, up to what the delegate may take.
 //!
 //! An error here undoes every instruction before it, so nothing leaves.
 
 use anchor_lang::{prelude::*, solana_program::system_program, Discriminator};
 
 use crate::{
-    constants::{INSTRUCTIONS_SYSVAR, RULES_SEED},
+    constants::{INSTRUCTIONS_SYSVAR, NATIVE_MINT, NATIVE_MINT_2022, RULES_SEED},
     error::CheckError,
     events::Checked,
     marks::{compare, Likeness},
@@ -120,13 +122,25 @@ pub fn handler(ctx: Context<End>) -> Result<()> {
     // wallet and those accounts still hold.
     let mut left: Vec<(Pubkey, i128)> = Vec::new();
     let mut lamports = ctx.accounts.wallet.lamports();
+    // Wrapped SOL moved within a delegate's reach.
+    let mut sol_reached = 0u64;
     for before in ctx.accounts.rules.watched.iter() {
         let account = shown
             .iter()
             .find(|a| *a.key == before.account)
             .ok_or(CheckError::AccountNotListed)?;
+        let wrapped = before.mint == NATIVE_MINT || before.mint == NATIVE_MINT_2022;
+        // What a delegate other than the wallet could take from the account when the check
+        // began. It can only shrink (`DelegateAdded`), so any growth comes from more tokens
+        // put in the account, which a delegate could then take with no signature from the
+        // wallet: that growth counts as leaving.
+        let reach_before = if before.delegate == wallet {
+            0
+        } else {
+            before.amount.min(before.delegated)
+        };
         let data = account.try_borrow_data()?;
-        let after = match token::read(account.owner, &data) {
+        let (after, reach_after) = match token::read(account.owner, &data) {
             Some(token) if token.mint == before.mint => {
                 require!(token.owner == wallet, CheckError::ControlHandedOver);
                 if let Some(delegate) = token.delegate {
@@ -148,22 +162,35 @@ pub fn handler(ctx: Context<End>) -> Result<()> {
                 } else {
                     before.close_authority
                 };
-                if closer_before == wallet && token.closer() == wallet {
+                let counted = closer_before == wallet && token.closer() == wallet;
+                if counted {
                     lamports = lamports
                         .checked_add(account.lamports())
                         .ok_or(CheckError::Overflow)?;
                 }
-                if token.native {
-                    0
-                } else {
-                    token.amount
+                let balance = token.balance(account.lamports());
+                let reach = match token.delegate {
+                    Some(delegate) if delegate != wallet => balance.min(token.delegated_amount),
+                    _ => 0,
+                };
+                // Wrapped SOL in an account whose SOL isn't counted has left already.
+                if wrapped && counted {
+                    sol_reached = sol_reached
+                        .checked_add(reach.saturating_sub(reach_before))
+                        .ok_or(CheckError::Overflow)?;
                 }
+                (balance, reach)
             }
             // Closed, or made into something else: what it held is gone, its SOL too unless
             // that went back to the wallet.
-            _ => 0,
+            _ => (0, 0),
         };
-        let change = before.amount as i128 - after as i128;
+        // Wrapped SOL is counted as SOL, above.
+        if wrapped {
+            continue;
+        }
+        let change = before.amount as i128 - after as i128
+            + reach_after.saturating_sub(reach_before) as i128;
         match left.iter_mut().find(|(mint, _)| *mint == before.mint) {
             Some(entry) => entry.1 += change,
             None => left.push((before.mint, change)),
@@ -173,7 +200,11 @@ pub fn handler(ctx: Context<End>) -> Result<()> {
     let rules = &mut ctx.accounts.rules;
     rules.roll_period(now);
 
-    let sol_out = rules.lamports_before.saturating_sub(lamports);
+    let sol_out = rules
+        .lamports_before
+        .saturating_sub(lamports)
+        .checked_add(sol_reached)
+        .ok_or(CheckError::Overflow)?;
     let sol_spent = rules
         .sol_spent
         .checked_add(sol_out)
