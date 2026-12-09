@@ -125,6 +125,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | [tests/](tests/README.md) | Tests for the Solana programs and the plugin, run on a local validator |
 | [docs/](docs/README.md) | Planning notes from November 2026 and the brand board |
 | [scripts/](scripts) | Small tools: the program reference for the docs, and the tests table below |
+| [LICENSE](LICENSE) | The Apache License 2.0, which covers the code in this repo |
 | [LICENSES/](LICENSES), [NOTICE](NOTICE) | Licenses and notices for the models and files we didn't write |
 
 ## Tests
@@ -186,3 +187,7 @@ After changing a program, `npm run sync-idl` refreshes the interface files in `s
 ## Working in this repo
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the short version: one branch per change, how commit messages are written, what to run before merging, and when to update the tables above.
+
+## License
+
+The code in this repo is under the [Apache License 2.0](LICENSE). The models and files we didn't write keep their own licenses, listed in [NOTICE](NOTICE). The license doesn't let anyone use the Neuron Network name or logo.
