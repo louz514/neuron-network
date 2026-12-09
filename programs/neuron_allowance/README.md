@@ -75,9 +75,9 @@ Covers base-layer items 3 (wallets and permissions) and 6 (payments) from [docs/
 
 ## On devnet
 
-The program is on Solana's test network since 2026-12-07 (slot 530650556) at [`2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh`](https://explorer.solana.com/address/2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh?cluster=devnet). The file on chain is 480,504 bytes with SHA-256 `38efe491dd3dce324b9d5108b28218e8a72123e537b16d1046e95ae02d759be9`, and the key that deployed it (`7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot`) can upgrade it. It is not on mainnet.
+The program is on Solana's test network since 2026-12-07 (slot 530650556) at [`2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh`](https://explorer.solana.com/address/2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh?cluster=devnet). It was upgraded on 2026-12-09 (slot 531273348, [transaction](https://explorer.solana.com/tx/2FthZkfmHLWFA11sg7M5bPNVcupQmWMxbp3C355RrxxA5fSnxc1VzUT41qy2BHiNKabsSQbDnZ73yVCXCCJ3PRKd?cluster=devnet)) so that a judge's approval waits for the owner if its category was taken away or the payee now looks like a listed one. The file on chain is now 480,912 bytes with SHA-256 `047ee1217f50c09270023b8a75d17acfc9d969073b8da7009bb7b95b6f236bec`, built from commit `43972b2`, and the key that deployed it (`7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot`) can upgrade it. It is not on mainnet.
 
-`npx ts-node scripts/guard-demo.ts --cluster devnet` made six payments there from the allowance [`C89eQouzKbc4q5c3r9ZMy8xXKkhDUm9VsyeBUfpKLoTV`](https://explorer.solana.com/address/C89eQouzKbc4q5c3r9ZMy8xXKkhDUm9VsyeBUfpKLoTV?cluster=devnet), with the judge at [`2fEkYsqCJ86sJ9jxNbfAyW3LojwpSGENm8KaDkWewYUC`](https://explorer.solana.com/address/2fEkYsqCJ86sJ9jxNbfAyW3LojwpSGENm8KaDkWewYUC?cluster=devnet):
+`npx ts-node scripts/guard-demo.ts --cluster devnet` made six payments there on 2026-12-07, before the upgrade, from the allowance [`C89eQouzKbc4q5c3r9ZMy8xXKkhDUm9VsyeBUfpKLoTV`](https://explorer.solana.com/address/C89eQouzKbc4q5c3r9ZMy8xXKkhDUm9VsyeBUfpKLoTV?cluster=devnet), with the judge at [`2fEkYsqCJ86sJ9jxNbfAyW3LojwpSGENm8KaDkWewYUC`](https://explorer.solana.com/address/2fEkYsqCJ86sJ9jxNbfAyW3LojwpSGENm8KaDkWewYUC?cluster=devnet):
 
 | Payment | What happened | On chain |
 |---|---|---|
@@ -101,7 +101,7 @@ solana program deploy target/deploy-v3/neuron_allowance.so --program-id target/d
 
 The build writes a new keypair next to the program file. Delete it: the program's address comes from `target/deploy/neuron_allowance-keypair.json`. The IDL is the same for both formats.
 
-To test that build, start a 4.3-or-newer `solana-test-validator` with `--upgradeable-program 2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh target/deploy-v3/neuron_allowance.so <authority>` and the model program with `--bpf-program`, then run `tests/neuron_allowance.ts` and `tests/neuron_guard.ts` against it. On 2026-12-07 all 34 passed that way.
+To test that build, start a 4.3-or-newer `solana-test-validator` with `--upgradeable-program 2ijbmFkxMRdwUYygdGfRwWW82zn3jjVbmZPHHsQbgKuh target/deploy-v3/neuron_allowance.so <authority>` and the model program with `--bpf-program`, then run `tests/neuron_allowance.ts` and `tests/neuron_guard.ts` against it. On 2026-12-07 all 34 passed that way, and again on 2026-12-09 after the upgrade was rehearsed there. That upgrade's file was 408 bytes larger than the space devnet held for the program, so it first extended the space by 10,240 bytes (`solana program extend`) in a transaction of its own.
 
 ## Build and test
 
