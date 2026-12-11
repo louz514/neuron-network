@@ -76,6 +76,12 @@ pub struct UpgradesConfig {
     /// and require its signature, next to the Ed25519 one, on everything it signs.
     #[serde(default)]
     pub post_quantum_keys: bool,
+    /// Room for big models (`neuron_sequencer::RollupConfig::big_models`): a model placed at
+    /// genesis may keep a layer that's too big for a 10 MiB account in an account of its
+    /// own, and a transaction may ask for more compute and load more data than on Solana.
+    /// Only a new chain can have it: it is part of what the genesis state may hold.
+    #[serde(default)]
+    pub big_models: bool,
 }
 
 /// How a long-running chain keeps restarts quick and its disk bounded. Every

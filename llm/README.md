@@ -6,8 +6,9 @@ Solana program, with integer-only math so every validator gets the same answer.
 | Path | What it is |
 |---|---|
 | `core/` | `neuron-llm-core`, a `no_std` crate compiled into both the program and the host tools: model and session layouts, Q16 fixed-point math, int8 matmul kernels (reference and packed for SBF bytecode), and the forward pass, one layer per call |
-| `core/src/host/` | Host only (feature `host`): llama2.c checkpoint loader, tokenizer, float32 reference (a port of `run.c`), and the converter to the on-chain format |
-| `cli/` | `neuron-llm`: `float`, `convert`, `int`, `compare`, `pieces` |
+| `core/src/host/` | Host only (feature `host`): llama2.c checkpoint loader, tokenizer, float32 reference (a port of `run.c`), the converter to the on-chain format, and balancing for a big model (below) |
+| `cli/` | `neuron-llm`: `float`, `convert`, `balance`, `int`, `compare`, `pieces` |
+| `balance/` | A balanced model's exponents, one file per model. The converter reads it |
 | `fetch.sh` | Downloads the v0 weights (karpathy/tinyllamas stories260K, MIT) and checks their SHA-256 |
 | `../rollup/programs/neuron_llm/` | The Solana program. Default build: plain bytecode (Solana). `--features sol-infer`: the rollup's matmul syscall |
 | `../rollup/sequencer/tests/llm.rs` | End to end on the real SVM: upload, finalize, generate, compare with the host token for token, and a lockstep check of the whole session after every layer |
@@ -38,6 +39,62 @@ npm run llm -- eval --ckpt stories15M.bin --tok tokenizer.bin   # one model
 split (float32 alongside, to show what the integer math costs), and how its own stories turn
 out from fixed prompts and seeds. Results go to `llm/scorecard/<model>.json`;
 [`scorecard/README.md`](scorecard/README.md) is the table.
+
+## A model in the billions
+
+SmolLM2-1.7B-Instruct (Hugging Face, Apache-2.0, 1.7 billion numbers) converts and runs like the
+360M, on a chain created with room for big models (`[upgrades] big_models = true`, see
+[rollup/README.md](../rollup/README.md#big-models)). One of its layers is 67.3 MB, more than
+any account a Solana program is handed, so each layer has an account of its own that the layer
+call reads in place. It runs on a local chain. The live chain doesn't have that room.
+
+```bash
+NEURON_FETCH_SMOLLM2_1_7B=1 sh llm/fetch.sh                             # 3.4 GB, pinned by sha256
+llm/target/release/neuron-llm convert --hf smollm2-1.7b-instruct --ctx 2048   # 1.72 GB on chain
+node llm/story-check.cjs --model smollm2-1.7b-instruct                  # a local chain, every reply checked against the host
+llm/target/release/neuron-llm eval --hf smollm2-1.7b-instruct --ctx 2048 --general wikitext2-test.txt --no-float --kernel ref   # its scorecard, about 17 minutes
+```
+
+On an M4 Pro laptop the chain writes about 5.5 positions a second with it: 13 transactions
+a position, 16 to a block. The numbers are in the rollup's README.
+
+### Balancing
+
+The program rounds every vector that goes into a matrix to 8 bits, scaled by the vector's
+largest entry. In the 360M that costs little (1.092 bits per byte on general English against
+1.077 in float). In the 1.7B a few dimensions of the running state are far louder than the
+rest, so the rest is left with a handful of levels, and the loss adds up over 24 layers.
+Converted as published, it scored 1.482 on the same text, worse than a model a fifth its
+size. Two places in a layer do the damage, the two that read the running state after a norm
+(before attention and before the feed-forward step).
+
+Balancing fixes that in the converter. A norm multiplies each dimension by a gain of its own,
+and each matrix that reads the result has a column per dimension. Dividing a loud dimension's
+gain by a power of two and multiplying its column by the same power leaves every product as
+it was, so the float model gives the same bits, and the vector that gets rounded is evener.
+The program, the model's format and what a Step costs don't change
+(`core/src/host/balance.rs`).
+
+| SmolLM2-1.7B-Instruct, bits per byte | General English | Kids' stories |
+|---|---|---|
+| Converted as published, on the chain's math | 1.482 | 0.675 |
+| Balanced, on the chain's math | **1.005** | **0.566** |
+| In float, the same either way | 0.975 | 0.555 |
+| SmolLM2-360M-Instruct on the chain's math, for comparison | 1.092 | 0.621 |
+
+Rounding now costs the 1.7B about 3% on general English and 2% on kids' stories. As
+published it cost 52% and 22%. The float reference takes about an hour and a half for the
+whole scorecard on a laptop, against 17 minutes for the chain's math, so `eval` has
+`--no-float` to leave it out.
+
+```bash
+llm/target/release/neuron-llm balance --hf smollm2-1.7b-instruct --ctx 2048   # writes llm/balance/smollm2-1.7b-instruct.nbal
+```
+
+The exponents are measured once, on 16 short stories from TinyStories' validation split that
+the scorecard doesn't read, and kept in `llm/balance/`. Every command that loads the model
+applies the file, so everyone converts to the same bytes. `--no-balance` loads the model as
+published. A model without a file there (every other model today) is converted as before.
 
 ## Live
 

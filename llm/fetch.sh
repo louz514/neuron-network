@@ -1,8 +1,8 @@
 #!/bin/sh
 # Downloads the models (karpathy/tinyllamas stories260K and stories15M, MIT license; with
-# NEURON_FETCH_SMOLLM2=1 also SmolLM2-360M-Instruct, Apache-2.0), their tokenizers, and the
-# scorecard's held-out stories, and checks each SHA-256 so everyone converts and scores the
-# exact same files.
+# NEURON_FETCH_SMOLLM2=1 also SmolLM2-360M-Instruct and with NEURON_FETCH_SMOLLM2_1_7B=1
+# SmolLM2-1.7B-Instruct, both Apache-2.0), their tokenizers, and the scorecard's held-out
+# stories, and checks each SHA-256 so everyone converts and scores the exact same files.
 #
 # stories15M's 32,000-token vocabulary (tokenizer.bin, from karpathy/llama2.c) is the
 # Llama 2 tokenizer, which Meta licenses separately from the MIT model weights.
@@ -16,7 +16,7 @@ fetch() {
   name="$1"; want="$2"; url="${3:-$base/$name}"
   if [ ! -f "$dir/$name" ]; then
     echo "downloading $name"
-    curl -fsSL --max-time 600 -o "$dir/$name.part" "$url"
+    curl -fsSL --max-time "${4:-600}" -o "$dir/$name.part" "$url"
     mv "$dir/$name.part" "$dir/$name"
   fi
   got="$(shasum -a 256 "$dir/$name" | cut -d' ' -f1)"
@@ -39,6 +39,17 @@ if [ "${NEURON_FETCH_SMOLLM2:-0}" = "1" ]; then
   fetch smollm2-360m-instruct/config.json 224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee "$hf/config.json"
   fetch smollm2-360m-instruct/tokenizer.json 9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c "$hf/tokenizer.json"
   fetch smollm2-360m-instruct/model.safetensors e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e "$hf/model.safetensors"
+fi
+# SmolLM2-1.7B-Instruct (Hugging Face, Apache-2.0) at a pinned revision. It's 3.4 GB, so only
+# with NEURON_FETCH_SMOLLM2_1_7B=1 (an hour is allowed for it). Its layers are 67 MB each, so it
+# needs a chain with room for big models (rollup/README.md). Convert it with
+# `neuron-llm convert --hf smollm2-1.7b-instruct --ctx 2048`.
+if [ "${NEURON_FETCH_SMOLLM2_1_7B:-0}" = "1" ]; then
+  hf="https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct/resolve/31b70e2e869a7173562077fd711b654946d38674"
+  mkdir -p "$dir/smollm2-1.7b-instruct"
+  fetch smollm2-1.7b-instruct/config.json 994f50b16abb4ae00880baefe03c10260b5bd608d2bf586f7056ca05a534feea "$hf/config.json"
+  fetch smollm2-1.7b-instruct/tokenizer.json 9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c "$hf/tokenizer.json"
+  fetch smollm2-1.7b-instruct/model.safetensors f55217be716b6a997b97b9d8d7eb6fad02e00858f5010ec24f64603c3a98a0e8 "$hf/model.safetensors" 3600
 fi
 # Only the scorecard (neuron-llm eval) reads these; NEURON_FETCH_SCORECARD=0 skips them.
 if [ "${NEURON_FETCH_SCORECARD:-1}" != "0" ]; then

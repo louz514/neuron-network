@@ -24,7 +24,7 @@ use {
     std::collections::BTreeMap,
 };
 
-const FROM_GENESIS: RollupConfig = RollupConfig { post_quantum_activation_slot: Some(0) };
+const FROM_GENESIS: RollupConfig = RollupConfig { post_quantum_activation_slot: Some(0), big_models: false };
 
 // ----- helpers -----
 
@@ -730,7 +730,7 @@ fn malformed_instructions_are_refused_at_admission() {
 /// blockhashes with the same setting (and only with it).
 #[test]
 fn activation_mid_chain_replays_block_for_block() {
-    let config = RollupConfig { post_quantum_activation_slot: Some(3) };
+    let config = RollupConfig { post_quantum_activation_slot: Some(3), big_models: false };
     let (alice, key) = (keypair(1), pq_key(1));
     let (me, carol) = (alice.pubkey(), keypair(3).pubkey());
 
@@ -775,14 +775,14 @@ fn activation_mid_chain_replays_block_for_block() {
     assert_eq!(without[..2], expected[..2]);
     assert!(without[2..].iter().zip(&expected[2..]).all(|(a, b)| a != b));
     // Nor with another activation slot.
-    assert_ne!(replay(RollupConfig { post_quantum_activation_slot: Some(4) })[2..], expected[2..]);
+    assert_ne!(replay(RollupConfig { post_quantum_activation_slot: Some(4), big_models: false })[2..], expected[2..]);
 }
 
 /// Before the activation slot the program's instructions fail like any missing program's,
 /// in the block before it too.
 #[test]
 fn before_activation_the_program_is_missing() {
-    let mut r = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: Some(3) });
+    let mut r = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: Some(3), big_models: false });
     let (alice, key) = (keypair(1), pq_key(1));
     r.airdrop(&alice.pubkey(), 100 * SOL);
     for slot in 1..3 {
@@ -815,11 +815,11 @@ fn scheduling_mid_chain_is_the_same_chain_as_configuring_it() {
     assert_eq!(hashes(&plain_chain(&mut scheduled)), plain_hashes());
     assert_eq!(scheduled.schedule_post_quantum(5), Err("post-quantum keys can only start after the tip (slot 5), not at slot 5".into()));
     assert_eq!(scheduled.schedule_post_quantum(6), Ok(()));
-    assert_eq!(scheduled.config(), RollupConfig { post_quantum_activation_slot: Some(6) });
+    assert_eq!(scheduled.config(), RollupConfig { post_quantum_activation_slot: Some(6), big_models: false });
     assert_eq!(scheduled.schedule_post_quantum(7), Err("post-quantum keys already start at slot 6".into()));
     assert!(scheduled.get_account(&pq::PROGRAM_ID).is_none(), "not before its block");
 
-    let mut configured = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: Some(6) });
+    let mut configured = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: Some(6), big_models: false });
     assert_eq!(hashes(&plain_chain(&mut configured)), plain_hashes());
 
     let (a, b) = (after(&mut scheduled), after(&mut configured));
@@ -856,7 +856,7 @@ fn lamports_at_the_program_address_do_not_block_the_upgrade() {
 #[test]
 fn snapshots_round_trip_across_activation() {
     for activation in [0, 2] {
-        let config = RollupConfig { post_quantum_activation_slot: Some(activation) };
+        let config = RollupConfig { post_quantum_activation_slot: Some(activation), big_models: false };
         let (alice, key) = (keypair(1), pq_key(1));
         let (me, carol) = (alice.pubkey(), keypair(3).pubkey());
         let genesis = || {
@@ -897,7 +897,7 @@ fn snapshots_round_trip_across_activation() {
         // one that doesn't know about the activation, and one that activates later.
         if activation > 0 {
             for other in [None, Some(meta.slot + 1)] {
-                let mut wrong = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: other });
+                let mut wrong = Rollup::with_config(GENESIS, RollupConfig { post_quantum_activation_slot: other, big_models: false });
                 wrong.airdrop(&me, 100 * SOL);
                 let error = wrong.restore(meta.clone(), changed.clone(), &deleted).unwrap_err();
                 assert!(error.contains("has the post-quantum keys program"), "{error}");

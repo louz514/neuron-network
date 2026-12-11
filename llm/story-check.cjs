@@ -166,10 +166,10 @@ async function main() {
   // Always a new chain, also when it is kept across the restart of --pq-upgrade.
   fs.rmSync(work, { recursive: true, force: true });
   const start = (postQuantumKeys) =>
-    startLocalNode({ work, programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"), blockTimeMs: 50, models: [{ path: info.blob, address }], keep: PQ_UPGRADE, postQuantumKeys });
+    startLocalNode({ work, programSo: path.join(ROLLUP, "target/deploy/neuron_llm_rollup.so"), blockTimeMs: 50, models: [{ path: info.blob, address }], keep: PQ_UPGRADE, postQuantumKeys, bigModels: info.big_models });
   const t0 = Date.now();
   let node = await start(PQ && !PQ_UPGRADE);
-  console.log(`node up in ${((Date.now() - t0) / 1000).toFixed(1)} s at ${node.url}${node.postQuantumFrom === null ? "" : ", with post-quantum keys from genesis"}`);
+  console.log(`node up in ${((Date.now() - t0) / 1000).toFixed(1)} s at ${node.url}${info.big_models ? ", a chain with room for big models" : ""}${node.postQuantumFrom === null ? "" : ", with post-quantum keys from genesis"}`);
   const enc = new Encoder(MODEL);
   try {
     const stepPayer = STEPPER ? Keypair.generate() : null;
@@ -234,6 +234,12 @@ async function main() {
     const host = execFileSync(CLI, ["chat", "--hf", MODEL, "--ctx", String(info.seq_len), "--script", file], { maxBuffer: 64 << 20 }).toString();
     const replies = host.split("\n").filter((l) => l.startsWith("reply: ")).map((l) => l.slice(7).replace(/( \[cut at the limit\])?\s+\(\d+ tokens in .*$/, "").trim());
     const same = replies.length === onChain.length && replies.every((r, i) => r === onChain[i]);
+    // The host converts the model as it runs; the chain holds the file converted earlier. If
+    // the converter (or the model's balance file) changed in between, they are two models.
+    const hostBlob = (host.match(/^blob: ([0-9a-f]{64})$/m) || [])[1];
+    if (hostBlob && hostBlob !== info.sha256) {
+      console.log(`the converted model on disk (${info.sha256.slice(0, 16)}…) is not what the converter makes now (${hostBlob.slice(0, 16)}…); convert it again: neuron-llm convert --hf ${MODEL} --ctx ${info.seq_len}`);
+    }
     console.log(same ? `every reply matches the host (${replies.length} turns)` : `MISMATCH\nhost:\n${replies.join("\n")}`);
     let split = true;
     if (stepPayer) {

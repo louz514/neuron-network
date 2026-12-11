@@ -179,15 +179,36 @@ pub fn part_lens(blob: &[u8], first: usize, rest: usize) -> Result<Vec<usize>, s
     Ok(lens)
 }
 
+/// The largest account on Solana, and for every account a program is handed on the rollup.
+pub const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
+/// The largest account that holds one unit of a big model (`genesis_part_lens_big`).
+pub const MAX_BIG_ACCOUNT: usize = 128 * 1024 * 1024;
+
 /// How a model is stored when it's placed at genesis: in the model account if it fits (a
 /// 96-byte header, at most 10 MiB in all), otherwise cut between whole units
 /// ([`part_lens_by_region`]) into parts of at most 10 MiB with their 48-byte headers.
 pub fn genesis_part_lens(blob: &[u8]) -> Result<Vec<usize>, std::string::String> {
-    const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
     if 96 + blob.len() <= MAX_ACCOUNT {
         return Ok(std::vec![blob.len()]);
     }
     part_lens_by_region(blob, MAX_ACCOUNT - 48)
+}
+
+/// [`genesis_part_lens`] on a chain with room for big models: a unit that's too big for a
+/// 10 MiB account (a layer of a model of a billion parameters or more) gets an account of its
+/// own, of at most [`MAX_BIG_ACCOUNT`]. Everything else is cut exactly as before, so a model
+/// whose units all fit is stored the same way on either kind of chain.
+pub fn genesis_part_lens_big(blob: &[u8]) -> Result<Vec<usize>, std::string::String> {
+    if 96 + blob.len() <= MAX_ACCOUNT {
+        return Ok(std::vec![blob.len()]);
+    }
+    part_lens_by_unit(blob, MAX_ACCOUNT - 48, MAX_BIG_ACCOUNT - 48)
+}
+
+/// Whether the parts `lens` of `blob` need a chain with room for big models: one of them is
+/// more than a 10 MiB account holds.
+pub fn needs_big_accounts(lens: &[usize]) -> bool {
+    lens.len() > 1 && lens.iter().skip(1).any(|&l| l > MAX_ACCOUNT - 48)
 }
 
 /// Parts for a big model whose Steps bring only what they need (a transaction holds at most
@@ -199,6 +220,13 @@ pub fn genesis_part_lens(blob: &[u8]) -> Result<Vec<usize>, std::string::String>
 /// big ones (the RoPE table and the vocabulary, which every layer reads) go together. At most
 /// `cap` bytes each. Returns each part's length.
 pub fn part_lens_by_region(blob: &[u8], cap: usize) -> Result<Vec<usize>, std::string::String> {
+    part_lens_by_unit(blob, cap, cap)
+}
+
+/// [`part_lens_by_region`] where a part that holds a single unit may be up to `big_cap` bytes
+/// (at least `cap`): units are grouped exactly as with `cap` alone, and one that's bigger than
+/// `cap` is always a part of its own.
+pub fn part_lens_by_unit(blob: &[u8], cap: usize, big_cap: usize) -> Result<Vec<usize>, std::string::String> {
     let m = Model::parse(blob).map_err(|e| std::format!("bad blob: {e:?}"))?;
     let (c, lay, total) = (m.cfg, m.lay, blob.len());
     let mut units: Vec<(usize, usize)> = std::vec![(0, MODEL_HEADER)];
@@ -223,6 +251,11 @@ pub fn part_lens_by_region(blob: &[u8], cap: usize) -> Result<Vec<usize>, std::s
     }
     let mut lens = std::vec![spans[0].1];
     let (mut cur_start, mut cur_big) = (spans[1].0, spans[1].2);
+    // A part of one unit may be up to `big_cap`; units only ever join up to `cap`.
+    let fits = |at: usize, cur_start: usize, end: usize| end - cur_start <= if at == cur_start { big_cap.max(cap) } else { cap };
+    if !fits(spans[1].0, cur_start, spans[1].1) {
+        return Err(std::format!("the unit at byte {} doesn't fit in a part of {} bytes", spans[1].0, big_cap.max(cap)));
+    }
     for &(at, end, big) in &spans[2..] {
         // A small unit joins a part of small units, or a big unit right after it.
         if !cur_big && end - cur_start <= cap {
@@ -231,8 +264,8 @@ pub fn part_lens_by_region(blob: &[u8], cap: usize) -> Result<Vec<usize>, std::s
             lens.push(at - cur_start);
             (cur_start, cur_big) = (at, big);
         }
-        if end - cur_start > cap {
-            return Err(std::format!("the unit at byte {at} doesn't fit in a part of {cap} bytes"));
+        if !fits(at, cur_start, end) {
+            return Err(std::format!("the unit at byte {at} doesn't fit in a part of {} bytes", if at == cur_start { big_cap.max(cap) } else { cap }));
         }
     }
     lens.push(total - cur_start);

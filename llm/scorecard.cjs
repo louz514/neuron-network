@@ -15,13 +15,14 @@ if (!cards.length) throw new Error("no results in llm/scorecard; run `npm run ll
 
 const pct = (x) => `${Math.round(x * 100)}%`;
 const num = (x) => x.toLocaleString("en-US");
-const size = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : `${Math.round(n / 1e3)}K`);
+const size = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M` : `${Math.round(n / 1e3)}K`);
 const h = cards[0].held_out;
 const s = cards[0].stories;
 
 const bpb = (m) => (m ? `**${m.int_bits_per_byte.toFixed(3)}** (${m.float_bits_per_byte?.toFixed(3) ?? "—"})` : "—");
 const rows = cards.map((c) => `| ${c.model} | ${size(c.params)} | ${num(c.config.vocab)} | ${num(c.blob_bytes)} | ${bpb(c.held_out)} | ${bpb(c.general)} | ${pct(c.stories.ended_on_their_own)} | ${(c.stories.repeated_4grams * 100).toFixed(1)}% | ${Math.round(c.stories.avg_words)} |`);
 const g = cards.find((c) => c.general)?.general;
+const balanced = cards.filter((c) => c.balance_sha256).map((c) => c.model);
 
 const samples = cards
   .map((c) => `### ${c.model}\n\n${c.samples.slice(0, 2).map((x) => `> ${x.text.replace(/\n+/g, "\n>\n> ")}`).join("\n\n")}`)
@@ -49,7 +50,7 @@ English shows what a model knows beyond them.
 ${g ? `- **General English:** the first ${num(g.texts)} paragraphs of at most ${g.max_chars} characters of WikiText-2's test split (Wikipedia articles, CC BY-SA; ${num(g.bytes)} bytes). Large models may have seen Wikipedia in training, so this compares breadth more than it measures memorization-free skill.` : ""}
 - **Stories it writes:** ${s.prompts} fixed prompts × ${s.seeds} seeds, at the live terminal's settings (temperature ${s.temp}, min-p ${s.min_p}), up to ${s.max_tokens} tokens. A story that ends on its own chose to finish; the rest ran out of room. Repeated 4-word runs is the share of a story's four-word sequences that already appeared earlier in it. Words per story is capped by that room, and a smaller vocabulary fits fewer words into it, so compare it within a vocabulary size.
 - **Fingerprints:** each model's converted on-chain blob, as uploaded: ${cards.map((c) => `${c.model} \`${c.blob_sha256.slice(0, 16)}…\``).join(", ")}.
-
+${balanced.length ? `- **Balanced:** ${balanced.join(", ")} ${balanced.length > 1 ? "are" : "is"} rescaled before conversion with the file of the same name in [llm/balance](../balance), so that rounding to 8 bits costs less ([how](../README.md#balancing)). In float it is the same model, bit for bit.\n` : ""}
 ## Samples (prompt, seed 1)
 
 ${samples}

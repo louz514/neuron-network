@@ -95,7 +95,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Allowance and receipts | A spending vault with an owner's rules for an AI assistant, and a record of what the assistant did that can be proven later. The vault refuses an address made to look like one of the owner's payees. | [programs/neuron_allowance](programs/neuron_allowance/README.md), [programs/neuron_receipts](programs/neuron_receipts/README.md), [sdk/](sdk/README.md), [plugins/agent](plugins/agent/README.md) | The allowance program is **live on devnet** since 2026-12-07. Not on mainnet. Receipts runs on a local validator only |
 | The check | Rules an ordinary wallet saves about its own transactions, such as how much may leave in a week and who its contacts are. A wallet app puts the check around a transaction, and the program refuses one that breaks a rule, hands a token account to someone else or pays an address made to look like a contact's. The money stays in the wallet. | [programs/neuron_check](programs/neuron_check/README.md), [sdk/src/check.ts](sdk/src/check.ts) | **Live on devnet** since 2026-12-08. Not on mainnet. No wallet app adds it yet |
 | Spend judge | A small model of our own that reads an assistant's payment request and answers approve, ask or block. | [llm/judge](llm/judge/README.md) | The model is stored on devnet and locked. The allowance program on devnet asks it and acts on its answer |
-| Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Four models scored |
+| A bigger model | SmolLM2-1.7B-Instruct (1.7 billion numbers), Hugging Face's model, on a chain created with room for big models. Each of its layers is too big for an ordinary account and gets one of its own. | [rollup/](rollup/README.md#big-models), [llm/](llm/README.md#a-model-in-the-billions) | Built. Runs on a local chain only. The live chain has no room for it |
+| Model scorecard | Every model version measured the same way. | [llm/scorecard](llm/scorecard/README.md) | Five models scored |
 
 ### Not yet
 
@@ -104,6 +105,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - A checkpoint can't be challenged. Fraud proofs aren't built.
 - The bridge and the receipts program aren't deployed anywhere. The allowance program and the check are on devnet only.
 - The check only runs when the app that signs adds it, and no wallet app does yet. It doesn't stop someone who has the wallet's key.
+- The 1.7-billion model runs on a local chain only. A chain gets room for big models when it is created, so the live chain can't take it on.
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
@@ -134,11 +136,11 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 |---|---|---|---|---|
 | Solana programs and the agent plugin, on a local validator | `tests/` | 115 | `anchor test` | No |
 | Solana programs, unit tests | `programs/` | 41 | `cargo test` | No |
-| The rollup's sequencer | `rollup/sequencer/` | 104 (7 only run when asked for) | `npm run rollup:test` | No |
-| The rollup's node | `rollup/node/` | 77 (1 only run when asked for) | `npm run rollup:test` | No |
-| The model's math | `llm/core/` | 24 | `npm run llm:test` | No |
+| The rollup's sequencer | `rollup/sequencer/` | 110 (7 only run when asked for) | `npm run rollup:test` | No |
+| The rollup's node | `rollup/node/` | 80 (1 only run when asked for) | `npm run rollup:test` | No |
+| The model's math | `llm/core/` | 31 | `npm run llm:test` | No |
 | The terminal's driver | `llm/*.test.cjs` | 49 | `npm run terminal:test` | Yes |
-| **All** | | **410** | | |
+| **All** | | **426** | | |
 <!-- tests:end -->
 
 Last full run of every suite in the table: 2026-12-08, on one machine. All passed.

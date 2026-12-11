@@ -60,7 +60,7 @@ pub fn int_bits<M: MatMul>(blob: &[u8], tokens: &[u16], mm: &mut M) -> f64 {
 
 /// The same measurement on the float32 reference (llama2.c's run.c).
 pub fn float_bits(ck: &Checkpoint, tokens: &[u16]) -> f64 {
-    let mut m = FloatModel::new(ck);
+    let mut m = FloatModel::with_positions(ck, tokens.len());
     let mut bits = 0.0;
     for pos in 0..tokens.len() - 1 {
         let lg = m.forward(tokens[pos] as u32, pos);

@@ -333,6 +333,27 @@ pub fn regions(c: &Config, lay: &Layout, total: usize) -> impl Iterator<Item = (
     core::iter::once((0, MODEL_HEADER)).chain(layers).chain(core::iter::once((lay.rms_final, c.dim * 4))).chain(blocks).chain(tail)
 }
 
+/// A part of the blob that the caller can reach but doesn't hold as bytes: on the Neuron
+/// rollup, a part whose account is in the transaction without being handed to the program,
+/// which the layer syscall reads in place. Only whole layers are read this way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemotePart {
+    /// Where the part starts in the whole blob, and its length.
+    pub start: usize,
+    pub len: usize,
+    /// What names it to whoever reads it (on the rollup, the account's address).
+    pub handle: [u8; 32],
+    /// Bytes before the part's first byte there (on the rollup, the account's header).
+    pub skip: usize,
+}
+
+/// Where a layer's weights are: bytes at hand, or `offset` bytes into what `handle` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteWeights {
+    pub handle: [u8; 32],
+    pub offset: usize,
+}
+
 /// A parsed, length-checked model blob, in one part or several: all of them, or only the
 /// ones a transaction brought (see [`Model::parse_present`]). Offsets are always into the whole
 /// blob; [`Model::span`] finds the part that holds them.
@@ -341,6 +362,8 @@ pub struct Model<'a> {
     pub lay: Layout,
     /// (where it starts in the whole blob, its bytes), in order of start.
     parts: Vec<(usize, &'a [u8])>,
+    /// Parts reachable without their bytes ([`Model::add_remote`]).
+    remote: Vec<RemotePart>,
     total: usize,
 }
 
@@ -367,7 +390,25 @@ impl<'a> Model<'a> {
         if total < lay.vocab_bytes {
             return Err(Error::TooShort);
         }
-        Ok(Model { cfg, lay, parts, total })
+        Ok(Model { cfg, lay, parts, remote: Vec::new(), total })
+    }
+
+    /// Adds a part that can be reached without its bytes. Refused if it runs past the blob or
+    /// overlaps a part already here.
+    pub fn add_remote(&mut self, part: RemotePart) -> Result<(), Error> {
+        let end = part.start.checked_add(part.len).ok_or(Error::BadParts)?;
+        let overlaps = |start: usize, len: usize| part.start < start + len && start < end;
+        if part.len == 0 || end > self.total || self.parts.iter().any(|&(s, p)| overlaps(s, p.len())) || self.remote.iter().any(|r| overlaps(r.start, r.len)) {
+            return Err(Error::BadParts);
+        }
+        self.remote.push(part);
+        Ok(())
+    }
+
+    /// Layer `l`'s weights when its region lies in a remote part.
+    pub fn remote_layer(&self, l: usize) -> Option<RemoteWeights> {
+        let (at, len) = (self.lay.layer_base(l), self.lay.layer_stride);
+        self.remote.iter().find(|r| at >= r.start && at + len <= r.start + r.len).map(|r| RemoteWeights { handle: r.handle, offset: r.skip + (at - r.start) })
     }
 
     pub fn parse(blob: &'a [u8]) -> Result<Model<'a>, Error> {
@@ -421,9 +462,12 @@ impl<'a> Model<'a> {
     }
 
     /// Whether the next unit can run with the parts that are present (see
-    /// [`Layout::unit_regions`]).
+    /// [`Layout::unit_regions`]). A layer's own region may be in a remote part instead; every
+    /// other region is read as bytes, so it has to be here.
     pub fn has_unit(&self, layer: usize, generating: bool, tok: u32) -> bool {
-        self.lay.each_unit_region(&self.cfg, layer, generating, tok, |at, len| self.has(at, len))
+        let remote = layer < self.cfg.n_layers && self.remote_layer(layer).is_some();
+        let (layer_at, stride) = (self.lay.layer_base(layer.min(self.cfg.n_layers.saturating_sub(1))), self.lay.layer_stride);
+        self.lay.each_unit_region(&self.cfg, layer, generating, tok, |at, len| self.has(at, len) || (remote && at == layer_at && len == stride))
     }
 
     /// Whether `len` bytes at `at` lie inside one part.

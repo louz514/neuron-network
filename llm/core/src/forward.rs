@@ -33,6 +33,22 @@ impl<'a> Scratch<'a> {
         (i32s, i8s)
     }
 
+    /// A scratch that holds only the residual (`cfg.dim` values in `i32s`): for a kernel that
+    /// runs every layer and the classifier somewhere else and keeps its own working memory
+    /// there (the rollup's syscalls). Nothing else may run on it.
+    pub fn residual_only(cfg: &crate::layout::Config, i32s: &'a mut [i32], i8s: &'a mut [i8]) -> Scratch<'a> {
+        let (x, r) = i32s.split_at_mut(cfg.dim);
+        let (xb, r) = r.split_at_mut(0);
+        let (xb2, r) = r.split_at_mut(0);
+        let (q, r) = r.split_at_mut(0);
+        let (k, r) = r.split_at_mut(0);
+        let (v, r) = r.split_at_mut(0);
+        let (hb, r) = r.split_at_mut(0);
+        let (hb2, r) = r.split_at_mut(0);
+        let (att, acc) = r.split_at_mut(0);
+        Scratch { x, xb, xb2, q, k, v, hb, hb2, att, acc, qa: &mut i8s[..0] }
+    }
+
     pub fn new(cfg: &crate::layout::Config, max_seq: usize, i32s: &'a mut [i32], i8s: &'a mut [i8]) -> Scratch<'a> {
         let (d, kv, hd) = (cfg.dim, cfg.kv_dim(), cfg.hidden);
         let (x, r) = i32s.split_at_mut(d);
@@ -150,9 +166,12 @@ fn matvec<M: MatMul>(mm: &mut M, xq: &[i8], amax: i32, w: &MatView, out: &mut [i
 /// [`layer_slices`] in bytecode or natively.
 fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos: usize, s: &mut Scratch, mm: &mut M, p: &mut P) {
     let c = model.cfg;
+    // The layer's weights as bytes, or where a kernel that reads them in place finds them.
+    let remote = if model.has(model.lay.layer_base(l), model.lay.layer_stride) { None } else { model.remote_layer(l) };
     let li = LayerIn {
         cfg: c,
-        w: model.span(model.lay.layer_base(l), model.lay.layer_stride),
+        w: if remote.is_some() { &[] } else { model.span(model.lay.layer_base(l), model.lay.layer_stride) },
+        remote,
         rope: model.span(model.lay.rope, c.seq_len * (c.head_size() / 2) * 8),
         pos,
         max_seq: ss.lay.max_seq,
@@ -166,7 +185,11 @@ fn run_layer<M: MatMul, P: Probe>(model: &Model, ss: &mut Session, l: usize, pos
 pub struct LayerIn<'a> {
     pub cfg: crate::layout::Config,
     /// The layer's region of the blob (`Layout::layer_stride` bytes, laid out as `Layout::layer`).
+    /// Empty when the weights are `remote`.
     pub w: &'a [u8],
+    /// The weights aren't at hand: the kernel reads them in place where this says (the
+    /// rollup's `sol_infer_layer_i8` does). [`layer_slices`] can't run such a layer itself.
+    pub remote: Option<crate::layout::RemoteWeights>,
     /// The whole RoPE table: `seq_len × head_size/2` (cos, sin) pairs, Q30.
     pub rope: &'a [u8],
     pub pos: usize,
@@ -188,6 +211,7 @@ pub struct LayerKv<'a> {
 /// appending this position's keys and values to `kv`. The single definition of a layer: the
 /// bytecode build runs it in the program, and the rollup's `sol_infer_layer_i8` runs it natively.
 pub fn layer_slices<M: MatMul, P: Probe>(mm: &mut M, li: &LayerIn, kv: &mut LayerKv, s: &mut Scratch, p: &mut P) {
+    assert!(li.remote.is_none(), "this layer's weights aren't at hand: only a kernel that reads them in place can run it");
     let c = li.cfg;
     let (dim, hs, kv_dim) = (c.dim, c.head_size(), c.kv_dim());
     let ll = crate::layout::Layout::new(&c).layer;

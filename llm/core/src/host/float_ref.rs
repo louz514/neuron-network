@@ -6,6 +6,8 @@ use std::vec::Vec;
 
 pub struct FloatModel<'a> {
     ck: &'a Checkpoint,
+    /// Positions the cache holds.
+    positions: usize,
     key_cache: Vec<f32>,
     value_cache: Vec<f32>,
 }
@@ -48,13 +50,28 @@ fn matmul(xout: &mut [f32], x: &[f32], w: &[f32], n: usize, d: usize) {
 
 impl<'a> FloatModel<'a> {
     pub fn new(ck: &'a Checkpoint) -> Self {
+        Self::with_positions(ck, ck.shape.seq_len)
+    }
+
+    /// A model that will be fed at most `positions` positions (at most its context): the
+    /// cache is sized for them, so a short text on a big model doesn't take the memory of a
+    /// full context. The results are the same.
+    pub fn with_positions(ck: &'a Checkpoint, positions: usize) -> Self {
         let s = ck.shape;
-        let n = s.n_layers * s.seq_len * s.kv_dim();
-        FloatModel { ck, key_cache: std::vec![0.0; n], value_cache: std::vec![0.0; n] }
+        let positions = positions.min(s.seq_len);
+        let n = s.n_layers * positions * s.kv_dim();
+        FloatModel { ck, positions, key_cache: std::vec![0.0; n], value_cache: std::vec![0.0; n] }
     }
 
     /// Logits for `token` at `pos` (positions must be fed in order from 0).
     pub fn forward(&mut self, token: u32, pos: usize) -> Vec<f32> {
+        self.forward_seeing(token, pos, &mut |_, _, _| {})
+    }
+
+    /// [`forward`](Self::forward), showing `see` the two vectors each layer reads from the
+    /// running state, right after their norms: `see(layer, 0, v)` before attention and
+    /// `see(layer, 1, v)` before the feed-forward step (`balance` measures them).
+    pub fn forward_seeing(&mut self, token: u32, pos: usize, see: &mut dyn FnMut(usize, usize, &[f32])) -> Vec<f32> {
         let w = self.ck;
         let p = w.shape;
         let (dim, hidden, hs, kv_dim) = (p.dim, p.hidden, p.head_size(), p.kv_dim());
@@ -63,11 +80,13 @@ impl<'a> FloatModel<'a> {
         let (mut xb, mut xb2) = (std::vec![0.0f32; dim], std::vec![0.0f32; dim]);
         let (mut hb, mut hb2) = (std::vec![0.0f32; hidden], std::vec![0.0f32; hidden]);
         let mut q = std::vec![0.0f32; dim];
-        let mut att = std::vec![0.0f32; p.seq_len];
+        assert!(pos < self.positions, "position {pos} is past the {} this model was made for", self.positions);
+        let mut att = std::vec![0.0f32; self.positions];
 
         for l in 0..p.n_layers {
             rmsnorm(&mut xb, &x, &w.rms_att[l * dim..(l + 1) * dim]);
-            let loff = l * p.seq_len * kv_dim;
+            see(l, 0, &xb);
+            let loff = l * self.positions * kv_dim;
             let kpos = loff + pos * kv_dim;
             matmul(&mut q, &xb, &w.wq[l * dim * dim..], dim, dim);
             {
@@ -116,6 +135,7 @@ impl<'a> FloatModel<'a> {
                 x[i] += xb2[i];
             }
             rmsnorm(&mut xb, &x, &w.rms_ffn[l * dim..(l + 1) * dim]);
+            see(l, 1, &xb);
             matmul(&mut hb, &xb, &w.w1[l * dim * hidden..], dim, hidden);
             matmul(&mut hb2, &xb, &w.w3[l * dim * hidden..], dim, hidden);
             for i in 0..hidden {

@@ -34,8 +34,8 @@ use {
     std::path::{Path, PathBuf},
 };
 
-const ON: UpgradesConfig = UpgradesConfig { post_quantum_keys: true };
-const OFF: UpgradesConfig = UpgradesConfig { post_quantum_keys: false };
+const ON: UpgradesConfig = UpgradesConfig { post_quantum_keys: true, big_models: false };
+const OFF: UpgradesConfig = UpgradesConfig { post_quantum_keys: false, big_models: false };
 const NATIVE_LOADER: &str = "NativeLoader1111111111111111111111111111111";
 
 // ----- helpers -----

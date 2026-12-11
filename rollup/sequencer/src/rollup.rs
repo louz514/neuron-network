@@ -45,6 +45,7 @@ use {
     std::{
         collections::{HashMap, HashSet, VecDeque},
         fmt,
+        num::NonZeroU32,
         sync::{Arc, LazyLock, RwLock},
         time::{Duration, Instant},
     },
@@ -67,6 +68,15 @@ pub const MAX_TX_ACCOUNT_LOCKS: usize = 64;
 pub const MAX_BLOCK_COMPUTE_UNITS: u64 = 48_000_000;
 /// Nominal block time used for the clock when no timestamp is supplied.
 pub const SLOT_MS: i64 = 400;
+/// On a chain with room for big models (`RollupConfig::big_models`), the most compute units
+/// a transaction may ask for (Solana's limit, and this chain's without big models, is
+/// 1.4M): the classifier of a model of a billion parameters or more is one unit of work
+/// that needs more.
+pub const BIG_MODELS_MAX_COMPUTE_UNITS: u32 = 3_000_000;
+/// On a chain with room for big models, the most account data a transaction may load
+/// (Solana's limit, and this chain's without big models, is 64 MiB): a layer of such a model
+/// alone is about that.
+pub const BIG_MODELS_MAX_LOADED_ACCOUNTS_BYTES: u32 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturnData {
@@ -208,6 +218,13 @@ pub struct RollupConfig {
     /// from genesis (the program's account is part of the genesis state). `None`: never,
     /// and the chain is exactly what it was before post-quantum keys existed.
     pub post_quantum_activation_slot: Option<Slot>,
+    /// Room for big models, from genesis: a model placed at genesis may keep a unit that's
+    /// too big for a 10 MiB account in an account of its own (`models::MAX_BIG_MODEL_ACCOUNT`),
+    /// which the layer syscall reads in place (`infer::LAYER_WEIGHTS_BY_ACCOUNT`); a
+    /// transaction may ask for `BIG_MODELS_MAX_COMPUTE_UNITS` and load
+    /// `BIG_MODELS_MAX_LOADED_ACCOUNTS_BYTES`; and the classifier may be as big as a layer.
+    /// `false`: the chain is exactly what it was before this existed.
+    pub big_models: bool,
 }
 
 /// Accounts transactions may not write-lock (sysvars, builtins, ...): Agave's active
@@ -223,7 +240,7 @@ pub fn reserved_account_keys() -> &'static HashSet<Pubkey> {
 /// The fee it reports doesn't count post-quantum attestations, which depend on whether they
 /// are active for the next block: `Rollup::check_transaction` and `Rollup::fee_for_message` do.
 pub fn sanitize_transaction(tx: &Transaction) -> Result<CheckedTransaction, Rejection> {
-    sanitize(tx.clone(), reserved_keys(false)).map(|s| s.checked())
+    sanitize(tx.clone(), reserved_keys(false), false).map(|s| s.checked())
 }
 
 /// Which signatures admission verifies.
@@ -251,7 +268,19 @@ pub fn verify_signatures(tx: &Transaction) -> Result<(), Rejection> {
     tx.verify().map_err(Rejection::from)
 }
 
-fn sanitize(tx: Transaction, reserved: &HashSet<Pubkey>) -> Result<Sanitized, Rejection> {
+/// What a compute-budget instruction of `tx` asks for, as written: the u32 after
+/// `discriminator` (2: compute units, 4: account data to load). Solana's parser, which has
+/// already accepted the instructions, caps both at Solana's limits.
+fn compute_budget_request(tx: &SanitizedTransaction, discriminator: u8) -> Option<u32> {
+    SVMMessage::program_instructions_iter(tx)
+        .filter(|(id, _)| compute_budget::check_id(id))
+        .find_map(|(_, ix)| match ix.data {
+            [d, a, b, c, e] if *d == discriminator => Some(u32::from_le_bytes([*a, *b, *c, *e])),
+            _ => None,
+        })
+}
+
+fn sanitize(tx: Transaction, reserved: &HashSet<Pubkey>, big_models: bool) -> Result<Sanitized, Rejection> {
     use TransactionError::*;
     let size = bincode::serialized_size(&tx).map_err(|_| SanitizeFailure)? as usize;
     if size > MAX_TRANSACTION_SIZE {
@@ -276,7 +305,17 @@ fn sanitize(tx: Transaction, reserved: &HashSet<Pubkey>) -> Result<Sanitized, Re
             format!("instruction {i} calls the upgradeable loader; deploys, upgrades and other loader-v3 instructions are disabled on the Neuron rollup (programs are deployed at genesis)"),
         ));
     }
-    let limits = process_compute_budget_instructions(SVMMessage::program_instructions_iter(&tx), &FEATURE_SET)?;
+    let mut limits = process_compute_budget_instructions(SVMMessage::program_instructions_iter(&tx), &FEATURE_SET)?;
+    if big_models {
+        // A transaction that asks for more than Solana's limits gets it, up to this chain's.
+        // One that doesn't say how much it loads may load as much as the chain allows, as on
+        // Solana.
+        if let Some(units) = compute_budget_request(&tx, 2) {
+            limits.compute_unit_limit = units.min(BIG_MODELS_MAX_COMPUTE_UNITS);
+        }
+        let loads = compute_budget_request(&tx, 4).unwrap_or(BIG_MODELS_MAX_LOADED_ACCOUNTS_BYTES).min(BIG_MODELS_MAX_LOADED_ACCOUNTS_BYTES);
+        limits.loaded_accounts_bytes = NonZeroU32::new(loads).unwrap_or(limits.loaded_accounts_bytes);
+    }
     Ok(Sanitized { tx, limits, attestations: 0, seen_marker: None })
 }
 
@@ -388,7 +427,7 @@ impl Rollup {
             0,
             0,
             Arc::downgrade(&fork_graph),
-            Some(Arc::new(infer::runtime_environment(&feature_set))),
+            Some(Arc::new(infer::runtime_environment(&feature_set, config.big_models))),
             None,
         );
         let mut rollup = Self {
@@ -583,7 +622,7 @@ impl Rollup {
             message: message.clone(),
         };
         let post_quantum = self.post_quantum_active_at(self.slot + 1);
-        let mut sanitized = sanitize(tx, reserved_keys(post_quantum)).map_err(|r| r.error)?;
+        let mut sanitized = sanitize(tx, reserved_keys(post_quantum), self.config.big_models).map_err(|r| r.error)?;
         if post_quantum {
             sanitized.attestations = pq::count_attestations(message);
         }
@@ -650,7 +689,7 @@ impl Rollup {
         block_slot: Slot,
     ) -> Result<Sanitized, Rejection> {
         let post_quantum = self.post_quantum_active_at(block_slot);
-        let mut sanitized = sanitize(tx, reserved_keys(post_quantum))?;
+        let mut sanitized = sanitize(tx, reserved_keys(post_quantum), self.config.big_models)?;
         let refused = |refusal| match refusal {
             pq::Refusal::Malformed(detail) => Rejection::with(TransactionError::SanitizeFailure, detail),
             pq::Refusal::Unattested(detail) => Rejection::with(TransactionError::SignatureFailure, detail),

@@ -278,6 +278,15 @@ impl Node {
             }
             None => {}
         }
+        match chain.genesis.upgrades.big_models {
+            Some(_) => info!("big models: part of this chain from genesis"),
+            None if options.upgrades.big_models => bail!(
+                "this chain was created without room for big models, and only a new chain can have it: it is part of \
+                 what the genesis state may hold. Start a new data dir with [upgrades] big_models = true, or take it \
+                 out of the config to carry this chain on"
+            ),
+            None => {}
+        }
         let tip = Tip { slot: chain.slot(), blockhash: chain.tip().blockhash, state_root: chain.tip().state_root };
         let (events, _) = broadcast::channel(1024);
         Ok(Node {
@@ -457,7 +466,9 @@ impl Node {
         // chain with post-quantum keys, every attestation a required key owes. A transaction
         // the block would refuse for one is refused here, with the reason, instead of
         // waiting for a block.
-        self.chain().rollup.check_presigned_transaction(&tx).map_err(SubmitError::Rejected)?;
+        // What it asks for is read here too: on a chain with big models a transaction may
+        // ask for more compute than the stateless checks know of.
+        let checked = self.chain().rollup.check_presigned_transaction(&tx).map_err(SubmitError::Rejected)?;
         let bytes = bincode::serialized_size(&tx).map(|n| n as usize).unwrap_or(usize::MAX);
         let mut mempool = self.mempool();
         if mempool.pending.contains(&signature) {

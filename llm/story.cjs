@@ -13,6 +13,11 @@
 // positions. The program checks that each Step brought what it needs and stops where it
 // didn't, so a plan that runs ahead of the chain only wastes a transaction.
 //
+// A model with a layer too big for one account (over 10 MiB) needs a chain with big models.
+// There a Step is a StepInPlace: the layer's account is in the transaction but isn't handed to
+// the program, which names it and has the chain read the weights where they are. Such a Step
+// may use 3,000,000 compute units and load 256 MiB, and says how many units it runs.
+//
 // Steps go out without waiting for each other: a window of them is always in flight, planned
 // from where the ones before will leave the session. A position's first layer reads its
 // token's embedding, which for a token still being picked isn't known yet; the embedding is
@@ -31,10 +36,19 @@ const STEP_CU = 1_400_000;
 // payer take the rest). A first layer with the whole classifier is 61.3 MiB for SmolLM2-360M.
 const MAX_LOAD = 63 << 20;
 const UNITS_PER_TX = 8;
+// On a chain with big models (neuron_sequencer::rollup): what a Step may ask for and load.
+const BIG_STEP_CU = 3_000_000;
+const BIG_MAX_LOAD = 250 << 20;
+// Compute a big model's Step keeps back for everything the chain doesn't charge as a layer or
+// the classifier (reading the accounts, the session's bookkeeping, the embedding, logs).
+// Measured for SmolLM2-1.7B: 97,000 in a Step of two layers, 113,000 when the first of them is
+// a position's first layer with every embedding block, 45,000 in a classifier's Step.
+const BIG_STEP_SPARE = 150_000;
 // Steps in flight: two blocks' worth (a block takes 48M compute units: 34 Steps), so a full
 // block is always queued while one runs. A turn that ends early leaves the rest to land and
 // do nothing, which costs well under a millisecond each.
 const WINDOW = 68;
+const BLOCK_CU = 48_000_000;
 // How often a running turn reads the session.
 const POLL_MS = 10;
 // Session header fields (offsets into the session body, after the 32-byte authority).
@@ -106,6 +120,29 @@ class ChatModel {
     this.vocab = info.vocab.map((b) => Buffer.from(b));
     // Bytes each account adds to a transaction's load.
     this.partBytes = info.parts.map((len, i) => (i === 0 ? MODEL_HEADER + 32 * (info.parts.length - 1) + len : PART_HEADER + len));
+    // A model with a unit too big for an ordinary account: its Steps are StepInPlace, on a
+    // chain with big models. `inPlace` are the parts no program can be handed.
+    this.big = !!info.big_models;
+    this.inPlace = new Set(info.in_place_parts || []);
+    this.stepCu = this.big ? BIG_STEP_CU : STEP_CU;
+    this.maxLoad = this.big ? BIG_MAX_LOAD : MAX_LOAD;
+    // Steps in flight: two blocks' worth.
+    this.window = this.big ? 2 * Math.floor(BLOCK_CU / BIG_STEP_CU) : WINDOW;
+  }
+  /** What the chain charges for layer `layer` at position `pos`, or past the last layer for
+   *  the classifier (`layer_cost`, `classify_cost` and `repeat_cost` in
+   *  rollup/sequencer/src/infer.rs; the repetition penalty is counted over its longest window,
+   *  256 tokens). */
+  unitCu(pos, layer, generating) {
+    const { dim, hidden, n_heads: heads, n_kv_heads: kvHeads, n_layers: nLayers } = this.info;
+    const head = dim / heads;
+    const vocab = this.vocab.length;
+    if (layer < nLayers) {
+      const macs = dim * (2 * dim + 2 * kvHeads * head) + 3 * dim * hidden + heads * (pos + 1) * (2 * head + 16) + (dim + hidden) * 64;
+      return 100 + Math.ceil(macs / 64);
+    }
+    if (!generating) return 0;
+    return 100 + Math.ceil((dim * vocab + vocab * 16) / 64) + Math.ceil((256 * 256 + vocab) / 64);
   }
   /** The model parts (1..) a unit reads: layer `layer`, or past the last layer the classifier
    *  when the position's next token is generated; `tok` is the position's token, null when
@@ -230,10 +267,16 @@ class StorySession {
 
   /**
    * The next Step from `at` ({ pos, layer }: where the Steps sent so far leave the session),
-   * moving `at` past its units. It brings the parts its units read (at most MAX_LOAD bytes in
-   * all) and ends after a unit that picks a token. `at.end` is set when the session will be
-   * done after it: its token limit, or a full context (an end token can't be foreseen).
-   * `st` is the session as last read: its prompt, and the tokens picked so far.
+   * moving `at` past its units. It brings the parts its units read (at most the model's
+   * `maxLoad` bytes in all) and ends after a unit that picks a token. `at.end` is set when the
+   * session will be done after it: its token limit, or a full context (an end token can't be
+   * foreseen). `st` is the session as last read: its prompt, and the tokens picked so far.
+   *
+   * A big model's Step is bounded by compute before bytes (one of its layers is over a
+   * million units), so its plan counts that too, the way the program will: a unit after the
+   * first runs only with a quarter more compute left than the dearest unit so far took. The
+   * plan keeps to what surely fits and the Step says how many units it runs, so the chain
+   * does exactly what was planned.
    */
   planStep(at, st) {
     const m = this.model;
@@ -242,6 +285,8 @@ class StorySession {
     const kv = new Set();
     let bytes = SESSION_PREFIX + m.info.head_len + m.partBytes[0];
     let units = 0;
+    let cuLeft = m.stepCu - BIG_STEP_SPARE;
+    let dearest = 0;
     while (units < UNITS_PER_TX) {
       const { pos, layer } = at;
       const generating = layer >= nLayers && pos + 1 >= st.nPrompt;
@@ -249,7 +294,13 @@ class StorySession {
       const needParts = m.unitParts(layer, generating, tok).filter((i) => !parts.has(i));
       const needKv = layer < nLayers && !kv.has(Math.floor(layer / pl)) ? [Math.floor(layer / pl)] : [];
       const more = needParts.reduce((a, i) => a + m.partBytes[i], 0) + needKv.reduce((a, j) => a + KV_PART_HEADER + kvLens[j], 0);
-      if (bytes + more > MAX_LOAD) break;
+      if (bytes + more > m.maxLoad) break;
+      if (m.big) {
+        const cu = m.unitCu(pos, layer, generating);
+        if (units && cuLeft < Math.max(cu, dearest + Math.ceil(dearest / 4))) break;
+        cuLeft -= cu;
+        dearest = Math.max(dearest, cu);
+      }
       needParts.forEach((i) => parts.add(i));
       needKv.forEach((j) => kv.add(j));
       bytes += more;
@@ -267,19 +318,30 @@ class StorySession {
       }
     }
     if (!units) throw new Error("a unit doesn't fit in one transaction");
-    return { parts: [...parts], kv: [...kv] };
+    return { parts: [...parts], kv: [...kv], units };
   }
 
   stepTx(t, blockhash) {
+    const m = this.model;
+    const readOnly = (i) => ({ pubkey: m.parts[i - 1], isSigner: false, isWritable: false });
     const keys = [
       { pubkey: this.session, isSigner: false, isWritable: true },
-      { pubkey: this.model.address, isSigner: false, isWritable: false },
-      ...t.parts.map((i) => ({ pubkey: this.model.parts[i - 1], isSigner: false, isWritable: false })),
+      { pubkey: m.address, isSigner: false, isWritable: false },
+      ...t.parts.filter((i) => !m.inPlace.has(i)).map(readOnly),
       ...t.kv.map((j) => ({ pubkey: this.kv[j], isSigner: false, isWritable: true })),
     ];
     this.nonce += 1;
-    const ixs = [ComputeBudgetProgram.setComputeUnitLimit({ units: STEP_CU }), ComputeBudgetProgram.requestHeapFrame({ bytes: 256 * 1024 }), this.llm.ix(4, Buffer.concat([u16(0xffff), u32(0), u32(this.nonce)]), keys)];
-    return this.llm.build(ixs, [], blockhash, this.llm.stepPayer);
+    const limit = ComputeBudgetProgram.setComputeUnitLimit({ units: m.stepCu });
+    const heap = ComputeBudgetProgram.requestHeapFrame({ bytes: 256 * 1024 });
+    if (!m.big) return this.llm.build([limit, heap, this.llm.ix(4, Buffer.concat([u16(0xffff), u32(0), u32(this.nonce)]), keys)], [], blockhash, this.llm.stepPayer);
+    // StepInPlace. The parts read in place have to be among the transaction's accounts without
+    // being the program's: an account over 10 MiB can't be handed to a program at all. An
+    // instruction has to name them for them to be in the transaction, and the compute-budget
+    // one can: the chain reads its numbers and never runs it with accounts.
+    const inPlace = t.parts.filter((i) => m.inPlace.has(i));
+    limit.keys.push(...inPlace.map(readOnly));
+    const body = Buffer.concat([u16(t.units), u32(0), Buffer.from([inPlace.length, ...inPlace]), u32(this.nonce)]);
+    return this.llm.build([limit, heap, this.llm.ix(11, body, keys)], [], blockhash, this.llm.stepPayer);
   }
 
   /** Sends `txs` in one JSON-RPC batch, in order (the node queues them as they come, and takes
@@ -295,7 +357,7 @@ class StorySession {
 
   /**
    * Runs Steps until the turn is over (the model ended it, or it reached its limit), keeping
-   * WINDOW of them in flight. `onTokens(tokens)` hears each new token as it lands, and
+   * a window of them in flight. `onTokens(tokens)` hears each new token as it lands, and
    * `onProgress({ sent, writing })` hears how many Steps have gone out and whether the model has
    * moved on from reading the prompt to writing, each time the session is read. Returns the
    * turn's tokens, how many Steps were sent, how often the plan had to start again from the
@@ -336,13 +398,13 @@ class StorySession {
     };
     while (st.done === DONE.running) {
       if (Date.now() - t0 > timeoutMs) throw new Error("story: the turn timed out");
-      if (flight.length < WINDOW && !at.end) {
+      if (flight.length < this.model.window && !at.end) {
         if (Date.now() - blockhashAt > 1000) {
           ({ blockhash } = await conn.getLatestBlockhash("processed"));
           blockhashAt = Date.now();
         }
         const txs = [];
-        while (flight.length < WINDOW && !at.end) {
+        while (flight.length < this.model.window && !at.end) {
           txs.push(this.stepTx(this.planStep(at, st), blockhash));
           flight.push({ pos: at.pos, layer: at.layer });
         }

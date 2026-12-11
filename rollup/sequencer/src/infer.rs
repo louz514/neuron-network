@@ -24,6 +24,13 @@
 //! Integer math on the CPU is bit-exact, so every node that re-executes a block
 //! gets identical bytes: deterministic by construction. `k` is capped so no
 //! accumulator can overflow, so results are exact, not wrapped.
+//!
+//! On a chain with room for big models (`RollupConfig::big_models`) there is more: a layer's
+//! weights can be read in place from one of the transaction's accounts instead of from the
+//! program's memory (`LAYER_WEIGHTS_BY_ACCOUNT`), `sol_infer_account_read` lets a program read a
+//! few bytes of such an account, and the classifier may be as big as a layer. A layer of a
+//! model of a billion parameters or more is bigger than any account Solana's loader will hand
+//! a program (10 MiB), and reading it where it is also saves copying it into the VM.
 
 use {
     agave_syscalls::create_program_runtime_environment_v1,
@@ -32,7 +39,9 @@ use {
         layout::{Config, Layout, MatView},
         matmul::Reference,
     },
+    solana_account::ReadableAccount,
     solana_program_runtime::{execution_budget::SVMTransactionExecutionBudget, invoke_context::InvokeContext},
+    solana_pubkey::Pubkey,
     solana_sbpf::{
         declare_builtin_function,
         memory_region::{AccessType, MemoryMapping},
@@ -45,6 +54,7 @@ pub const SOL_INFER_MATMUL_I8: &str = "sol_infer_matmul_i8";
 pub const SOL_INFER_ATTN_I8: &str = "sol_infer_attn_i8";
 pub const SOL_INFER_CLASSIFY_I8: &str = "sol_infer_classify_i8";
 pub const SOL_INFER_LAYER_I8: &str = "sol_infer_layer_i8";
+pub const SOL_INFER_ACCOUNT_READ: &str = "sol_infer_account_read";
 
 /// Fixed cost per call (argument checks, memory translation).
 pub const INFER_BASE_CU: u64 = 100;
@@ -59,8 +69,27 @@ pub const MAX_K: u32 = 131_071;
 /// writable VM memory anyway, so this only bounds what a call can ask for.
 pub const MAX_OUTPUT_BYTES: u64 = 10 * 1024 * 1024;
 
+/// `sol_infer_layer_i8` flag, on a chain with big models: the weights are read in place from
+/// one of the transaction's accounts, which the calling program must own. `w` then points to
+/// `LAYER_WEIGHTS_REF_LEN` bytes: the account's address (32) and a u64 offset into its data,
+/// where the layer's region starts.
+pub const LAYER_WEIGHTS_BY_ACCOUNT: u32 = 1;
+pub const LAYER_WEIGHTS_REF_LEN: u64 = 40;
+/// On a chain with big models, the classifier's largest dim·vocab: what a layer may ask for.
+pub const MAX_CLASSIFY_MACS_BIG: u64 = 1 << 28;
+/// Most bytes one `sol_infer_account_read` copies (it is for headers, not for weights).
+pub const MAX_ACCOUNT_READ: u64 = 1024;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum InferError {
+    #[error("sol_infer: the account {0} isn't in this transaction")]
+    NoSuchAccount(String),
+    #[error("sol_infer: the account {0} isn't owned by the calling program")]
+    NotOwned(String),
+    #[error("sol_infer: {len} bytes at offset {offset} are outside the account's {have} bytes")]
+    OutOfAccount { offset: u64, len: u64, have: u64 },
+    #[error("sol_infer_account_read: {0} bytes exceeds the per-call maximum of {MAX_ACCOUNT_READ}")]
+    ReadTooLarge(u64),
     #[error("sol_infer: matmul dimensions must be non-zero")]
     ZeroDimension,
     #[error("sol_infer: inner dimension {0} exceeds {MAX_K}; accumulators could overflow")]
@@ -73,7 +102,7 @@ pub enum InferError {
     UnsupportedFlags(u64),
     #[error("sol_infer_attn: head size {hs}, {ms} cache positions, {t_len} attended: need 1 <= hs <= 64, 1 <= t_len <= ms <= 4096")]
     BadAttention { hs: u32, ms: u32, t_len: u32 },
-    #[error("sol_infer_classify: dim {dim}, vocab {vocab}, min_p {min_p}, flags {flags:#x}: need 1 <= dim <= 4096, 2 <= vocab <= 65535, dim·vocab <= {MAX_MACS}, min_p <= 65536, flags 0")]
+    #[error("sol_infer_classify: dim {dim}, vocab {vocab}, min_p {min_p}, flags {flags:#x}: need 1 <= dim <= 4096, 2 <= vocab <= 65535, dim·vocab <= {MAX_MACS} ({MAX_CLASSIFY_MACS_BIG} on a chain with big models), min_p <= 65536, flags 0")]
     BadClassify { dim: u32, vocab: u32, min_p: u32, flags: u64 },
     #[error("sol_infer_layer: dim {dim}, hidden {hidden}, heads {heads}/{kv_heads}, position {pos} of {max_seq} (context {seq_len}): not a layer the Neuron LLM can run, or flags set")]
     BadLayer { dim: u32, hidden: u32, heads: u32, kv_heads: u32, seq_len: u32, pos: u32, max_seq: u32 },
@@ -389,12 +418,17 @@ impl ClassifyArgs {
     /// min_p above 1.0 could leave no token with any weight (the pick divides by the total),
     /// so it's refused, as StartSession refuses it.
     pub fn check(&self) -> Result<(), InferError> {
+        self.check_within(MAX_MACS)
+    }
+
+    /// [`ClassifyArgs::check`] with the classifier's largest dim·vocab given.
+    pub fn check_within(&self, max_macs: u64) -> Result<(), InferError> {
         let ok = self.flags & !CLASSIFY_REPEAT == 0
             && self.n_recent as usize <= neuron_llm_core::forward::MAX_REPEAT_WINDOW
             && self.reserved as usize <= neuron_llm_core::layout::MAX_EMB_BLOCKS
             && (1..=MAX_CLASSIFY_DIM).contains(&self.dim)
             && (2..=MAX_CLASSIFY_VOCAB).contains(&self.vocab)
-            && self.dim as u64 * self.vocab as u64 <= MAX_MACS
+            && self.dim as u64 * self.vocab as u64 <= max_macs
             && self.min_p_q16 <= 1 << 16;
         if ok {
             Ok(())
@@ -430,11 +464,34 @@ declare_builtin_function!(
         _arg5: u64,
         memory_mapping: &mut MemoryMapping,
     ) -> Result<u64, SyscallError> {
+        infer_classify(invoke_context, args_addr, memory_mapping, MAX_MACS)
+    }
+);
+
+declare_builtin_function!(
+    /// [`SyscallInferClassifyI8`] on a chain with big models: the classifier may be as big as
+    /// a layer.
+    SyscallInferClassifyI8Big,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        args_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        infer_classify(invoke_context, args_addr, memory_mapping, MAX_CLASSIFY_MACS_BIG)
+    }
+);
+
+fn infer_classify(invoke_context: &mut InvokeContext, args_addr: u64, memory_mapping: &mut MemoryMapping, max_macs: u64) -> Result<u64, SyscallError> {
+    {
         let mut a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN)?);
         if a.flags & CLASSIFY_REPEAT != 0 {
             a = ClassifyArgs::parse(&read_vm(memory_mapping, args_addr, CLASSIFY_ARGS_LEN_REPEAT)?);
         }
-        a.check()?;
+        a.check_within(max_macs)?;
         // Charge before doing the work.
         invoke_context.consume_checked(classify_cost(a.dim, a.vocab) + repeat_cost(a.vocab, a.n_recent))?;
 
@@ -481,7 +538,7 @@ declare_builtin_function!(
         }
         Ok(0)
     }
-);
+}
 
 // ---- sol_infer_layer_i8 ------------------------------------------------------------
 //
@@ -494,10 +551,14 @@ declare_builtin_function!(
 //   x, w, rope, kt, vc, ks, kam, va             eight u64 VM addresses
 //   dim, hidden, n_heads, n_kv_heads, seq_len   u32
 //   attn_mult                                   i32
-//   pos, max_seq, flags, reserved               u32 (flags and reserved 0)
+//   pos, max_seq, flags, reserved               u32 (reserved 0; flags 0, or on a chain with
+//                                               big models LAYER_WEIGHTS_BY_ACCOUNT)
 //
 //   x     dim i32, the residual (read, and written back)
-//   w     the layer's region of the model blob (Layout::layer_stride bytes)
+//   w     the layer's region of the model blob (Layout::layer_stride bytes); with
+//         LAYER_WEIGHTS_BY_ACCOUNT, 40 bytes instead: the address of one of the transaction's
+//         accounts (owned by the calling program) and a u64 offset into its data, where the
+//         region is read in place
 //   rope  seq_len × head_size/2 (cos, sin) i32 pairs
 //   kt, vc   n_kv_heads × max_seq × head_size int8 (keys transposed per slot, values by row)
 //   ks, kam, va   n_kv_heads × max_seq i32
@@ -550,6 +611,12 @@ impl LayerArgs {
 
     /// The layer's config (the fields a layer reads), if it's one the core can run.
     pub fn config(&self) -> Result<Config, InferError> {
+        self.config_on(false)
+    }
+
+    /// [`LayerArgs::config`] on a chain with or without big models: with them, the weights
+    /// may be read from an account (`LAYER_WEIGHTS_BY_ACCOUNT`).
+    pub fn config_on(&self, big_models: bool) -> Result<Config, InferError> {
         let cfg = Config {
             dim: self.dim as usize,
             hidden: self.hidden as usize,
@@ -563,7 +630,7 @@ impl LayerArgs {
             eos: 0,
             emb_block_cols: 0,
         };
-        let ok = self.flags == 0
+        let ok = (self.flags == 0 || (big_models && self.flags == LAYER_WEIGHTS_BY_ACCOUNT))
             && self.reserved == 0
             && cfg.validate().is_ok()
             && self.max_seq >= 1
@@ -599,8 +666,36 @@ declare_builtin_function!(
         _arg5: u64,
         memory_mapping: &mut MemoryMapping,
     ) -> Result<u64, SyscallError> {
+        infer_layer(invoke_context, args_addr, memory_mapping, false)
+    }
+);
+
+declare_builtin_function!(
+    /// [`SyscallInferLayerI8`] on a chain with big models: the weights may be read in place
+    /// from one of the transaction's accounts.
+    SyscallInferLayerI8Big,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        args_addr: u64,
+        _arg2: u64,
+        _arg3: u64,
+        _arg4: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        infer_layer(invoke_context, args_addr, memory_mapping, true)
+    }
+);
+
+/// The calling program's address.
+fn caller(invoke_context: &InvokeContext) -> Result<Pubkey, SyscallError> {
+    Ok(*invoke_context.transaction_context.get_current_instruction_context()?.get_program_key()?)
+}
+
+fn infer_layer(invoke_context: &mut InvokeContext, args_addr: u64, memory_mapping: &mut MemoryMapping, big_models: bool) -> Result<u64, SyscallError> {
+    {
         let a = LayerArgs::parse(&read_vm(memory_mapping, args_addr, LAYER_ARGS_LEN)?);
-        let cfg = a.config()?;
+        let cfg = a.config_on(big_models)?;
         // Charge before doing the work.
         invoke_context.consume_checked(layer_cost(&cfg, a.pos))?;
 
@@ -620,16 +715,39 @@ declare_builtin_function!(
         let copy = |h: u64, len: u64| unsafe { std::slice::from_raw_parts(h as *const u8, len as usize) }.to_vec();
         let (mut kt, mut vc, mut ks, mut kam, mut va) = (copy(kt_h, kvb), copy(vc_h, kvb), copy(ks_h, kvs), copy(kam_h, kvs), copy(va_h, kvs));
         let x: Vec<i32> = copy(x_host, dim * 4).chunks_exact(4).map(|c| i32::from_le_bytes(c.try_into().unwrap())).collect();
-        let wl = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, w_a, stride))?;
         let rl = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, rope_a, rope_len))?;
-        // SAFETY: as above, for readable ranges; nothing writes VM memory while these live.
-        let (w, rope) = unsafe { (std::slice::from_raw_parts(wl as *const u8, stride as usize), std::slice::from_raw_parts(rl as *const u8, rope_len as usize)) };
+        // SAFETY: as above, for a readable range; nothing writes VM memory while it lives.
+        let rope = unsafe { std::slice::from_raw_parts(rl as *const u8, rope_len as usize) };
+        // The weights: in VM memory, or in one of the transaction's accounts, where they are
+        // read in place. The account stays borrowed until the layer is done; a program's own
+        // accounts aren't borrowed while it runs (it works on copies in VM memory), and
+        // nothing here writes an account.
+        let accounts = std::rc::Rc::clone(invoke_context.transaction_context.accounts());
+        let held;
+        let w: &[u8] = if a.flags & LAYER_WEIGHTS_BY_ACCOUNT != 0 {
+            let r = read_vm(memory_mapping, w_a, LAYER_WEIGHTS_REF_LEN)?;
+            let key = Pubkey::new_from_array(r[..32].try_into().expect("32 bytes"));
+            let offset = u64::from_le_bytes(r[32..40].try_into().expect("8 bytes"));
+            let program = caller(invoke_context)?;
+            let index = invoke_context.transaction_context.find_index_of_account(&key).ok_or_else(|| InferError::NoSuchAccount(key.to_string()))?;
+            held = accounts.try_borrow(index)?;
+            if held.owner() != &program {
+                return Err(InferError::NotOwned(key.to_string()).into());
+            }
+            let data = held.data();
+            let end = offset.checked_add(stride).filter(|&e| e <= data.len() as u64).ok_or(InferError::OutOfAccount { offset, len: stride, have: data.len() as u64 })?;
+            &data[offset as usize..end as usize]
+        } else {
+            let wl = Result::<u64, _>::from(memory_mapping.map(AccessType::Load, w_a, stride))?;
+            // SAFETY: as above, for a readable range; nothing writes VM memory while it lives.
+            unsafe { std::slice::from_raw_parts(wl as *const u8, stride as usize) }
+        };
 
         let (ni, nb) = Scratch::sizes(&cfg, a.max_seq as usize);
         let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
         let mut s = Scratch::new(&cfg, a.max_seq as usize, &mut i32s, &mut i8s);
         s.x.copy_from_slice(&x);
-        let li = LayerIn { cfg, w, rope, pos: a.pos as usize, max_seq: a.max_seq as usize };
+        let li = LayerIn { cfg, w, remote: None, rope, pos: a.pos as usize, max_seq: a.max_seq as usize };
         let mut kv = LayerKv { kt: &mut kt, vc: &mut vc, ks: &mut ks, kam: &mut kam, va: &mut va };
         layer_slices(&mut Reference, &li, &mut kv, &mut s, &mut ());
 
@@ -658,10 +776,71 @@ declare_builtin_function!(
         }
         Ok(0)
     }
+}
+
+// ---- sol_infer_account_read --------------------------------------------------------
+//
+// On a chain with big models. A program's own accounts reach it as copies in VM memory, and
+// Solana's loader refuses to hand it one over 10 MiB, so a big model's layers are in the
+// transaction without being the program's instruction accounts. This lets the program read a
+// few bytes of such an account (its header, to see which part of which model it is) before it
+// asks `sol_infer_layer_i8` to run a layer from it.
+//
+//   sol_infer_account_read(key, offset, dst, len) -> 0, or 1 if the account isn't in the
+//   transaction (nothing is written)
+//     key     32 bytes in VM memory: the account's address
+//     offset  where in the account's data to read
+//     dst     `len` writable bytes in VM memory (at most MAX_ACCOUNT_READ)
+//
+// The account must be owned by the calling program: it reads its own state, nothing else's.
+
+pub fn account_read_cost(len: u64) -> u64 {
+    INFER_BASE_CU + len.div_ceil(MACS_PER_CU)
+}
+
+declare_builtin_function!(
+    /// Reads bytes of one of the transaction's accounts; see the layout above.
+    SyscallInferAccountRead,
+    fn rust(
+        invoke_context: &mut InvokeContext,
+        key_addr: u64,
+        offset: u64,
+        dst_addr: u64,
+        len: u64,
+        _arg5: u64,
+        memory_mapping: &mut MemoryMapping,
+    ) -> Result<u64, SyscallError> {
+        if len > MAX_ACCOUNT_READ {
+            return Err(InferError::ReadTooLarge(len).into());
+        }
+        // Charge before doing the work.
+        invoke_context.consume_checked(account_read_cost(len))?;
+        let key = Pubkey::new_from_array(read_vm(memory_mapping, key_addr, 32)?.try_into().expect("32 bytes"));
+        // Map the output first: a call whose output isn't writable VM memory fails here.
+        let dst_host = if len == 0 { 0 } else { Result::<u64, _>::from(memory_mapping.map(AccessType::Store, dst_addr, len))? };
+        let program = caller(invoke_context)?;
+        let Some(index) = invoke_context.transaction_context.find_index_of_account(&key) else {
+            return Ok(1);
+        };
+        let accounts = std::rc::Rc::clone(invoke_context.transaction_context.accounts());
+        let account = accounts.try_borrow(index)?;
+        if account.owner() != &program {
+            return Err(InferError::NotOwned(key.to_string()).into());
+        }
+        let data = account.data();
+        let end = offset.checked_add(len).filter(|&e| e <= data.len() as u64).ok_or(InferError::OutOfAccount { offset, len, have: data.len() as u64 })?;
+        if len > 0 {
+            // SAFETY: `map` checked that [dst, dst+len) is writable VM memory and returned its
+            // host address; the source is the account's own buffer, which can't be VM memory.
+            unsafe { std::ptr::copy_nonoverlapping(data[offset as usize..end as usize].as_ptr(), dst_host as *mut u8, len as usize) };
+        }
+        Ok(0)
+    }
 );
 
-/// The standard Solana syscall set for this feature set, plus Neuron's `sol_infer` syscalls.
-pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<InvokeContext<'static>> {
+/// The standard Solana syscall set for this feature set, plus Neuron's `sol_infer` syscalls:
+/// with `big_models`, the ones a chain with room for big models has (see the module docs).
+pub fn runtime_environment(feature_set: &SVMFeatureSet, big_models: bool) -> BuiltinProgram<InvokeContext<'static>> {
     let budget = SVMTransactionExecutionBudget::new_with_defaults(feature_set.raise_cpi_nesting_limit_to_8);
     let mut env = create_program_runtime_environment_v1(feature_set, &budget, false, false)
         .expect("standard syscalls register");
@@ -669,10 +848,19 @@ pub fn runtime_environment(feature_set: &SVMFeatureSet) -> BuiltinProgram<Invoke
         .expect("sol_infer_matmul_i8 registers");
     env.register_function(SOL_INFER_ATTN_I8, SyscallInferAttnI8::vm)
         .expect("sol_infer_attn_i8 registers");
-    env.register_function(SOL_INFER_CLASSIFY_I8, SyscallInferClassifyI8::vm)
-        .expect("sol_infer_classify_i8 registers");
-    env.register_function(SOL_INFER_LAYER_I8, SyscallInferLayerI8::vm)
-        .expect("sol_infer_layer_i8 registers");
+    if big_models {
+        env.register_function(SOL_INFER_CLASSIFY_I8, SyscallInferClassifyI8Big::vm)
+            .expect("sol_infer_classify_i8 registers");
+        env.register_function(SOL_INFER_LAYER_I8, SyscallInferLayerI8Big::vm)
+            .expect("sol_infer_layer_i8 registers");
+        env.register_function(SOL_INFER_ACCOUNT_READ, SyscallInferAccountRead::vm)
+            .expect("sol_infer_account_read registers");
+    } else {
+        env.register_function(SOL_INFER_CLASSIFY_I8, SyscallInferClassifyI8::vm)
+            .expect("sol_infer_classify_i8 registers");
+        env.register_function(SOL_INFER_LAYER_I8, SyscallInferLayerI8::vm)
+            .expect("sol_infer_layer_i8 registers");
+    }
     env
 }
 

@@ -8,7 +8,7 @@
 
 use {
     neuron_llm_core::{
-        host::convert::genesis_part_lens,
+        host::convert::{genesis_part_lens, genesis_part_lens_big, MAX_BIG_ACCOUNT},
         layout::{Model, MAX_PARTS},
     },
     sha2::{Digest, Sha256},
@@ -21,6 +21,11 @@ pub const MODEL_HEADER: usize = 96;
 pub const PART_HEADER: usize = 48;
 /// The largest account (Solana's 10 MiB).
 pub const MAX_ACCOUNT: usize = 10 * 1024 * 1024;
+/// On a chain with room for big models (`RollupConfig::big_models`), the largest account that
+/// holds one unit of a model placed at genesis. Solana's loader refuses to hand a program an
+/// account over 10 MiB, so no program ever sees one of these as its own account: the layer
+/// syscall reads it in place from the transaction's accounts.
+pub const MAX_BIG_MODEL_ACCOUNT: usize = MAX_BIG_ACCOUNT;
 /// SealModel hashes the blob this many bytes at a time.
 pub const SEAL_CHUNK: usize = 1 << 20;
 /// SealModel checks the vocabulary this many tokens at a time.
@@ -34,9 +39,14 @@ pub fn part_address(model: &Pubkey, i: usize, program: &Pubkey) -> Pubkey {
 }
 
 /// How a blob is stored: in the model account if it fits, otherwise cut between whole units
-/// (`part_lens_by_region`), each big unit in its own account.
-pub fn part_lens(blob: &[u8]) -> Result<Vec<usize>, String> {
-    genesis_part_lens(blob)
+/// (`part_lens_by_region`), each big unit in its own account. With `big_models`, a unit too
+/// big for a 10 MiB account gets a bigger one of its own; without, such a model is refused.
+pub fn part_lens(blob: &[u8], big_models: bool) -> Result<Vec<usize>, String> {
+    if big_models {
+        genesis_part_lens_big(blob)
+    } else {
+        genesis_part_lens(blob).map_err(|e| format!("{e} (a model with a unit over 10 MiB needs a chain with big models: [upgrades] big_models = true)"))
+    }
 }
 
 /// A finalized model's fingerprint: the SHA-256 of the blob in one part; in several,
@@ -58,7 +68,7 @@ pub fn fingerprint(blob: &[u8], n_parts: usize) -> [u8; 32] {
 /// The accounts of `blob` as a finalized model at `model`, owned by `program`, cut into parts
 /// of `lens` bytes. Checked as FinalizeModel and SealModel check an upload: the blob parses, its
 /// length is exact, its vocabulary is well formed and no region crosses a part.
-pub fn model_accounts(program: &Pubkey, model: &Pubkey, authority: &Pubkey, blob: &[u8], lens: &[usize]) -> Result<Vec<(Pubkey, AccountSharedData)>, String> {
+pub fn model_accounts(program: &Pubkey, model: &Pubkey, authority: &Pubkey, blob: &[u8], lens: &[usize], big_models: bool) -> Result<Vec<(Pubkey, AccountSharedData)>, String> {
     let n = lens.len();
     if n == 0 || n > MAX_PARTS || lens.iter().sum::<usize>() != blob.len() {
         return Err(format!("{n} parts of {} bytes in all for a {}-byte blob", lens.iter().sum::<usize>(), blob.len()));
@@ -76,9 +86,11 @@ pub fn model_accounts(program: &Pubkey, model: &Pubkey, authority: &Pubkey, blob
     m.check_vocab(0, m.cfg.vocab + 1).map_err(|e| format!("vocabulary: {e:?}"))?;
     m.check_regions().map_err(|e| format!("a region crosses a part: {e:?}"))?;
 
-    let account = |data: Vec<u8>| -> Result<AccountSharedData, String> {
-        if data.len() > MAX_ACCOUNT {
-            return Err(format!("an account of {} bytes; at most {MAX_ACCOUNT}", data.len()));
+    // The model's own account is always one a program can be handed.
+    let account = |data: Vec<u8>, is_part: bool| -> Result<AccountSharedData, String> {
+        let max = if is_part && big_models { MAX_BIG_MODEL_ACCOUNT } else { MAX_ACCOUNT };
+        if data.len() > max {
+            return Err(format!("an account of {} bytes; at most {max}", data.len()));
         }
         let mut a = AccountSharedData::new(Rent::default().minimum_balance(data.len()), data.len(), program);
         a.data_as_mut_slice().copy_from_slice(&data);
@@ -100,7 +112,7 @@ pub fn model_accounts(program: &Pubkey, model: &Pubkey, authority: &Pubkey, blob
         head[MODEL_HEADER + 32 * i..MODEL_HEADER + 32 * (i + 1)].copy_from_slice(k.as_ref());
     }
     head.extend_from_slice(slices[0]);
-    let mut out = vec![(*model, account(head)?)];
+    let mut out = vec![(*model, account(head, false)?)];
     let mut start = lens[0];
     for (i, (key, bytes)) in parts.iter().zip(&slices[1..]).enumerate() {
         let mut d = vec![0u8; PART_HEADER];
@@ -110,7 +122,7 @@ pub fn model_accounts(program: &Pubkey, model: &Pubkey, authority: &Pubkey, blob
         d[12..16].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
         d[16..48].copy_from_slice(model.as_ref());
         d.extend_from_slice(bytes);
-        out.push((*key, account(d)?));
+        out.push((*key, account(d, true)?));
         start += bytes.len();
     }
     Ok(out)

@@ -123,6 +123,44 @@ Known limits, not yet addressed: account scans are O(all accounts) per call (no 
 - `fixtures/spl_token.so`, `fixtures/spl_associated_token_account.so`: dumped from mainnet (`solana program dump`). sha256 `8190d3f7…a697` and `6804554e…374d`.
 - `programs/infer_demo` is its own workspace, resolved for the Rust 1.84 SBF toolchain. Mainnet would reject it at deploy time, because `sol_infer_matmul_i8` only exists here.
 
+## Big models
+
+A chain can be created with room for models of a billion parameters or more. It is off by default, and a chain that already exists can't take it on, because it changes what the genesis state may hold:
+
+```toml
+[upgrades]
+big_models = true
+```
+
+It takes a rule of its own because one layer of SmolLM2-1.7B is 67.3 MB, and the layer call reads a layer's weights in one piece. Solana's runtime (`solana-program-runtime` 3.0.13 here) never hands a program an account over 10 MiB, and a transaction on Solana may ask for 1.4M compute units and load 64 MiB of accounts. With `big_models`:
+
+| | A chain without it | With `big_models` |
+|---|---|---|
+| A model's unit (a layer, a classifier block) placed at genesis | at most 10 MiB | a unit over 10 MiB gets an account of its own, at most 128 MiB. The rest of the model is cut as before |
+| Compute units one transaction may ask for | 1,400,000 | 3,000,000 |
+| Account data one transaction may load | 64 MiB | 256 MiB |
+| `sol_infer_layer_i8` | weights in the program's memory | flag bit 0 (`LAYER_WEIGHTS_BY_ACCOUNT`): the weights are read where they lie, in one of the transaction's accounts, and never copied into the VM |
+| `sol_infer_classify_i8` | at most 2^26 multiply-adds | at most 2^28, as for a layer |
+| `sol_infer_account_read(key, offset, dst, len)` | not there | copies at most 1,024 bytes of one of the transaction's accounts: enough for a program to check a part's header |
+
+The block's budget stays 48M requested compute units, and a transaction still names at most 38 accounts.
+
+The program's side is instruction `11`, StepInPlace (`programs/neuron_llm`, the rollup build). The layers it will read are in the transaction without being among the instruction's accounts: a client names them on the Compute Budget instruction, which ignores its accounts. The program reads each one's header with `sol_infer_account_read`, checks it against the model's own table of parts, and passes its address to the layer call. A part that isn't the model's is refused (`sequencer/tests/llm.rs`, `llm_in_place_parts_are_checked`).
+
+Measured with SmolLM2-1.7B-Instruct on a local chain (an M4 Pro laptop, `node llm/story-check.cjs --model smollm2-1.7b-instruct`):
+
+| | |
+|---|---|
+| The model at genesis | 1.72 GB in 38 accounts. 24 of them are one layer each, 67.3 MB, read in place |
+| Starting the node with it | 22 to 26 seconds |
+| Transactions per position | 13: twelve with two layers each, one for the classifier |
+| A transaction with two layers | 2.22M compute units at the start of a text, 2.49M at position 1,828 of the 2,048 the model can hold |
+| The classifier's transaction | 1.63M compute units |
+| Speed | about 5.5 positions a second, 16 transactions to a block |
+| A long text | a prompt of 1,816 tokens and 12 new ones: 21,936 transactions in 351 seconds, none failed, and the reply the same as the host's token for token |
+
+Two chains created from the same accounts have the same genesis hash whether or not `big_models` is set. The setting is recorded in `genesis.json`, not in the hash. A genesis that holds a big model can only be made with it.
+
 ## Tests
 
 - **Basics:** transfers and fees; rejects replays, stale blockhashes and forged signatures; failed transactions pay only the fee; the clock never goes backwards; two sequencers fed the same inputs produce identical blockhashes and state roots.
@@ -150,5 +188,5 @@ Known limits, not yet addressed: account scans are O(all accounts) per call (no 
 1. **Fraud proofs:** `replay` re-executes from genesis today; next is proving a single disputed block against a posted state root. The bridge is built ([`neuron_bridge`](../programs/neuron_bridge/README.md)), so this is what makes its withdrawals trustless rather than trusted-sequencer.
 2. **Bridge follow-ups:** a proof buffer for rollups past 262,144 accounts (proofs deeper than 18 levels don't fit one transaction), and closing relayed `Deposit` records and old claims to return rent.
 3. **RPC gaps:** versioned (v0) transactions and address lookup tables, parsed (jsonParsed) account and instruction data, memo parsing in getSignaturesForAddress, token balances in transaction meta, and history beyond what's in memory (pruned slots are only in the block log and its archives).
-4. **More `sol_infer`:** whole layers and the classifier run natively (`sol_infer_layer_i8`, `sol_infer_classify_i8`), and SmolLM2-360M-Instruct runs on them; next a model in the billions (Tier 2), then the GPU path (Tier 3).
+4. **More `sol_infer`:** whole layers and the classifier run natively (`sol_infer_layer_i8`, `sol_infer_classify_i8`), and SmolLM2-360M-Instruct runs on them. SmolLM2-1.7B-Instruct runs on a local chain with `big_models` (above); the live chain doesn't have it. Next the GPU path (Tier 3).
 5. **In-rollup program deploys:** v0 deploys programs at genesis/admin level only, and refuses top-level loader-v3 instructions. The program cache already follows deploys, upgrades and closes (including by CPI), so enabling them is mostly a policy decision (who may deploy, and fees for it).

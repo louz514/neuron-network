@@ -78,6 +78,10 @@ pub struct Upgrades {
     /// root are what they were, and the program's account appears in that slot's block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post_quantum_keys: Option<u64>,
+    /// Room for big models (`neuron_sequencer::RollupConfig::big_models`). Always 0: it says
+    /// what the genesis state may hold, so a chain has it from genesis or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub big_models: Option<u64>,
 }
 
 impl Upgrades {
@@ -87,11 +91,11 @@ impl Upgrades {
 
     /// What a new chain starts with: everything asked for, from genesis.
     fn from_genesis(config: UpgradesConfig) -> Upgrades {
-        Upgrades { post_quantum_keys: config.post_quantum_keys.then_some(0) }
+        Upgrades { post_quantum_keys: config.post_quantum_keys.then_some(0), big_models: config.big_models.then_some(0) }
     }
 
     fn rollup_config(&self) -> RollupConfig {
-        RollupConfig { post_quantum_activation_slot: self.post_quantum_keys }
+        RollupConfig { post_quantum_activation_slot: self.post_quantum_keys, big_models: self.big_models.is_some() }
     }
 }
 
@@ -157,6 +161,9 @@ impl Genesis {
             );
         }
         let genesis: Genesis = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        if let Some(slot) = genesis.upgrades.big_models.filter(|&slot| slot != 0) {
+            bail!("{} says big models start at slot {slot}: a chain has them from genesis (slot 0) or not at all", path.display());
+        }
         if genesis.version != genesis.version_for_upgrades() {
             bail!(
                 "{} says version {} but {}: the file was edited, or written by something else",
@@ -255,7 +262,7 @@ impl Genesis {
                 bail!("model {address}: its program {} isn't a genesis program", m.program_id);
             }
             let blob = std::fs::read(&m.path).with_context(|| format!("reading model {}", m.path.display()))?;
-            let parts = neuron_sequencer::models::part_lens(&blob).map_err(|e| anyhow::anyhow!("model {}: {e}", m.path.display()))?;
+            let parts = neuron_sequencer::models::part_lens(&blob, upgrades.big_models).map_err(|e| anyhow::anyhow!("model {}: {e}", m.path.display()))?;
             std::fs::create_dir_all(data_dir.join(MODELS_DIR))?;
             let file = format!("{MODELS_DIR}/{address}.nllm");
             write_synced(&data_dir.join(&file), &blob)?;
@@ -350,7 +357,7 @@ impl Genesis {
                 bail!("{} has sha256 {sha}, genesis says {}", path.display(), m.sha256);
             }
             let (program, address, authority) = (Pubkey::from_str(&m.program_id)?, Pubkey::from_str(&m.address)?, Pubkey::from_str(&m.authority)?);
-            let accounts = neuron_sequencer::models::model_accounts(&program, &address, &authority, &blob, &m.parts)
+            let accounts = neuron_sequencer::models::model_accounts(&program, &address, &authority, &blob, &m.parts, self.upgrades.big_models.is_some())
                 .map_err(|e| anyhow::anyhow!("model {address}: {e}"))?;
             drop(blob);
             for (key, account) in accounts {

@@ -2,10 +2,12 @@
 //!
 //!   neuron-llm float   [--prompt TEXT] [--steps N]          float32 reference (llama2.c run.c)
 //!   neuron-llm convert [--out FILE]                         checkpoint → on-chain int8 blob
+//!   neuron-llm balance --hf DIR [--texts N] [--alpha A]     measure a model once and write
+//!                                                           llm/balance/<model>.nbal (see below)
 //!   neuron-llm int     [--prompt TEXT] [--steps N] [--kernel ref|packed]
 //!                      [--temp T --min-p P --seed S]        the integer path the program runs
 //!   neuron-llm compare [--prompt TEXT] [--steps N]          where float and integer diverge
-//!   neuron-llm eval    [--stories N] [--max-chars N] [--no-float]
+//!   neuron-llm eval    [--stories N] [--max-chars N] [--no-float] [--kernel ref]
 //!                                                           the scorecard (llm/scorecard/<model>.json)
 //!   neuron-llm judge   [--show-test|--show-hand-dev] [--no-write]
 //!                                                           the spend judge's scorecard (llm/judge/scorecard.json)
@@ -23,9 +25,14 @@
 //! `--hf smollm2-135m` (a folder in llm/weights holding config.json, model.safetensors and
 //! tokenizer.json) and `--ctx N` for its context (default 2048). A name with a `/` is a path
 //! under llm/ (`judge` reads judge/model/judge.bin and judge-tok.bin by default).
+//!
+//! A model with a file in llm/balance is rescaled with it as it is loaded, by every command, so
+//! that rounding to 8 bits costs it less (`neuron_llm_core::host::balance`): in float it is the
+//! same model, bit for bit. `--no-balance` loads it as published.
 
 use neuron_llm_core::{
     host::{
+        balance::{self, Balance},
         convert::{convert, part_lens},
         decode,
         eval::{float_bits, int_bits, story_stats},
@@ -48,6 +55,11 @@ fn weights(name: &str) -> PathBuf {
     } else {
         llm.join("weights").join(name)
     }
+}
+
+/// Where a model's balance is kept (in the repository, unlike the weights).
+fn balance_file(stem: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../balance").join(format!("{stem}.nbal"))
 }
 
 fn read(path: &PathBuf) -> Vec<u8> {
@@ -99,14 +111,17 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ];
     let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-    let mut msg = bytes.to_vec();
+    // Whole blocks are read in place (a checkpoint can be gigabytes); only the last partial
+    // block is copied, to pad it.
+    let whole = bytes.len() / 64 * 64;
+    let mut tail = bytes[whole..].to_vec();
     let bits = (bytes.len() as u64) * 8;
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+    tail.push(0x80);
+    while tail.len() % 64 != 56 {
+        tail.push(0);
     }
-    msg.extend_from_slice(&bits.to_be_bytes());
-    for chunk in msg.chunks(64) {
+    tail.extend_from_slice(&bits.to_be_bytes());
+    for chunk in bytes[..whole].chunks(64).chain(tail.chunks(64)) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
@@ -192,7 +207,7 @@ struct Measured {
 
 /// Bits per byte on the first `n` texts of `file` (in llm/weights, separated by
 /// <|endoftext|>) that are at most `max_chars` long: the integer path, and float beside it.
-fn measure(file: &str, n: usize, max_chars: usize, blob: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer, no_float: bool) -> Measured {
+fn measure(file: &str, n: usize, max_chars: usize, blob: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer, no_float: bool, native: bool) -> Measured {
     let model = Model::parse(blob).unwrap();
     let text = String::from_utf8_lossy(&read(&weights(file))).into_owned();
     let texts: Vec<&str> = text.split("<|endoftext|>").map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= max_chars).take(n).collect();
@@ -204,7 +219,7 @@ fn measure(file: &str, n: usize, max_chars: usize, blob: &[u8], ck: &Checkpoint,
     let bytes: usize = toks.iter().map(|t| decode(&model, t[0] as u32, &t[1..].iter().map(|&x| x as u32).collect::<Vec<_>>()).len()).sum();
     let tokens: usize = toks.iter().map(|t| t.len() - 1).sum();
     let t0 = Instant::now();
-    let int_total: f64 = par_map(&toks, |t| int_bits(blob, t, &mut Packed)).iter().sum();
+    let int_total: f64 = par_map(&toks, |t| if native { int_bits(blob, t, &mut Reference) } else { int_bits(blob, t, &mut Packed) }).iter().sum();
     eprintln!("{file}, integer path: {:.1} s", t0.elapsed().as_secs_f64());
     let float_bpb = (!no_float).then(|| {
         let t0 = Instant::now();
@@ -217,7 +232,13 @@ fn measure(file: &str, n: usize, max_chars: usize, blob: &[u8], ck: &Checkpoint,
 
 /// The scorecard: held-out bits per byte (integer path, and float beside it) and what the
 /// model's own stories look like. Writes llm/scorecard/<model>.json.
-fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTokenizer) {
+///
+/// `--kernel ref` runs the integer path with the loop the rollup's syscalls run natively
+/// instead of the one written for bytecode. Both give the same numbers bit for bit (the core's
+/// tests hold them to that); on a host the first is several times faster, which matters for a
+/// model of a billion parameters or more.
+fn eval(a: &Args, name: &str, ck_sha256: &str, balance_sha256: Option<&str>, ck: &Checkpoint, tok: &dyn TextTokenizer) {
+    let native = a.get("--kernel") == Some("ref");
     let blob = convert(ck, tok);
     let model = Model::parse(&blob).unwrap();
     let cfg = model.cfg;
@@ -229,9 +250,9 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
     // (in llm/weights, texts separated by <|endoftext|>), the same measurement on general
     // English too.
     let no_float = a.0.iter().any(|x| x == "--no-float");
-    let held = measure("TinyStories-valid.txt", a.num("--stories", 300), a.num("--max-chars", 700), &blob, ck, tok, no_float);
+    let held = measure("TinyStories-valid.txt", a.num("--stories", 300), a.num("--max-chars", 700), &blob, ck, tok, no_float, native);
     let (n_stories, max_chars, bytes, n_tokens) = (held.texts, held.max_chars, held.bytes, held.tokens);
-    let general = a.get("--general").map(|f| measure(f, a.num("--general-n", 200), a.num("--general-max-chars", 600), &blob, ck, tok, no_float));
+    let general = a.get("--general").map(|f| measure(f, a.num("--general-n", 200), a.num("--general-max-chars", 600), &blob, ck, tok, no_float, native));
     // Stories it writes: every prompt with every seed, at the terminal's settings.
     let max_seq = cfg.seq_len.min(256);
     let runs: Vec<(usize, u64)> = (0..EVAL_PROMPTS.len()).flat_map(|p| EVAL_SEEDS.iter().map(move |&s| (p, s))).collect();
@@ -240,7 +261,7 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
         let prompt = tok.encode(EVAL_PROMPTS[p], true);
         let p16: Vec<u16> = prompt.iter().map(|&t| t as u16).collect();
         let sampling = Sampling { temp_q16: (EVAL_TEMP * 65536.0).round() as u32, min_p_q16: (EVAL_MIN_P * 65536.0).round() as u32, seed };
-        let run = generate_int(&blob, &p16, max_seq, sampling, &mut Packed);
+        let run = if native { generate_int(&blob, &p16, max_seq, sampling, &mut Reference) } else { generate_int(&blob, &p16, max_seq, sampling, &mut Packed) };
         let story = format!("{}{}", EVAL_PROMPTS[p], String::from_utf8_lossy(&decode(&model, *prompt.last().unwrap(), &run.tokens)));
         (p, seed, story, run.done == DONE_EOS)
     });
@@ -269,10 +290,12 @@ fn eval(a: &Args, name: &str, ck_bytes: &[u8], ck: &Checkpoint, tok: &dyn TextTo
         .filter(|(_, seed, _, _)| *seed == EVAL_SEEDS[0])
         .map(|(p, seed, t, _)| format!("    {{\"prompt\": {}, \"seed\": {seed}, \"text\": {}}}", json_str(EVAL_PROMPTS[*p]), json_str(t.trim_end())))
         .collect();
+    // Only a balanced model says so: the others' results read as they always have.
+    let balanced = balance_sha256.map(|h| format!("\n  \"balance_sha256\": \"{h}\",")).unwrap_or_default();
     let json = format!(
-        "{{\n  \"model\": {},\n  \"checkpoint_sha256\": \"{}\",\n  \"blob_sha256\": \"{}\",\n  \"blob_bytes\": {},\n  \"params\": {params},\n  \"config\": {{\"dim\": {}, \"hidden\": {}, \"layers\": {}, \"heads\": {}, \"kv_heads\": {}, \"vocab\": {}, \"context\": {}}},\n  \"held_out\": {{\"source\": \"TinyStories-valid.txt, the dataset's official validation split\", \"stories\": {n_stories}, \"max_chars\": {max_chars}, \"bytes\": {bytes}, \"tokens\": {n_tokens}, \"int_bits_per_byte\": {int_bpb:.4}, \"float_bits_per_byte\": {}}},\n  \"general\": {general_json},\n  \"stories\": {{\"prompts\": {}, \"seeds\": {}, \"temp\": {EVAL_TEMP}, \"min_p\": {EVAL_MIN_P}, \"max_tokens\": {max_seq}, \"ended_on_their_own\": {ended:.4}, \"repeated_4grams\": {repeated:.4}, \"avg_words\": {words:.1}}},\n  \"samples\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"model\": {},\n  \"checkpoint_sha256\": \"{}\",{balanced}\n  \"blob_sha256\": \"{}\",\n  \"blob_bytes\": {},\n  \"params\": {params},\n  \"config\": {{\"dim\": {}, \"hidden\": {}, \"layers\": {}, \"heads\": {}, \"kv_heads\": {}, \"vocab\": {}, \"context\": {}}},\n  \"held_out\": {{\"source\": \"TinyStories-valid.txt, the dataset's official validation split\", \"stories\": {n_stories}, \"max_chars\": {max_chars}, \"bytes\": {bytes}, \"tokens\": {n_tokens}, \"int_bits_per_byte\": {int_bpb:.4}, \"float_bits_per_byte\": {}}},\n  \"general\": {general_json},\n  \"stories\": {{\"prompts\": {}, \"seeds\": {}, \"temp\": {EVAL_TEMP}, \"min_p\": {EVAL_MIN_P}, \"max_tokens\": {max_seq}, \"ended_on_their_own\": {ended:.4}, \"repeated_4grams\": {repeated:.4}, \"avg_words\": {words:.1}}},\n  \"samples\": [\n{}\n  ]\n}}\n",
         json_str(name),
-        sha256_hex(ck_bytes),
+        ck_sha256,
         sha256_hex(&blob),
         blob.len(),
         s.dim,
@@ -331,6 +354,8 @@ fn chat(a: &Args, ck: &Checkpoint, tok: &dyn TextTokenizer) {
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
     let mut s = Scratch::new(&cfg, max_seq, &mut i32s, &mut i8s);
     let packed = a.get("--kernel") != Some("ref");
+    // What this run computed with, for a caller that compares it with a converted file.
+    println!("blob: {}", sha256_hex(&blob));
     println!("system: {}", text("system"));
     for (i, turn) in turns.iter().enumerate() {
         if i > 0 {
@@ -373,7 +398,10 @@ impl Tok {
 /// alone. Its parts (as genesis stores them), which parts each unit reads (so a Step brings
 /// only those), and the layout of a story session with its cache in parts.
 fn chat_info(a: &Args) {
-    use neuron_llm_core::{host::convert::genesis_part_lens, layout::SessionLayout};
+    use neuron_llm_core::{
+        host::convert::{genesis_part_lens, genesis_part_lens_big, needs_big_accounts},
+        layout::SessionLayout,
+    };
     let dir = a.get("--hf").expect("--hf DIR");
     // By default the converted model beside the weights (`neuron-llm convert --hf DIR` writes it
     // there), wherever this tool was built: a client then uses the path it reports.
@@ -382,7 +410,12 @@ fn chat_info(a: &Args) {
     let blob = read(&path);
     let model = Model::parse(&blob).expect("a model blob");
     let (cfg, lay) = (model.cfg, model.lay);
-    let lens = genesis_part_lens(&blob).expect("the model fits in parts");
+    // As genesis stores it: in accounts of at most 10 MiB if every unit fits one, otherwise
+    // the way a chain with room for big models does, each oversized layer in its own account.
+    let lens = genesis_part_lens(&blob).or_else(|_| genesis_part_lens_big(&blob)).expect("the model fits in parts");
+    let big_models = needs_big_accounts(&lens);
+    // Parts no program can be handed (over 10 MiB): a Step lists them and they are read in place.
+    let in_place: Vec<usize> = (1..lens.len()).filter(|&i| lens[i] > MAX_ACCOUNT - 48).collect();
     let mut starts = vec![0usize];
     for l in &lens {
         starts.push(starts.last().unwrap() + l);
@@ -400,13 +433,17 @@ fn chat_info(a: &Args) {
     let emb_parts: Vec<usize> = (0..lay.n_emb).map(|b| part_of(lay.emb_block(b).w)).collect();
     let classifier = parts_for(lay.unit_regions(&cfg, cfg.n_layers, true, 0));
     let max_seq: usize = a.num("--max-seq", cfg.seq_len);
-    let part_layers: usize = a.num("--part-layers", 4);
     let sl = SessionLayout::new(&cfg, max_seq).expect("--max-seq fits the model's context");
+    // Layers per cache part: as asked, or fewer when that many don't fit one account (a cache
+    // part is an ordinary account, 10 MiB at most, with a 48-byte header).
+    let asked: usize = a.num("--part-layers", 4);
+    let part_layers = (1..=asked.max(1)).rev().find(|&p| 48 + p * sl.kv_stride <= MAX_ACCOUNT).unwrap_or_else(|| panic!("one layer's cache for {max_seq} positions is {} bytes, more than an account holds: lower --max-seq", sl.kv_stride));
+    let part_layers = if asked == 0 { 0 } else { part_layers };
     let kv: Vec<usize> = (0..sl.n_kv_parts(&cfg, part_layers)).map(|j| sl.kv_part(&cfg, part_layers, j).1).collect();
     // Each token's bytes (some are part of a multi-byte character), to decode a session.
     let vocab: Vec<String> = (0..cfg.vocab as u32).map(|t| format!("[{}]", list(&model.piece(t).iter().map(|&b| b as usize).collect::<Vec<_>>()))).collect();
     println!(
-        "{{\"name\":\"{}\",\"kind\":\"chat\",\"blob\":\"{}\",\"blob_len\":{},\"sha256\":\"{}\",\"parts\":[{}],\"fingerprint\":\"{}\",\"bos\":{},\"eos\":{},\"n_layers\":{},\"vocab\":{},\"seq_len\":{},\"emb_cols\":{},\"layer_parts\":[{}],\"emb_parts\":[{}],\"classifier_parts\":[{}],\"max_seq\":{max_seq},\"part_layers\":{part_layers},\"head_len\":{},\"kv_parts\":[{}],\"tokens_offset\":{},\"vocab\":[{}]}}",
+        "{{\"name\":\"{}\",\"kind\":\"chat\",\"blob\":\"{}\",\"blob_len\":{},\"sha256\":\"{}\",\"parts\":[{}],\"fingerprint\":\"{}\",\"bos\":{},\"eos\":{},\"n_layers\":{},\"dim\":{},\"hidden\":{},\"n_heads\":{},\"n_kv_heads\":{},\"vocab\":{},\"seq_len\":{},\"emb_cols\":{},\"layer_parts\":[{}],\"emb_parts\":[{}],\"classifier_parts\":[{}],\"big_models\":{big_models},\"in_place_parts\":[{}],\"max_seq\":{max_seq},\"part_layers\":{part_layers},\"head_len\":{},\"kv_parts\":[{}],\"tokens_offset\":{},\"vocab\":[{}]}}",
         dir.trim_end_matches('/'),
         path.display(),
         blob.len(),
@@ -416,12 +453,17 @@ fn chat_info(a: &Args) {
         cfg.bos,
         cfg.eos,
         cfg.n_layers,
+        cfg.dim,
+        cfg.hidden,
+        cfg.n_heads,
+        cfg.n_kv_heads,
         cfg.vocab,
         cfg.seq_len,
         lay.emb_cols,
         layer_parts.join(","),
         list(&emb_parts),
         list(&classifier),
+        list(&in_place),
         sl.head_len(part_layers),
         list(&kv),
         sl.tokens,
@@ -464,7 +506,9 @@ fn main() {
         let m = hf::load(&path, a.num("--ctx", 2048)).unwrap_or_else(|e| panic!("{dir}: {e}"));
         let tok_bytes = read(&path.join("tokenizer.json"));
         let bpe = Bpe::parse(&tok_bytes, m.ck.bos).expect("tokenizer.json");
-        (m.ck, Tok::Bpe(bpe), read(&path.join("model.safetensors")), tok_bytes, dir.trim_end_matches('/').to_string())
+        // The checkpoint's bytes aren't kept (gigabytes for a big model): eval reads the file
+        // again for its hash.
+        (m.ck, Tok::Bpe(bpe), Vec::new(), tok_bytes, dir.trim_end_matches('/').to_string())
     } else {
         let ck_name = a.get("--ckpt").unwrap_or(if is_judge { "judge/model/judge.bin" } else { "stories260K.bin" }).to_string();
         let ck_bytes = read(&weights(&ck_name));
@@ -473,6 +517,18 @@ fn main() {
         let t = Tokenizer::parse(&tok_bytes, ck.shape.vocab).expect("tokenizer");
         (ck, Tok::Llama2c(t), ck_bytes, tok_bytes, ck_name.trim_end_matches(".bin").to_string())
     };
+    // A balanced model is the same model in float and a better one after rounding.
+    let mut ck = ck;
+    let balance_path = balance_file(&stem);
+    let mut balance_sha256 = None;
+    if cmd != "balance" && !a.0.iter().any(|x| x == "--no-balance") && balance_path.exists() {
+        let bytes = read(&balance_path);
+        let b = Balance::parse(&bytes).unwrap_or_else(|e| panic!("{}: {e}", balance_path.display()));
+        b.apply(&mut ck).unwrap_or_else(|e| panic!("{}: {e}", balance_path.display()));
+        eprintln!("balanced with llm/balance/{stem}.nbal ({} of {} inputs rescaled)", b.changed(), b.exps.len());
+        balance_sha256 = Some(sha256_hex(&bytes));
+    }
+    let ck = ck;
     let tok_dyn = tok.as_dyn();
     let prompt_text = a.get("--prompt").unwrap_or("");
     let prompt = tok_dyn.encode(prompt_text, true);
@@ -493,6 +549,33 @@ fn main() {
             Model::parse(&blob).expect("converted blob parses");
             std::fs::write(&out, &blob).unwrap();
             println!("{} ({} bytes) sha256 {}", out.display(), blob.len(), sha256_hex(&blob));
+        }
+        "balance" => {
+            // Short stories from TinyStories' validation split, past the ones the scorecard
+            // reads: the model is never measured on a text it is scored on.
+            let (n, skip, max_chars): (usize, usize, usize) = (a.num("--texts", 16), a.num("--skip", 300), a.num("--max-chars", 700));
+            let alpha: f64 = a.num("--alpha", balance::DEFAULT_ALPHA);
+            let text = String::from_utf8_lossy(&read(&weights("TinyStories-valid.txt"))).into_owned();
+            let texts: Vec<&str> = text.split("<|endoftext|>").map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= max_chars).skip(skip).take(n).collect();
+            assert_eq!(texts.len(), n, "not enough texts in TinyStories-valid.txt");
+            let toks: Vec<Vec<u16>> = texts.iter().map(|s| tok_dyn.encode(s, true).into_iter().map(|t| t as u16).collect()).collect();
+            assert!(toks.iter().all(|t| t.len() <= ck.shape.seq_len), "a text is past this model's context; lower --max-chars");
+            let t0 = Instant::now();
+            let seen = par_map(&toks, |t| balance::observe(&ck, t));
+            let mut all = seen[0].clone();
+            for s in &seen[1..] {
+                balance::merge(&mut all, s);
+            }
+            let b = Balance::from_observed(&ck, &all, alpha);
+            let out = a.get("--out").map(PathBuf::from).unwrap_or(balance_path);
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            let bytes = b.to_bytes();
+            std::fs::write(&out, &bytes).unwrap();
+            let count = |e: i8| b.exps.iter().filter(|&&x| x == e).count();
+            let spread: Vec<String> = (-balance::MAX_EXP..=balance::MAX_EXP).filter(|&e| count(e) > 0).map(|e| format!("2^{e}: {}", count(e))).collect();
+            eprintln!("{n} texts, {} tokens, {:.1} s", toks.iter().map(Vec::len).sum::<usize>(), t0.elapsed().as_secs_f64());
+            eprintln!("inputs divided by {}", spread.join(", "));
+            println!("{} ({} bytes, {} of {} inputs rescaled) sha256 {}", out.display(), bytes.len(), b.changed(), b.exps.len(), sha256_hex(&bytes));
         }
         "int" | "compare" => {
             let blob = convert(&ck, tok_dyn);
@@ -579,7 +662,13 @@ fn main() {
                 vocab.join(",")
             );
         }
-        "eval" => eval(&a, &stem, &ck_bytes, &ck, tok_dyn),
+        "eval" => {
+            let ck_sha256 = match a.get("--hf") {
+                Some(dir) => sha256_hex(&read(&weights(dir).join("model.safetensors"))),
+                None => sha256_hex(&ck_bytes),
+            };
+            eval(&a, &stem, &ck_sha256, balance_sha256.as_deref(), &ck, tok_dyn)
+        }
         "chat" => chat(&a, &ck, tok_dyn),
         "judge" | "judge-prompts" => {
             let Tok::Llama2c(t) = &tok else { panic!("the spend judge uses a llama2.c tokenizer") };
@@ -589,6 +678,6 @@ fn main() {
                 judge::prompts(&a, &ck, t)
             }
         }
-        _ => eprintln!("usage: neuron-llm float|convert|int|compare|pieces|client-info|eval|judge [--ckpt FILE --tok FILE | --hf DIR] [--prompt TEXT] [--steps N]"),
+        _ => eprintln!("usage: neuron-llm float|convert|balance|int|compare|pieces|client-info|eval|judge [--ckpt FILE --tok FILE | --hf DIR] [--prompt TEXT] [--steps N]"),
     }
 }

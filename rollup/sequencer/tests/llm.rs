@@ -26,7 +26,7 @@ use {
         layout::{Model, Sampling, SessionLayout},
         matmul::Reference,
     },
-    neuron_sequencer::{Block, Rollup},
+    neuron_sequencer::{Block, Rollup, RollupConfig},
     sha2::{Digest, Sha256},
     solana_account::ReadableAccount,
     solana_compute_budget_interface::ComputeBudgetInstruction,
@@ -170,7 +170,6 @@ fn generate_with(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, p
     let b = one(&start, &[session], e);
     assert_ok(&b, 0);
 
-    let mut run = Run { tokens: vec![], text: String::new(), step_txs: 0, total_cu: 0, max_tx_cu: 0 };
     let mut step_accounts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false)];
     step_accounts.extend(parts.iter().map(|p| AccountMeta::new_readonly(*p, false)));
     let mut step = vec![ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT)];
@@ -178,9 +177,16 @@ fn generate_with(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, p
         step.push(ComputeBudgetInstruction::request_heap_frame(256 * 1024));
     }
     step.push(ix(e.program, 4, &[&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes()].concat(), step_accounts));
+    step_until_done(e, blob, max_seq, prompt, &session.pubkey(), &step)
+}
+
+/// Sends `step` (a Step transaction's instructions) until the started session is done.
+fn step_until_done(e: &mut Env, blob: &[u8], max_seq: usize, prompt: &[u16], session: &Pubkey, step: &[Instruction]) -> Run {
+    let cfg = Model::parse(blob).unwrap().cfg;
+    let mut run = Run { tokens: vec![], text: String::new(), step_txs: 0, total_cu: 0, max_tx_cu: 0 };
     let trace = std::env::var("LLM_TRACE").is_ok();
     loop {
-        let b = one(&step, &[], e);
+        let b = one(step, &[], e);
         if trace {
             let t = &b.transactions[0];
             let summary = t.logs.iter().find(|l| l.contains("Program log: units ")).cloned().unwrap_or_else(|| format!("{:?}", t.status));
@@ -205,7 +211,7 @@ fn generate_with(e: &mut Env, blob: &[u8], max_seq: usize, sampling: Sampling, p
         assert!(run.step_txs < 10_000, "runaway");
     }
 
-    let acct = e.rollup.get_account(&session.pubkey()).unwrap();
+    let acct = e.rollup.get_account(session).unwrap();
     let body = &acct.data()[SESSION_PREFIX..];
     let lay = SessionLayout::new(&cfg, max_seq).unwrap();
     let n_tokens = u32::from_le_bytes(body[16..20].try_into().unwrap()) as usize;
@@ -1379,7 +1385,7 @@ fn llm_session_start_takes_only_new_or_own_accounts_on_the_rollup() {
 /// Puts a finalized model straight into the chain's state, the way a model is set at genesis
 /// (`neuron_sequencer::models`). Returns the part accounts' keys.
 fn place_model(e: &mut Env, blob: &[u8], lens: &[usize]) -> Vec<Pubkey> {
-    let accounts = neuron_sequencer::models::model_accounts(&e.program, &e.model.pubkey(), &e.payer.pubkey(), blob, lens).unwrap();
+    let accounts = neuron_sequencer::models::model_accounts(&e.program, &e.model.pubkey(), &e.payer.pubkey(), blob, lens, false).unwrap();
     let parts = accounts[1..].iter().map(|(k, _)| *k).collect();
     for (k, a) in accounts {
         e.rollup.set_account(k, a);
@@ -1419,6 +1425,187 @@ fn llm_genesis_model_in_parts_matches_the_host() {
     }
     let run = generate_with(&mut e, &blob, 64, Sampling::GREEDY, &[1], &parts, &keypair(11));
     assert_eq!(run.tokens, generate_int(&blob, &[1], 64, Sampling::GREEDY, &mut Reference).tokens);
+}
+
+// ---- big models -------------------------------------------------------------------
+//
+// A chain with room for big models reads a layer's weights where they are: the layer's part is
+// in the transaction without being handed to the program (StepInPlace, instruction 11). The
+// tests use the small model, whose parts would fit anywhere; what they check doesn't depend on
+// a part's size. SmolLM2-1.7B itself, whose layers are 67 MB each, is checked end to end by
+// `node llm/story-check.cjs --model smollm2-1.7b-instruct`.
+
+const WRONG_PART: u32 = 0x4c0c;
+
+/// The small model placed the way genesis places one, each layer in a part of its own, on a
+/// chain with or without room for big models.
+struct Placed {
+    e: Env,
+    blob: Vec<u8>,
+    /// Part accounts 1.. (`parts[i - 1]` is part i).
+    parts: Vec<Pubkey>,
+    /// The parts that hold a layer, and every other part (indexes from 1).
+    layers: Vec<usize>,
+    others: Vec<usize>,
+}
+
+fn placed(so: &str, big_models: bool) -> Placed {
+    let blob = model_blob();
+    let lens = part_lens_by_region(&blob, 60_000).unwrap();
+    let mut rollup = Rollup::with_config(GENESIS, RollupConfig { big_models, ..RollupConfig::default() });
+    let payer = keypair(9);
+    rollup.airdrop(&payer.pubkey(), 10_000 * SOL);
+    let program = Pubkey::new_from_array([77; 32]);
+    rollup.deploy_program(program, &read_program(so));
+    let mut e = Env { rollup, payer, program, model: keypair(10) };
+    let parts = place_model(&mut e, &blob, &lens);
+    let m = Model::parse(&blob).unwrap();
+    let mut starts = vec![0usize];
+    for l in &lens {
+        starts.push(starts.last().unwrap() + l);
+    }
+    let layers: Vec<usize> = (0..m.cfg.n_layers).map(|l| (1..lens.len()).find(|&i| starts[i] == m.lay.layer_base(l)).expect("each layer starts a part")).collect();
+    let others = (1..lens.len()).filter(|i| !layers.contains(i)).collect();
+    Placed { e, blob, parts, layers, others }
+}
+
+impl Placed {
+    /// A session of `max_seq` positions from the BOS token, greedy.
+    fn start(&mut self, session: &Keypair, max_seq: usize) {
+        let cfg = Model::parse(&self.blob).unwrap().cfg;
+        let space = SESSION_PREFIX + SessionLayout::new(&cfg, max_seq).unwrap().len;
+        let e = &mut self.e;
+        let accounts = vec![AccountMeta::new(session.pubkey(), false), AccountMeta::new_readonly(e.model.pubkey(), false), AccountMeta::new_readonly(e.payer.pubkey(), true)];
+        let start = [
+            create_account(&e.payer.pubkey(), &session.pubkey(), Rent::default().minimum_balance(space), space as u64, &e.program),
+            ix(e.program, 3, &start_body(max_seq as u16, Sampling::GREEDY, &[1]), accounts),
+        ];
+        let b = one(&start, &[session], e);
+        assert_ok(&b, 0);
+    }
+
+    /// A StepInPlace on `session`. `listed` are the parts the instruction says to read in
+    /// place, `named` the ones the transaction carries without handing them to the program
+    /// (on the compute-budget instruction, which the chain never runs with accounts), and
+    /// `passed` the ones the program is handed. A well-formed Step lists what it names.
+    fn step_in_place(&self, session: &Pubkey, listed: &[usize], named: &[usize], passed: &[usize]) -> Vec<Instruction> {
+        let read_only = |i: &usize| AccountMeta::new_readonly(self.parts[*i - 1], false);
+        let mut limit = ComputeBudgetInstruction::set_compute_unit_limit(TX_CU_LIMIT);
+        limit.accounts.extend(named.iter().map(read_only));
+        let mut accounts = vec![AccountMeta::new(*session, false), AccountMeta::new_readonly(self.e.model.pubkey(), false)];
+        accounts.extend(passed.iter().map(read_only));
+        let mut body = [&u16::MAX.to_le_bytes()[..], &0u32.to_le_bytes(), &[listed.len() as u8]].concat();
+        body.extend(listed.iter().map(|&i| i as u8));
+        vec![limit, ix(self.e.program, 11, &body, accounts)]
+    }
+
+    fn session_at(&self, session: &Pubkey) -> (u32, u32) {
+        let acct = self.e.rollup.get_account(session).unwrap();
+        let body = &acct.data()[SESSION_PREFIX..];
+        (u32::from_le_bytes(body[8..12].try_into().unwrap()), u32::from_le_bytes(body[12..16].try_into().unwrap()))
+    }
+}
+
+/// Every layer read in place, the rest handed to the program as always: the same tokens as
+/// the host, and as the ordinary Step on the same chain.
+#[test]
+fn llm_layers_read_in_place_match_the_host() {
+    let mut p = placed("rollup/target/deploy/neuron_llm_rollup.so", true);
+    assert!(p.layers.len() >= 2 && !p.others.is_empty(), "{:?} {:?}", p.layers, p.others);
+    let host = generate_int(&p.blob, &[1], 64, Sampling::GREEDY, &mut Reference).tokens;
+    let session = keypair(11);
+    p.start(&session, 64);
+    let step = p.step_in_place(&session.pubkey(), &p.layers, &p.layers, &p.others);
+    let blob = p.blob.clone();
+    let run = step_until_done(&mut p.e, &blob, 64, &[1], &session.pubkey(), &step);
+    assert_eq!(run.tokens, host);
+    assert!(run.tokens.len() > 10, "{:?}", run.tokens);
+    // The ordinary Step still works where big models are on, with every part handed over.
+    let parts = p.parts.clone();
+    let plain = generate_with(&mut p.e, &blob, 64, Sampling::GREEDY, &[1], &parts, &keypair(12));
+    assert_eq!(plain.tokens, host);
+    // One layer in place and the others handed over works too.
+    let session = keypair(13);
+    p.start(&session, 64);
+    let handed: Vec<usize> = p.others.iter().chain(&p.layers[1..]).copied().collect();
+    let step = p.step_in_place(&session.pubkey(), &p.layers[..1], &p.layers[..1], &handed);
+    assert_eq!(step_until_done(&mut p.e, &blob, 64, &[1], &session.pubkey(), &step).tokens, host);
+}
+
+/// What a StepInPlace refuses, and where there's no such thing.
+#[test]
+fn llm_in_place_parts_are_checked() {
+    let mut p = placed("rollup/target/deploy/neuron_llm_rollup.so", true);
+    let session = keypair(11);
+    p.start(&session, 64);
+    let s = session.pubkey();
+    let (layers, others) = (p.layers.clone(), p.others.clone());
+    let n_parts = p.parts.len() + 1;
+    let refused = |p: &mut Placed, step: Vec<Instruction>, why: &str| {
+        let b = one(&step, &[], &mut p.e);
+        assert!(failed_with(&b, WRONG_PART), "{why}: {:?}", b.transactions[0].status);
+        assert_eq!(p.session_at(&s), (0, 0), "{why}: the session moved");
+    };
+    // Listed, but not in the transaction.
+    let step = p.step_in_place(&s, &layers, &layers[1..], &others);
+    refused(&mut p, step, "a listed part that isn't in the transaction");
+    // Not a part of this model: the header (part 0) and one past the last.
+    for bad in [0, n_parts] {
+        let mut step = p.step_in_place(&s, &layers, &layers, &others);
+        let at = step[1].data.len() - layers.len();
+        step[1].data[at] = bad as u8;
+        refused(&mut p, step, "an index that is no part");
+    }
+    // Listed twice, and listed while also handed over.
+    let twice = [&layers[..1], &layers[..]].concat();
+    let step = p.step_in_place(&s, &twice, &layers, &others);
+    refused(&mut p, step, "a part listed twice");
+    let handed: Vec<usize> = others.iter().chain(&layers[..1]).copied().collect();
+    let step = p.step_in_place(&s, &layers, &layers[1..], &handed);
+    refused(&mut p, step, "a part both listed and handed over");
+    // A list cut short.
+    let mut step = p.step_in_place(&s, &layers, &layers, &others);
+    step[1].data.pop();
+    let b = one(&step, &[], &mut p.e);
+    assert!(format!("{:?}", b.transactions[0].status).contains("InvalidInstructionData"), "{:?}", b.transactions[0].status);
+    // Only a layer's own weights are read in place. The classifier's part listed that way is
+    // as good as missing: its weights are read as bytes, and so is a token's embedding, which
+    // is in that part too. So the Step is taken and waits at the first layer.
+    let classifier = *others.iter().find(|&&i| i > *layers.last().unwrap()).unwrap();
+    let listed: Vec<usize> = layers.iter().chain([&classifier]).copied().collect();
+    let handed: Vec<usize> = others.iter().copied().filter(|&i| i != classifier).collect();
+    let step = p.step_in_place(&s, &listed, &listed, &handed);
+    let b = one(&step, &[], &mut p.e);
+    assert_ok(&b, 0);
+    assert_eq!(p.session_at(&s), (0, 0), "nothing ran without the embedding");
+    // A layer that is neither listed nor handed over waits the same way.
+    let session = keypair(12);
+    p.start(&session, 64);
+    let step = p.step_in_place(&session.pubkey(), &layers[..1], &layers[..1], &others);
+    let b = one(&step, &[], &mut p.e);
+    assert_ok(&b, 0);
+    assert_eq!(p.session_at(&session.pubkey()), (0, 1), "one layer ran");
+
+    // A chain without big models has no reading in place: the Step fails and changes nothing,
+    // and the ordinary Step is what it always was.
+    let mut p = placed("rollup/target/deploy/neuron_llm_rollup.so", false);
+    let session = keypair(11);
+    p.start(&session, 64);
+    let step = p.step_in_place(&session.pubkey(), &p.layers, &p.layers, &p.others);
+    let b = one(&step, &[], &mut p.e);
+    assert!(b.transactions[0].status.is_err(), "{:?}", b.transactions[0].logs);
+    assert_eq!(p.session_at(&session.pubkey()), (0, 0));
+    let (blob, parts) = (p.blob.clone(), p.parts.clone());
+    let plain = generate_with(&mut p.e, &blob, 64, Sampling::GREEDY, &[1], &parts, &keypair(12));
+    assert_eq!(plain.tokens, generate_int(&blob, &[1], 64, Sampling::GREEDY, &mut Reference).tokens);
+
+    // The plain-bytecode build (Solana) has no StepInPlace at all, wherever it runs.
+    let mut p = placed("rollup/target/deploy/neuron_llm.so", true);
+    let session = keypair(11);
+    p.start(&session, 64);
+    let step = p.step_in_place(&session.pubkey(), &p.layers, &p.layers, &p.others);
+    let b = one(&step, &[], &mut p.e);
+    assert!(format!("{:?}", b.transactions[0].status).contains("InvalidInstructionData"), "{:?}", b.transactions[0].status);
 }
 
 /// SmolLM2-360M-Instruct with a context of `context` positions, placed on a fresh chain.

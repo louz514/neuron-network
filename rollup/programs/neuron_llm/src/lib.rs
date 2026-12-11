@@ -66,6 +66,13 @@
 //!   authority takes a session whose turn is over back to its first `n_tokens` tokens, keeping
 //!   their cache, so the next Append continues from there (a turn written again, or a new
 //!   chapter after a prompt that stays). The cache needs no change.
+//! - `11` StepInPlace `[max_units u16][budget u32][n u8][part index u8 × n]`: Step on a Neuron
+//!   rollup chain with room for big models (the rollup build only), where one layer can be
+//!   bigger than any account a program is handed (10 MiB). The `n` listed parts of the model
+//!   are in the transaction without being among this instruction's accounts. The program
+//!   reads each one's header (`sol_infer_account_read`) to check it against the model's part
+//!   table, and the layer syscall reads its weights where they are, so they are never copied.
+//!   Accounts as for Step, without the listed parts.
 //! - `5` CloseModel: accounts `[model w, authority s, recipient w, part 1 w, …]`. Loading or
 //!   sealing only: returns the deposits of an upload that won't be finished (every part too).
 //!   A finalized model stays locked for good.
@@ -274,7 +281,7 @@ impl MatMul for Kernel {
     fn layer<P: Probe>(&mut self, li: &LayerIn, kv: &mut LayerKv, s: &mut Scratch, p: &mut P) {
         let c = li.cfg;
         let slots = c.n_kv_heads * li.max_seq;
-        assert!(s.x.len() >= c.dim && li.w.len() >= neuron_llm_core::layout::Layout::new(&c).layer_stride && li.rope.len() >= c.seq_len * (c.head_size() / 2) * 8);
+        assert!(s.x.len() >= c.dim && (li.remote.is_some() || li.w.len() >= neuron_llm_core::layout::Layout::new(&c).layer_stride) && li.rope.len() >= c.seq_len * (c.head_size() / 2) * 8);
         assert!(kv.kt.len() >= slots * c.head_size() && kv.vc.len() >= slots * c.head_size() && kv.ks.len() >= slots * 4 && kv.kam.len() >= slots * 4 && kv.va.len() >= slots * 4);
         #[cfg(target_os = "solana")]
         {
@@ -283,9 +290,20 @@ impl MatMul for Kernel {
             }
             let _ = p;
             let mut args = [0u8; 104];
+            // The weights: this program's memory, or (flag 1) one of the transaction's accounts
+            // and an offset into it, where the syscall reads them in place.
+            let mut by_account = [0u8; 40];
+            let (w, flags) = match &li.remote {
+                Some(r) => {
+                    by_account[..32].copy_from_slice(&r.handle);
+                    by_account[32..].copy_from_slice(&(r.offset as u64).to_le_bytes());
+                    (by_account.as_ptr() as u64, 1u32)
+                }
+                None => (li.w.as_ptr() as u64, 0),
+            };
             let ptrs = [
                 s.x.as_mut_ptr() as u64,
-                li.w.as_ptr() as u64,
+                w,
                 li.rope.as_ptr() as u64,
                 kv.kt.as_mut_ptr() as u64,
                 kv.vc.as_mut_ptr() as u64,
@@ -296,13 +314,14 @@ impl MatMul for Kernel {
             for (i, v) in ptrs.iter().enumerate() {
                 args[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
             }
-            let words = [c.dim as u32, c.hidden as u32, c.n_heads as u32, c.n_kv_heads as u32, c.seq_len as u32, c.attn_mult as u32, li.pos as u32, li.max_seq as u32, 0, 0];
+            let words = [c.dim as u32, c.hidden as u32, c.n_heads as u32, c.n_kv_heads as u32, c.seq_len as u32, c.attn_mult as u32, li.pos as u32, li.max_seq as u32, flags, 0];
             for (i, v) in words.iter().enumerate() {
                 args[64 + i * 4..68 + i * 4].copy_from_slice(&v.to_le_bytes());
             }
             // SAFETY: every pointer is a live slice of at least the length the syscall derives
-            // from the config (asserted above), and the written ones are mutable borrows; the
-            // syscall checks each against the VM memory map.
+            // from the config (asserted above; for weights in an account, the 40 bytes that
+            // name it), and the written ones are mutable borrows; the syscall checks each
+            // against the VM memory map, and an account's range against its data.
             let rc = unsafe { sol_infer_layer_i8(args.as_ptr()) };
             assert!(rc == 0);
         }
@@ -757,7 +776,8 @@ pub fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: 
         1 => write_model(program_id, accounts, rest),
         2 => finalize_model(program_id, accounts),
         3 => start_session(program_id, accounts, rest),
-        4 => run_steps(program_id, accounts, rest),
+        4 => run_steps(program_id, accounts, rest, false),
+        11 => run_steps(program_id, accounts, rest, true),
         5 => close_model(program_id, accounts),
         6 => close_session(program_id, accounts),
         7 => seal_model(program_id, accounts, rest),
@@ -1122,7 +1142,41 @@ fn rewind(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramRes
     with_own_session(program_id, accounts, |ss| ss.rewind(n).map_err(|_| LlmError::NotAppendable))
 }
 
-fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> ProgramResult {
+/// The parts a StepInPlace lists (`[n u8][index u8 × n]` at `d`): each is in the transaction
+/// without being one of the program's accounts. Its header is read through the rollup and
+/// checked the way `borrow_present_parts` checks a part it was handed: the address comes from
+/// the model's own part table, and the header has to say it is that part of this model.
+#[cfg(all(feature = "sol-infer", target_os = "solana"))]
+fn add_parts_in_place(parsed: &mut Model, model: &Pubkey, model_data: &[u8], n: usize, d: &[u8]) -> ProgramResult {
+    use neuron_llm_core::layout::RemotePart;
+    extern "C" {
+        fn sol_infer_account_read(key: *const u8, offset: u64, dst: *mut u8, len: u64) -> u64;
+    }
+    let listed = *d.first().ok_or(ProgramError::InvalidInstructionData)? as usize;
+    let indices = d.get(1..1 + listed).ok_or(ProgramError::InvalidInstructionData)?;
+    for &i in indices {
+        let i = i as usize;
+        if i == 0 || i >= n {
+            return Err(LlmError::WrongPart.into());
+        }
+        let key = table_key(model_data, i);
+        let mut header = [0u8; PART_HEADER];
+        // SAFETY: `key` is 32 readable bytes and `header` 48 writable ones; the syscall checks
+        // both against the VM memory map and copies only from an account this program owns.
+        let rc = unsafe { sol_infer_account_read(key.as_ptr(), 0, header.as_mut_ptr(), PART_HEADER as u64) };
+        let ok = rc == 0 && header[0..4] == PART_MAGIC && rd_u32(&header, ph::INDEX) as usize == i && &header[ph::MODEL..ph::MODEL + 32] == model.as_ref();
+        if !ok {
+            return Err(LlmError::WrongPart.into());
+        }
+        let mut handle = [0u8; 32];
+        handle.copy_from_slice(key);
+        let part = RemotePart { start: rd_u32(&header, ph::START) as usize, len: rd_u32(&header, ph::LEN) as usize, handle, skip: PART_HEADER };
+        parsed.add_remote(part).map_err(|_| LlmError::WrongPart)?;
+    }
+    Ok(())
+}
+
+fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8], in_place: bool) -> ProgramResult {
     let mut probe = CuProbe::new();
     let [session, model, parts @ ..] = accounts else { return Err(ProgramError::NotEnoughAccountKeys) };
     writable_owned(session, program_id)?;
@@ -1149,7 +1203,15 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     for (start, r) in &refs {
         present.push((*start, &r[PART_HEADER..]));
     }
-    let parsed = Model::parse_present(present, blob_len).map_err(|_| LlmError::BadModel)?;
+    #[allow(unused_mut)]
+    let mut parsed = Model::parse_present(present, blob_len).map_err(|_| LlmError::BadModel)?;
+    if in_place {
+        // Only the rollup has the syscalls this needs.
+        #[cfg(all(feature = "sol-infer", target_os = "solana"))]
+        add_parts_in_place(&mut parsed, model.key, &model_data, n, d.get(6..).unwrap_or(&[]))?;
+        #[cfg(not(all(feature = "sol-infer", target_os = "solana")))]
+        return Err(ProgramError::InvalidInstructionData);
+    }
     let mut data = session.try_borrow_mut_data()?;
     let body = data.get_mut(SESSION_PREFIX..).ok_or(LlmError::BadSession)?;
     if Session::tag(body) != Some(model.key.as_ref()) {
@@ -1160,8 +1222,20 @@ fn run_steps(program_id: &Pubkey, accounts: &[AccountInfo], d: &[u8]) -> Program
     let mut ss = Session::open_parts(parsed.cfg, body, kv).map_err(|_| LlmError::WrongKvPart)?;
 
     let max_seq = ss.max_seq();
+    // On the rollup every layer and the classifier run in syscalls, which keep their own
+    // working memory, so the program holds only the residual. (The full scratch of a model of
+    // a billion parameters is more than the 256 KB a program's heap can be.)
+    #[cfg(all(feature = "sol-infer", target_os = "solana"))]
+    let (ni, nb) = (parsed.cfg.dim, 0);
+    #[cfg(not(all(feature = "sol-infer", target_os = "solana")))]
     let (ni, nb) = Scratch::sizes(&parsed.cfg, max_seq);
     let (mut i32s, mut i8s) = (vec![0i32; ni], vec![0i8; nb]);
+    #[cfg(all(feature = "sol-infer", target_os = "solana"))]
+    let mut s = {
+        let _ = max_seq;
+        Scratch::residual_only(&parsed.cfg, &mut i32s, &mut i8s)
+    };
+    #[cfg(not(all(feature = "sol-infer", target_os = "solana")))]
     let mut s = Scratch::new(&parsed.cfg, max_seq, &mut i32s, &mut i8s);
     let mut kernel = Kernel;
     probe.mark("tx setup (parse, open, scratch)");
