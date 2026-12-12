@@ -207,3 +207,67 @@ test("the log alone brings every profile back", () => {
   again.addLogged({ type: "other" });
   again.addLogged(null);
 });
+
+test("a copy of the log checks out, or says what's wrong with it", (t) => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const { Transcript } = require("./transcript.cjs");
+  const { check } = require("./profiles-backup.cjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "profiles-copy-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { log, save, visit, clock } = site();
+  const [a, b] = [Keypair.generate(), Keypair.generate()];
+  const address = (kp) => kp.publicKey.toBase58();
+  save(a, { name: "Zed" });
+  save(b, { character: { ...MIA, name: "Tom" } });
+  visit(10);
+  visit(13);
+  clock.t += 11 * 60_000;
+  save(a, { name: "Zed", character: { ...MIA, name: "Kit", type: "dragon" }, visit: false });
+  // The log as the terminal keeps it, and the story those visits were written into.
+  const kept = new Transcript(path.join(dir, "profiles.jsonl"));
+  for (const e of log) kept.add(e);
+  const story = new Transcript(path.join(dir, "story.jsonl"));
+  story.add({ type: "start", chain: 2, next: 10 });
+  for (const e of log) if (e.type === "visit") for (const l of e.lines) story.add({ chain: 2, type: "line", n: l.n, line: l.line });
+  const c = check(kept.file, story.file);
+  assert.deepStrictEqual(c.problems, []);
+  assert.deepStrictEqual([c.signed, c.wallets, c.named, c.visits, c.lines, c.inStory], [3, 2, 1, 2, 6, 6]);
+  assert.deepStrictEqual([c.bytes, c.head], [kept.info().bytes, kept.info().head]);
+  // Without a copy of the story, or with one that stops early, the lines just aren't all found.
+  assert.strictEqual(check(kept.file).inStory, null);
+  const short = path.join(dir, "short.jsonl");
+  fs.writeFileSync(short, fs.readFileSync(story.file, "utf8").split("\n").slice(0, 3).join("\n") + "\n");
+  assert.deepStrictEqual([check(kept.file, short).problems, check(kept.file, short).inStory], [[], 2]);
+
+  // The last entry changed in a copy (nothing follows it, so only its own checks can tell).
+  const raw = fs.readFileSync(kept.file, "utf8").split("\n").filter(Boolean);
+  const last = JSON.parse(raw[4]);
+  assert.deepStrictEqual([last.type, last.character.name, last.visit], ["profile", "Kit", false]);
+  const copy = path.join(dir, "copy.jsonl");
+  const problems = (entry) => {
+    fs.writeFileSync(copy, `${raw.slice(0, 4).join("\n")}\n${JSON.stringify(entry)}\n`);
+    return check(copy, story.file).problems;
+  };
+  assert.deepStrictEqual(problems(last), []);
+  const says = ["entry 5: the message doesn't say what the entry says"];
+  assert.deepStrictEqual(problems({ ...last, character: { ...last.character, type: "cat" } }), says);
+  assert.deepStrictEqual(problems({ ...last, name: "Zod" }), says);
+  assert.deepStrictEqual(problems({ ...last, visit: true }), says);
+  assert.deepStrictEqual(problems({ ...last, wallet: address(b) }), says);
+  assert.deepStrictEqual(problems({ ...last, signature: JSON.parse(raw[0]).signature }), [`entry 5: the signature isn't ${address(a)}'s`]);
+  assert.deepStrictEqual(problems({ ...last, id: JSON.parse(raw[0]).id }), ["entry 5: its id isn't its signature's"]);
+  // A visit of a character its wallet never signed.
+  const visited = JSON.parse(raw[2]);
+  assert.strictEqual(visited.type, "visit");
+  fs.writeFileSync(copy, `${raw.slice(0, 2).join("\n")}\n${JSON.stringify({ ...visited, name: "Rex" })}\n`);
+  assert.deepStrictEqual(check(copy).problems, [`entry 3: a visit of Rex, a character ${visited.wallet} hadn't signed`]);
+  // An entry changed in the middle shows in the chain of entries as well.
+  fs.writeFileSync(copy, `${JSON.stringify({ ...JSON.parse(raw[0]), at: "2020-01-01T00:00:00.000Z" })}\n${raw.slice(1).join("\n")}\n`);
+  assert.deepStrictEqual(check(copy, story.file).problems, ["entry 2 doesn't follow the entry before it"]);
+  // A story that holds another line under a visit's turn number.
+  const other = new Transcript(path.join(dir, "other.jsonl"));
+  for (const e of log) if (e.type === "visit") for (const l of e.lines) other.add({ chain: 2, type: "line", n: l.n, line: l.n === 14 ? "Something else." : l.line });
+  assert.deepStrictEqual(check(kept.file, other.file).problems, ["turn 14 of a visit isn't that line in the story"]);
+});

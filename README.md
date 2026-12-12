@@ -142,8 +142,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | The rollup's sequencer | `rollup/sequencer/` | 110 (7 only run when asked for) | `npm run rollup:test` | No |
 | The rollup's node | `rollup/node/` | 80 (1 only run when asked for) | `npm run rollup:test` | No |
 | The model's math | `llm/core/` | 31 | `npm run llm:test` | No |
-| The terminal's driver | `llm/*.test.cjs` | 68 | `npm run terminal:test` | Yes |
-| **All** | | **449** | | |
+| The terminal's driver | `llm/*.test.cjs` | 69 | `npm run terminal:test` | Yes |
+| **All** | | **450** | | |
 <!-- tests:end -->
 
 Last full run of every suite in the table: 2026-12-08, on one machine. All passed.

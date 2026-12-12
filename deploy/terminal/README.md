@@ -345,8 +345,11 @@ button reads "Put your character in the story", with three steps under the live 
   character, whether it was sent in, the chain, the `message` and the `signature`, which is
   enough by itself to check that the wallet chose it. A visit entry holds the wallet, the
   character and its lines. Every entry carries `prev`, the sha256 of the entry before it.
-  There is no backup script for this log yet, as there is for the questions, the story and
-  the picks.
+- **Keeping a copy.** `node llm/profiles-backup.cjs` fetches what's new, adds it to
+  `~/.config/neuron/profiles-backup/profiles.jsonl`, and checks every entry and signature in
+  the copy, and that each visit is of a character its wallet had signed. With a copy of the
+  story beside it (`llm/story-backup.cjs`), it also checks that every line of a visit is that
+  turn's line in the story. Run it again whenever; it only adds.
 - **Limits.** One character in line per wallet, and ten minutes after a visit before the next.
   A change that doesn't send the character in: one a minute per wallet. Six signed profiles in
   ten minutes and 40 in a day from one address on the network, and 300 characters waiting for
