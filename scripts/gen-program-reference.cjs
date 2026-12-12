@@ -43,6 +43,9 @@ const PROGRAMS = [
     file: "neuron_settlement.json",
     title: "neuron_settlement",
     devnet: true,
+    // What the program on devnet doesn't have yet. Take this out in the commit that records the upgrade.
+    behind:
+      "The program on devnet is an older build. It doesn't have <code>rewind_to</code> or errors 6010 and 6011 yet.",
     blurb:
       "Records Neuron Network's checkpoints on Solana: forward-only, parent-linked and hash-chained. Recent state roots are verifiable on chain after a challenge window.",
   },
@@ -71,6 +74,7 @@ function section(p) {
   const id = slug(p.title);
   let h = `<h2 id="${id}">${esc(p.title)}</h2>\n`;
   h += `<p>${p.blurb}</p>\n<p class="kv"><span>${p.devnet ? "Program ID (on devnet)" : "Program ID (local validator only, not deployed)"}</span><code>${esc(idl.address)}</code></p>\n`;
+  if (p.behind) h += `<p>${p.behind}</p>\n`;
 
   h += `<h3 id="${id}-instructions">Instructions</h3>\n`;
   for (const ix of idl.instructions) {
