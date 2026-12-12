@@ -53,7 +53,7 @@ A new file that `llm/terminal.cjs` needs must also be added to the `COPY llm/...
 These apply to the site, the docs and anything else people outside will read.
 
 - Plain words first, with the exact names and numbers one step away.
-- "A language model", not "an LLM". `neuron_llm` and "Neuron LLM" stay as the program's name.
+- "A language model", not "an LLM". No model that runs today is called an LLM. "Our LLM" means the larger model still in development, which Neuron Network is being developed to store and run. `neuron_llm` stays as the program's name, and "Neuron LLM" as the name of that part of the code. On the site it is "the language model" and "the language model's program".
 - Numbers match what was measured, everywhere they appear.
 - Don't write "first", "trustless" or "quantum-safe", and don't promise private chats. A checkpoint is our claim, not a proof.
 

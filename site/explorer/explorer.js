@@ -210,11 +210,11 @@
   const LLM_DEVNET_STORY = "4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1";
   const llm = new Set([LLM_DEVNET]);
   // The deployer is the program's upgrade authority, public on chain.
-  Object.assign(LABELS, { [LLM_DEVNET]: "Neuron LLM", [LLM_DEVNET_MODEL]: "Neuron LLM model", [LLM_DEVNET_STORY]: "First story on devnet", "7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot": "Neuron deployer" });
+  Object.assign(LABELS, { [LLM_DEVNET]: "Language model program", [LLM_DEVNET_MODEL]: "Language model", [LLM_DEVNET_STORY]: "First story on devnet", "7fZRpXZvfPGBLoQnAKuMjsrWRY2qVRKk71QkeC4XJ4ot": "Neuron deployer" });
   const learnLlm = (id) => {
     if (!id) return;
     llm.add(id);
-    LABELS[id] ||= "Neuron LLM";
+    LABELS[id] ||= "Language model program";
   };
   // Instruction = first byte (rollup/programs/neuron_llm/src/lib.rs).
   const LLM_IX = {
@@ -402,7 +402,7 @@
    *  write nothing yet: they say so instead of "0 words". */
   function describe(sum) {
     if (!sum) return { kind: "Loading", tone: "muted", html: '<span class="muted">Still loading (the network is busy). It fills in on the next refresh.</span>' };
-    if (!sum.ix) return { kind: "Other", tone: "muted", html: '<span class="muted">Not a Neuron LLM transaction</span>' };
+    if (!sum.ix) return { kind: "Other", tone: "muted", html: '<span class="muted">Not a language model transaction</span>' };
     const { ix, said } = sum;
     switch (ix.name) {
       case "StartSession": {
@@ -791,8 +791,8 @@
     if (live?.chain !== info.chain) { txSummaries.clear(); blockCache.clear(); } // a fresh chain: new addresses
     live = info;
     learnLlm(info.program);
-    LABELS[info.model] = "Neuron LLM model";
-    (info.parts || []).forEach((p, i) => { LABELS[p] = `Neuron LLM model, part ${i + 2}`; });
+    LABELS[info.model] = "Language model";
+    (info.parts || []).forEach((p, i) => { LABELS[p] = `Language model, part ${i + 2}`; });
     // One session per character, or (a chat model) one story session they all share.
     live.shared = Boolean(info.session);
     live.bySession = live.shared ? new Map() : new Map(info.cast.map((c) => [c.session, c]));
@@ -1097,20 +1097,20 @@
       const modelDesc = !model ? "The model's account isn't on this network." : model.locked ? "The weights. Locked, so nobody can change them." : "The weights, still uploading. They're locked once the upload finishes.";
       const storyDesc = story ? "Written here and checked word for word against a run off chain." : "The first story's account isn't on this network.";
       guard(my);
-      render(`<div class="ex-title"><h1>${onDevnet ? "Neuron LLM on Solana devnet" : "Neuron LLM on this network"}</h1></div>
-        <p class="ex-lead">${onDevnet ? "Solana devnet is Solana's public test network. " : ""}The Neuron LLM runs here as an ordinary Solana program. Its model sits in one account, and every word of its stories is written by the transactions below.</p>
-        ${section("Status", `The network right now, and when the Neuron LLM last did something on it.`, `<dl class="stats-grid">
+      render(`<div class="ex-title"><h1>${onDevnet ? "The language model on Solana devnet" : "The language model on this network"}</h1></div>
+        <p class="ex-lead">${onDevnet ? "Solana devnet is Solana's public test network. " : ""}The language model runs here as an ordinary Solana program. Its weights sit in one account, and every word of its stories is written by the transactions below.</p>
+        ${section("Status", `The network right now, and when the model's program last did something on it.`, `<dl class="stats-grid">
           ${stat("Latest block", esc(num(slot)), heightR.error ? "" : `height ${esc(num(heightR.result))}`)}
           ${stat("Network", health, countR.error ? "" : `${esc(num(countR.result))} transactions so far`, true)}
-          ${stat("Neuron LLM last active", sigs[0]?.blockTime ? esc(ago(sigs[0].blockTime)) : "—", sigs[0]?.blockTime ? esc(new Date(sigs[0].blockTime * 1000).toLocaleString()) : "", true)}
+          ${stat("Program last active", sigs[0]?.blockTime ? esc(ago(sigs[0].blockTime)) : "—", sigs[0]?.blockTime ? esc(new Date(sigs[0].blockTime * 1000).toLocaleString()) : "", true)}
           ${stat("Model", model ? (model.locked ? "Locked" : "Uploading") : "Not found", model ? `${esc(num(model.size))} bytes of weights` : "", true)}
         </dl>`)}
-        ${section("What's here", "The three accounts that make up the Neuron LLM on this network.", `<div class="ex-cards ex-cards--3">
+        ${section("What's here", "The three accounts that make up the language model on this network.", `<div class="ex-cards ex-cards--3">
           ${card(`#/address/${LLM_DEVNET_MODEL}`, "The model", model ? (model.locked ? `Locked · ${esc(num(model.size))} bytes` : "Uploading") : "Not found here", modelDesc, LLM_DEVNET_MODEL)}
-          ${card(`#/address/${LLM_DEVNET}`, "The program", "Neuron LLM", "The code that runs the model, one Step at a time.", LLM_DEVNET)}
+          ${card(`#/address/${LLM_DEVNET}`, "The program", "neuron_llm", "The code that runs the model, one Step at a time.", LLM_DEVNET)}
           ${card(`#/address/${LLM_DEVNET_STORY}`, "The first story", story ? `${esc(plural(story.written, "word piece"))} · ${story.done ? "finished" : "writing"}` : "Not found here", storyDesc, LLM_DEVNET_STORY)}
         </div>${opening?.text ? `<blockquote class="ex-quote"><p>${opening.prompt ? `<span class="muted">${esc(opening.prompt)}</span>` : ""}${esc(clip(opening.text, 220))}</p><footer>How the first story begins. The prompt is in grey. <a href="#/address/${LLM_DEVNET_STORY}">Read all of it</a></footer></blockquote>` : ""}`)}
-        ${section("Latest Neuron LLM transactions", "What the program's newest transactions did. A run of the same thing is folded into one row.", panel(txTable(sigs, sums, { mark })), `<a class="ex-section__more" href="#/address/${LLM_DEVNET}">All transactions →</a>`)}`);
+        ${section("Latest language model transactions", "What the program's newest transactions did. A run of the same thing is folded into one row.", panel(txTable(sigs, sums, { mark })), `<a class="ex-section__more" href="#/address/${LLM_DEVNET}">All transactions →</a>`)}`);
       mark.done();
       scheduleRefresh();
       return;
@@ -1132,7 +1132,7 @@
     }
     guard(my);
     render(`<div class="ex-title"><h1>${esc(labelFor(endpoint))}</h1></div>
-      <p class="ex-lead">A Solana-compatible network. The Neuron LLM isn't deployed at the address the explorer knows, so this page shows the network itself.</p>
+      <p class="ex-lead">A Solana-compatible network. The language model isn't deployed at the address the explorer knows, so this page shows the network itself.</p>
       ${section("Status", "The network right now.", `<dl class="stats-grid">
         ${stat("Latest block", esc(num(slot)))}
         ${stat("Block height", heightR.error ? "—" : esc(num(heightR.result)))}
@@ -1206,14 +1206,14 @@
 
     let text;
     if (!txs.length) text = endpoint === LIVE ? "This block is empty. On Neuron Network that's the pause between two lines." : "This block has no transactions.";
-    else if (llmCount === 0) text = `${esc(plural(txs.length, "transaction"))}, none of them from the Neuron LLM.`;
+    else if (llmCount === 0) text = `${esc(plural(txs.length, "transaction"))}, none of them from the language model.`;
     else {
       const parts = [];
       if (who) parts.push(`${esc(who.name)}'s turn.`);
       if (prompt) parts.push(`${who ? esc(who.name) : "Someone"} sent the story so far to the model.`);
       if (written.trim()) parts.push(`The model wrote ${quote(written, 300)}.`);
       else if (!prompt) parts.push("The model worked through its layers. No new words came out in this block.");
-      if (llmCount < txs.length) parts.push(`${esc(plural(llmCount, "of its transactions", "of its transactions"))} came from the Neuron LLM.`);
+      if (llmCount < txs.length) parts.push(`${esc(plural(llmCount, "of its transactions", "of its transactions"))} came from the language model.`);
       text = parts.join(" ");
     }
     const each = decoded.map((d, i) => {
@@ -1435,16 +1435,16 @@
       body += await storyPanel(addr, llmAcc.fields.model.pubkey, Boolean(who));
       body += section("Details", "", panel(fieldList(llmAcc.fields)));
     } else if (llmAcc?.kind === "part") {
-      title = name || "Neuron LLM model part";
-      text = `Part ${esc(num(llmAcc.index + 1))} of a Neuron LLM model too big for one account. It holds ${esc(llmAcc.fields.size)} of the weights, locked together with the model.`;
+      title = name || "Language model part";
+      text = `Part ${esc(num(llmAcc.index + 1))} of a language model too big for one account. It holds ${esc(llmAcc.fields.size)} of the weights, locked together with the model.`;
       body += section("Details", "", panel(fieldList(llmAcc.fields)));
     } else if (llmAcc?.kind === "model") {
-      title = name || "Neuron LLM model";
-      text = llmAcc.locked ? `The Neuron LLM's model. Its ${esc(num(llmAcc.size))} bytes of weights are locked, so nobody can change them. Every story on this network is written with them.` : "A Neuron LLM model that's still being uploaded. It can't write until it's checked and locked.";
+      title = name || "Language model";
+      text = llmAcc.locked ? `The language model. Its ${esc(num(llmAcc.size))} bytes of weights are locked, so nobody can change them. Every story on this network is written with them.` : "A language model that's still being uploaded. It can't write until it's checked and locked.";
       body += section("Details", "", panel(fieldList(llmAcc.fields)));
     } else if (isLlmProgram) {
-      title = name || "Neuron LLM";
-      text = "The Neuron LLM program, the code that runs the model. Every prompt and every Step transaction calls it.";
+      title = name || "Language model program";
+      text = "The language model's program, the code that runs the model. Every prompt and every Step transaction calls it.";
     } else if (info.executable) {
       text = `A program: code that runs on ${esc(networkName())}.`;
     } else if (neuron) {
