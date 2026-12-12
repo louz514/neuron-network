@@ -8,7 +8,7 @@
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
   const BASE = LOCAL ? "http://127.0.0.1:4174" : "";
   // Wallets come from ../wallet.js.
-  const { choices: walletChoices, base64 } = window.NeuronWallet || { choices: () => [], base64: () => "" };
+  const { choices: walletChoices, resume: resumeWallet, current: currentWallet, forget: forgetWallet, base64 } = window.NeuronWallet || { choices: () => [], resume: async () => null, current: () => null, forget: () => {}, base64: () => "" };
   const short = (s) => (s ? `${s.slice(0, 4)}…${s.slice(-4)}` : "");
   const fmt = (n) => Number(n).toLocaleString("en-US");
   const count = (n, word) => `${fmt(n)} ${word}${n === 1 ? "" : "s"}`;
@@ -100,10 +100,12 @@
     leave.addEventListener("click", () => {
       me = null;
       sheet = null;
+      forgetWallet();
       renderStart();
     });
     say(ui.note, [`Picking as ${short(me.address)}. `, leave]);
   }
+  let opened = false; // the terminal has said whether picks are open
   async function open() {
     try {
       const r = await fetch(`${BASE}/rpc/info`, { cache: "no-store" });
@@ -111,8 +113,17 @@
     } catch (_) {
       info = null;
     }
+    opened = true;
     showCounts();
     renderStart();
+  }
+  /** A wallet connected on an earlier visit, on another page or by the header's Connect button
+   *  is this page's wallet too: the start button then reads ten lines. */
+  function adopt() {
+    const w = currentWallet();
+    if (!w || me) return;
+    me = w;
+    if (opened) renderStart();
   }
   async function connectWallet(choice) {
     try {
@@ -304,5 +315,7 @@
   // ---- done ------------------------------------------------------------------------------------
   ui.more.addEventListener("click", () => deal(ui.doneNote));
 
+  window.addEventListener("neuron:wallet", adopt);
+  resumeWallet().then(adopt);
   open();
 })();

@@ -496,7 +496,7 @@
   const joinClosed = $("[data-join-closed]");
   // Wallets come from ../wallet.js. Without it (an old copy of this page, say) there are none
   // to pick from, and the story itself still shows.
-  const { choices: walletChoices, resume: resumeWallet, forget: forgetWallet, base64 } = window.NeuronWallet || { choices: () => [], resume: async () => null, forget: () => {}, base64: () => "" };
+  const { choices: walletChoices, resume: resumeWallet, current: currentWallet, forget: forgetWallet, base64 } = window.NeuronWallet || { choices: () => [], resume: async () => null, current: () => null, forget: () => {}, base64: () => "" };
 
   let guests = null; // { nameMin, nameMax, traits, types, loves, waiting } while the feed takes characters
   let asks = null; // { max, waiting } while the feed takes questions
@@ -945,6 +945,19 @@
     resumeWallet().then((w) => {
       if (!w || me) return;
       me = w;
+      renderAsk();
+      loadProfile();
+    });
+    // The header's Connect button connects the same wallet: the bar follows it.
+    window.addEventListener("neuron:wallet", () => {
+      const w = currentWallet();
+      if (!w || (me && me.address === w.address)) return;
+      me = w;
+      profile = null;
+      mine = null;
+      editing = false;
+      trouble = null;
+      sayIn("connect", "");
       renderAsk();
       loadProfile();
     });

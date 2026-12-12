@@ -7,6 +7,9 @@
 //   <div class="site-header" data-site-header data-root="../" data-current="docs" data-section="Docs"></div>
 //   <div data-site-footer data-root="../"></div>
 //   <script src="../chrome.js"></script>   (before any script that looks for .nav)
+//
+// The header ends on the Connect button: a reader's wallet, and the way to their profile.
+// ../wallet.js runs it; a page that doesn't load that script itself gets it from here.
 (() => {
   const head = document.querySelector("[data-site-header]");
   const foot = document.querySelector("[data-site-footer]");
@@ -14,7 +17,7 @@
   // Clean URLs: the homepage is "./" (or "../", "/"), never index.html.
   const home = root || "./";
 
-  // Order of importance, the one action last (serial position); four links (Hick's law).
+  // Order of importance, the one action (Connect) last (serial position); four links (Hick's law).
   // The two places people go, the live story and the explorer, come first so they're seen first.
   // The architecture page sits in the footer; the proof stays on the landing page (#proof).
   const LINKS = [
@@ -34,6 +37,11 @@
     ["GitHub", "https://github.com/louz514/neuron-network"],
   ];
   const mark = `<img class="brand__mark" src="${root}brand/neuron-mark.png" width="215" height="202" alt="">`;
+  // The wallet this reader last connected here, so the button shows it from the first paint
+  // while wallet.js connects to it again (same key and same check as wallet.js).
+  let was = "";
+  try { was = localStorage.getItem("neuron.wallet.address") || ""; } catch (_) {}
+  const mine = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(was) ? `${was.slice(0, 4)}…${was.slice(-4)}` : "";
 
   if (head) {
     const current = head.dataset.current || "";
@@ -49,7 +57,10 @@
           </button>
           <nav class="nav__menu" id="menu" aria-label="Main" data-nav-menu>
             ${LINKS.map(([key, label, href]) => `<a href="${root}${href}"${key === current ? ' aria-current="page"' : ""}>${label}</a>`).join("\n            ")}
-            <a class="btn btn--outline btn--small" href="${root}#follow">Follow the build</a>
+            <div class="nav__wallet" data-nav-wallet>
+              <a class="btn btn--outline btn--small" href="${root}profile/" data-nav-connect>${mine || "Connect"}</a>
+              <div class="nav__pop" data-nav-pop aria-live="polite" hidden></div>
+            </div>
           </nav>
         </div>
       </header>`;
@@ -91,6 +102,14 @@
   else swipeHints();
   let swipeTimer = 0;
   window.addEventListener("resize", () => { clearTimeout(swipeTimer); swipeTimer = setTimeout(swipeHints, 150); });
+
+  // The Connect button's script, on a page that doesn't load it itself.
+  const wallet = () => {
+    if (window.NeuronWallet || !document.querySelector("[data-nav-connect]")) return;
+    document.head.append(Object.assign(document.createElement("script"), { src: `${root}wallet.js` }));
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", wallet);
+  else wallet();
 
   // Mobile menu: opens and closes at once (Doherty), closes on a link or Escape.
   const nav = document.querySelector("[data-nav]");

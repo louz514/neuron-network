@@ -73,10 +73,16 @@
         <a href="explorer/">Explorer</a>
         <a href="#how">How it works</a>
         <a href="docs/">Docs</a>
-        <a class="btn btn--outline btn--small" href="#follow">Follow the build</a>
+        <div class="nav__wallet" data-nav-wallet>
+          <a class="btn btn--outline btn--small" href="profile/" data-nav-connect>Connect</a>
+          <div class="nav__pop" data-nav-pop aria-live="polite" hidden></div>
+        </div>
       </nav>
     </div>
   </header>
+  <!-- A wallet this reader connected before shows in the button from the first paint, while
+       wallet.js connects to it again (chrome.js does the same on the other pages). -->
+  <script>try{var w=localStorage.getItem("neuron.wallet.address")||"";if(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(w))document.querySelector("[data-nav-connect]").textContent=w.slice(0,4)+"\u2026"+w.slice(-4)}catch(e){}</script>
 
   <main id="main">
     <!-- Hero: the claim, then the live story itself, big enough to read. The story is the proof
@@ -353,6 +359,7 @@
   <script src="shader.js" defer></script>
   <script src="neuron.js" defer></script>
   <script src="zoom.js" defer></script>
+  <script src="wallet.js" defer></script>
   <script src="home.js" defer></script>
 </body>
 </html>

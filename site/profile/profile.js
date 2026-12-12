@@ -9,7 +9,7 @@
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
   const FEED = LOCAL ? "http://127.0.0.1:4174/feed" : "/feed";
   // Wallets come from ../wallet.js. Without it there are none to pick from.
-  const W = window.NeuronWallet || { choices: () => [], resume: async () => null, forget: () => {}, short: (a) => a || "", base64: () => "" };
+  const W = window.NeuronWallet || { choices: () => [], resume: async () => null, current: () => null, forget: () => {}, short: (a) => a || "", base64: () => "" };
   const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
   const asked = new URLSearchParams(location.search).get("wallet");
   const theirs = asked && ADDRESS.test(asked.trim()) ? asked.trim() : null;
@@ -360,6 +360,16 @@
     if (document.hidden || saving || !profile || !profile.visit || profile.visit.state === "idle") return;
     load({ quiet: true });
   }, 10_000);
+
+  // The header's Connect button connects the same wallet: the page follows it.
+  window.addEventListener("neuron:wallet", () => {
+    const w = W.current();
+    if (!w || (me && me.address === w.address) || (asked && !theirs)) return;
+    me = w;
+    el.wallets.hidden = true;
+    if (!theirs) return load();
+    if (me.address === theirs && profile) renderProfile();
+  });
 
   if (asked && !theirs) {
     renderWait("That link doesn't hold a Solana wallet address.");
