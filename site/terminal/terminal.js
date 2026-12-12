@@ -636,8 +636,10 @@
     const wallet = me.address;
     try {
       const r = await fetch(`${FEED}/profile?wallet=${encodeURIComponent(wallet)}`, { cache: "no-store" });
-      if (me && me.address === wallet && (r.ok || r.status === 404)) {
-        profile = r.ok ? await r.json() : null;
+      // A wallet with no profile yet is `{ none: true }` (a 404 from a terminal before that).
+      const body = r.ok ? await r.json() : null;
+      if (me && me.address === wallet && (body || r.status === 404)) {
+        profile = body && !body.none ? body : null;
         againAt = Date.now() + ((profile && profile.visit && profile.visit.again) || 0) * 1000;
       }
     } catch (_) {}

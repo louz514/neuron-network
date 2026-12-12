@@ -417,10 +417,14 @@ function serveFeed(hello, status, rpc, ask = null, pick = null, profile = null) 
         takeProfile(req, res, profile).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
       } else if (url === "/feed/profile" && req.method === "GET") {
         // A wallet's profile: its name, its character and where that is (in line, in the story
-        // now, or neither), and what the wallet has done here.
+        // now, or neither), and what the wallet has done here. A wallet with none is an
+        // ordinary answer (every reader's wallet is one at first), so it isn't a 404, which a
+        // browser writes into its console as an error.
         const wallet = new URLSearchParams((req.url || "").split("?")[1] || "").get("wallet") || "";
-        const found = profile && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet) && rpcAllowed(clientOf(req), 1) ? profile.get(wallet) : null;
-        sendJson(res, found ? 200 : 404, found || { error: profile ? "none" : "closed", message: profile ? "That wallet has no profile here yet." : "The story isn't taking characters right now." });
+        if (!profile) sendJson(res, 404, { error: "closed", message: "The story isn't taking characters right now." });
+        else if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet)) sendJson(res, 400, { error: "wallet", message: "That isn't a Solana wallet address." });
+        else if (!rpcAllowed(clientOf(req), 1)) sendJson(res, 429, { error: "rate", message: "Too many requests; try again in a few seconds" });
+        else sendJson(res, 200, profile.get(wallet) || { none: true, message: "That wallet has no profile here yet." });
       } else if (url === "/rpc/info") {
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
         res.end(JSON.stringify(rpc.info()));

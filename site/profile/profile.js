@@ -239,7 +239,8 @@
     }
     if (quiet && profile) return; // a refresh that failed: what's on the page stays
     profile = null;
-    if (status === 404 && body && body.error === "none") {
+    // A wallet with no profile yet is `{ none: true }` (a 404 from a terminal before that).
+    if (body && (status === 200 ? body.none : status === 404 && body.error === "none")) {
       return own()
         ? renderWait("This wallet has no profile yet. It starts when you make your character.", { join: true })
         : renderWait("That wallet has no profile here yet.");

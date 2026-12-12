@@ -337,7 +337,9 @@ button reads "Put your character in the story", with three steps under the live 
   how long until it can go back), its visits and the lines of the latest ones, its questions
   for the cast with the answers, and how many lines it has marked. Anyone can read anyone's,
   at `https://neuronnetwork.dev/profile/?wallet=<address>`. A wallet that has only asked a
-  question or marked lines has a profile too, without a character.
+  question or marked lines has a profile too, without a character. A wallet that has done
+  nothing here gets `{"none": true}` with a 200, not a 404: every reader's wallet starts
+  that way, and a browser writes a 404 into its console as an error.
 - **The log.** Every signed profile and every finished visit is added to
   `/data/profiles.jsonl`, beside `TERMINAL_STATE` (or the file `TERMINAL_PROFILES` names), and
   a profile counts only once it's written there. Anyone can read it at
