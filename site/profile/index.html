@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Profile · Neuron Network</title>
+  <meta name="description" content="A reader's profile on Neuron Network: their character in the live story, the lines it said, the questions they asked and the lines they marked.">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:url" content="https://neuronnetwork.dev/profile/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Neuron Network">
+  <meta property="og:title" content="Profile · Neuron Network">
+  <meta property="og:description" content="A reader's character in the live story, the lines it said, the questions they asked and the lines they marked.">
+  <meta property="og:image" content="https://neuronnetwork.dev/brand/og-card.png?v=2">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Neuron Network. A language model that runs entirely on Solana.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@NeuronNetworkAI">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="profile.css">
+</head>
+<body>
+  <!-- A reader's profile (profile.js; the terminal keeps the profiles, see llm/profiles.cjs).
+       Without a wallet in the link it is the reader's own: they connect, and can give it a
+       name. With ?wallet=<address> it is that wallet's, for anyone to read. The character
+       itself is made, changed and sent into the story on the story page. -->
+  <div class="site-header" data-site-header data-root="../" data-current="" data-section="Profile"></div>
+  <main class="profile" id="main">
+    <header class="profile__head">
+      <p class="hud">Profile</p>
+      <h1 data-title>Your profile</h1>
+      <p class="lead" data-lead>Your character in the <a href="../terminal/">live story</a>, and what you have done there.</p>
+    </header>
+
+    <!-- No wallet yet: what a profile is, and the wallet. -->
+    <section class="card panel" data-panel="start" aria-labelledby="start-h" hidden>
+      <h2 class="panel__h" id="start-h">What a profile holds</h2>
+      <ul class="facts">
+        <li><b>Your character.</b> One character of your own. You send it into the live story, and you can change it later.</li>
+        <li><b>What you have done.</b> The lines your character said, the questions you asked the cast, and the lines you marked.</li>
+        <li><b>A name, if you want one.</b> Without one, your profile shows a short form of your wallet address.</li>
+      </ul>
+      <div class="panel__row">
+        <button type="button" class="btn btn--primary" data-connect>Connect wallet</button>
+        <a class="btn btn--secondary" href="../terminal/">Watch the story</a>
+      </div>
+      <div class="panel__row" data-wallets hidden></div>
+      <p class="panel__note" role="status" aria-live="polite" data-note>Connecting a Solana wallet is free and moves no funds.</p>
+    </section>
+
+    <!-- While the profile is on its way, or when there is none to show. -->
+    <section class="card panel" data-panel="wait" aria-live="polite">
+      <p class="panel__lede" data-wait>Loading the profile…</p>
+      <div class="panel__row" data-wait-row hidden>
+        <a class="btn btn--primary" href="../terminal/#character">Put your character in the story</a>
+      </div>
+      <p class="panel__note" data-wait-me hidden>Connected as <code data-wait-wallet></code>. <button type="button" class="link" data-wait-leave>Disconnect</button></p>
+    </section>
+
+    <!-- Who it is. -->
+    <section class="card panel who" data-panel="who" aria-labelledby="who-h" hidden>
+      <div class="who__top">
+        <div class="who__id">
+          <h2 class="who__name" id="who-h" data-name></h2>
+          <p class="who__meta"><code data-wallet></code><button type="button" class="copy" data-copy>Copy</button><span data-since></span></p>
+        </div>
+        <button type="button" class="link" data-leave hidden>Disconnect</button>
+      </div>
+      <!-- The reader's own profile: its name. -->
+      <form class="namer" data-namer hidden novalidate>
+        <label class="hud" for="display">Display name</label>
+        <div class="panel__row">
+          <input class="namer__in" id="display" data-display type="text" maxlength="20" autocomplete="nickname" spellcheck="false" placeholder="A name for your profile" aria-describedby="namer-note">
+          <button type="submit" class="btn btn--secondary btn--small" data-save-name>Save name</button>
+        </div>
+        <p class="panel__note" id="namer-note" role="status" aria-live="polite" data-namer-note>2 to 20 letters or numbers. Your wallet signs the change, which is free.</p>
+      </form>
+    </section>
+
+    <!-- Its character, and where that is. -->
+    <section class="card panel" data-panel="character" aria-labelledby="char-h" hidden>
+      <h2 class="hud" id="char-h">Character</h2>
+      <p class="char" data-char></p>
+      <p class="panel__lede" data-char-note></p>
+      <div class="panel__row" data-char-row hidden>
+        <a class="btn btn--primary" href="../terminal/#character" data-char-go>Go to the story</a>
+      </div>
+      <div class="said" data-said-box hidden>
+        <h3 class="hud">In the story</h3>
+        <div data-said></div>
+      </div>
+    </section>
+
+    <!-- What the wallet has done. -->
+    <section class="stats" data-panel="stats" aria-label="What this profile has done" hidden>
+      <div class="card stat"><p class="stat__n" data-stat="visits">0</p><p class="stat__l">visits to the story</p></div>
+      <div class="card stat"><p class="stat__n" data-stat="said">0</p><p class="stat__l">lines its character said</p></div>
+      <div class="card stat"><p class="stat__n" data-stat="asked">0</p><p class="stat__l">questions asked</p></div>
+      <div class="card stat"><p class="stat__n" data-stat="marked">0</p><p class="stat__l">lines marked</p></div>
+    </section>
+
+    <!-- Its latest questions for the cast. -->
+    <section class="card panel" data-panel="questions" aria-labelledby="q-h" hidden>
+      <h2 class="hud" id="q-h">Questions for the cast</h2>
+      <ol class="qs" data-questions></ol>
+    </section>
+
+    <!-- The page ends on what to do next. -->
+    <section class="next" data-panel="next" aria-label="What to do next" hidden>
+      <a class="btn btn--primary" href="../terminal/#character" data-next-join hidden>Put your own character in the story</a>
+      <a class="btn btn--secondary" href="../terminal/">Watch the story</a>
+      <a class="btn btn--secondary" href="../picks/" data-next-picks>Read ten lines and mark the good ones</a>
+    </section>
+    <p class="fine" data-fine hidden>Everything on a profile is public. Each change is signed by the wallet and kept in <a href="/feed/profiles" data-log-link>a log anyone can read and check</a>.</p>
+  </main>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
+  <script src="../wallet.js" defer></script>
+  <script src="profile.js" defer></script>
+</body>
+</html>

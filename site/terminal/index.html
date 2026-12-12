@@ -40,23 +40,37 @@
       </aside>
       <section class="story" aria-label="The story">
         <div class="story__bar">
-          <p class="story__intro" data-intro><span class="pill" data-status><i aria-hidden="true"></i><span data-status-label>Connecting</span></span><span><b data-intro-names>Lily, Ben, Max and a narrator</b> are writing a story together. Every word they write is chosen on chain, on Neuron Network.<span data-picks-link hidden> <a href="../picks/">Read ten lines and mark the good ones</a>.</span></span></p>
+          <p class="story__intro" data-intro><span class="pill" data-status><i aria-hidden="true"></i><span data-status-label>Connecting</span></span><span><b data-intro-names>Lily, Ben, Max and a narrator</b> are writing a story together. Every word they write is chosen on chain, on Neuron Network.<span data-join-link hidden> <a href="#character">Put a character of your own in it</a>.</span><span data-join-closed hidden> The story isn't taking readers' characters right now.</span><span data-picks-link hidden> <a href="../picks/">Read ten lines and mark the good ones</a>.</span></span></p>
           <div class="story__tools">
             <label class="switch"><input type="checkbox" data-details><span class="switch__track" aria-hidden="true"></span><span>How each line was made</span></label>
             <a class="btn btn--secondary btn--small" href="../explorer/?network=live">Explorer <span aria-hidden="true">↗</span></a>
           </div>
         </div>
         <div class="log" role="log" aria-label="Story" data-log></div>
-        <!-- A character of the reader's own, where the live terminal takes them (terminal.js):
-             a name and three picks, with no wallet. It waits in line, then the narrator brings
-             it into the story, it says a line, and one of the friends answers. The form reads
-             as the sentence it makes: "Mia is a shy cat who loves the moon." -->
-        <form class="guest" data-guest hidden novalidate>
-          <div class="guest__make" data-guest-make>
-            <p class="guest__lede">Put your own character in the story.</p>
-            <div class="guest__row">
+        <!-- Taking part, where the live terminal is open to it (terminal.js). A reader connects a
+             Solana wallet; signing a message there is free and moves no funds. With a wallet they
+             have a profile and one character of their own: a name and three picks, read as the
+             sentence they make ("Mia is a shy cat who loves the moon."). The character waits in
+             line, then the narrator brings it into the story, it says a line, and one of the
+             friends welcomes it. The same wallet can ask the cast a question. One thing shows at
+             a time, so the story keeps the screen. -->
+        <section class="bar" id="character" data-bar hidden aria-label="Take part in the story">
+          <!-- Not connected yet -->
+          <div class="bar__row" data-bar-closed>
+            <div class="bar__say">
+              <p class="bar__lede" data-bar-lede>Put your own character in the story.</p>
+              <p class="bar__hint" data-bar-hint>Connect a Solana wallet to make one. Connecting is free and moves no funds.</p>
+            </div>
+            <button type="button" class="btn btn--primary btn--small" data-connect>Connect wallet</button>
+          </div>
+          <div class="bar__row" data-bar-wallets hidden></div>
+
+          <!-- Connected, and making (or changing) the character -->
+          <form class="bar__part guest" data-guest hidden novalidate>
+            <p class="bar__lede" data-guest-lede>Put your own character in the story.</p>
+            <div class="bar__row">
               <label class="sr-only" for="guest-name">Your character's name</label>
-              <input class="guest__name" id="guest-name" data-guest-name type="text" maxlength="12" placeholder="Name" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done">
+              <input class="guest__name" id="guest-name" data-guest-name type="text" maxlength="12" placeholder="Name" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done" aria-describedby="guest-hint">
               <span class="guest__word">is a</span>
               <label class="sr-only" for="guest-trait">What your character is like</label>
               <select class="guest__pick" id="guest-trait" data-guest-trait></select>
@@ -65,32 +79,43 @@
               <span class="guest__word">who loves</span>
               <label class="sr-only" for="guest-love">What your character loves</label>
               <select class="guest__pick" id="guest-love" data-guest-love></select>
-              <button type="submit" class="btn btn--primary btn--small guest__send" data-guest-send>Add to the story</button>
+              <span class="guest__go">
+                <button type="submit" class="btn btn--primary btn--small guest__send" data-guest-send>Add to the story</button>
+                <button type="button" class="bar__link" data-guest-cancel hidden>Cancel</button>
+              </span>
+            </div>
+            <p class="bar__hint" id="guest-hint" data-guest-hint>A name is 2 to 12 letters. Your wallet signs it, then the narrator brings your character in, it says a line, and one of the friends welcomes it.</p>
+          </form>
+
+          <!-- Connected, with a character -->
+          <div class="bar__part" data-mine hidden>
+            <div class="bar__row">
+              <p class="bar__lede bar__who" data-mine-who></p>
+              <button type="button" class="bar__link" data-bar-change aria-label="Change your character" hidden>Change</button>
+              <button type="button" class="btn btn--primary btn--small bar__send" data-mine-send>Send into the story</button>
             </div>
           </div>
-          <div class="guest__row" data-guest-mine hidden>
-            <p class="guest__who" data-guest-who></p>
-            <button type="button" class="btn btn--secondary btn--small" data-guest-more hidden>Add another character</button>
-          </div>
-          <p class="guest__note" role="status" aria-live="polite" data-guest-note></p>
-        </form>
-        <!-- A question for the cast, where the live terminal takes them (terminal.js): the
-             reader's wallet signs it as a message, and the character answers on its next turn. -->
-        <form class="ask" data-ask hidden novalidate>
-          <div class="ask__row" data-ask-closed>
-            <p class="ask__lede">Ask Lily, Ben, Max or the narrator a question, and they answer on their next turn.</p>
-            <button type="button" class="btn btn--primary btn--small" data-ask-connect>Connect wallet</button>
-          </div>
-          <div class="ask__row" data-ask-wallets hidden></div>
-          <div class="ask__row" data-ask-open hidden>
-            <label class="sr-only" for="ask-to">Who the question is for</label>
-            <select class="ask__to" id="ask-to" data-ask-to></select>
-            <label class="sr-only" for="ask-text">Your question</label>
-            <input class="ask__text" id="ask-text" data-ask-text type="text" maxlength="100" autocomplete="off" enterkeyhint="send">
-            <button type="submit" class="btn btn--primary btn--small ask__send" data-ask-send>Sign and ask</button>
-          </div>
-          <p class="ask__note" role="status" aria-live="polite" data-ask-note></p>
-        </form>
+
+          <!-- Connected, and asking the cast a question -->
+          <form class="bar__part ask" data-ask hidden novalidate>
+            <p class="bar__lede" data-ask-lede>Ask Lily, Ben, Max or the narrator a question, and they answer on their next turn.</p>
+            <div class="bar__row">
+              <label class="sr-only" for="ask-to">Who the question is for</label>
+              <select class="ask__to" id="ask-to" data-ask-to></select>
+              <label class="sr-only" for="ask-text">Your question</label>
+              <input class="ask__text" id="ask-text" data-ask-text type="text" maxlength="100" autocomplete="off" enterkeyhint="send">
+              <button type="submit" class="btn btn--primary btn--small ask__send" data-ask-send>Sign and ask</button>
+            </div>
+          </form>
+
+          <p class="bar__note" role="status" aria-live="polite" data-bar-note></p>
+          <!-- Who is connected, and the other things this wallet can do here -->
+          <p class="bar__foot" data-bar-foot hidden>
+            <a class="bar__link" href="../profile/" data-bar-me></a>
+            <button type="button" class="bar__link" data-bar-switch hidden></button>
+            <button type="button" class="bar__link" data-bar-leave>Disconnect</button>
+          </p>
+        </section>
       </section>
     </main>
     <footer class="status">

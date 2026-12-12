@@ -186,14 +186,17 @@
     const pill = $("[data-live-state]", live);
     const label = $("[data-live-label]", live);
     const note = $("[data-live-note]", live);
-    // The button under the story. Where the live story takes readers' characters (its hello
-    // says so), it leads there: the story page, at the form that makes one.
-    const cta = $(".stage__cta a", live);
-    const ctaText = cta ? cta.textContent : "";
-    const setCta = (open) => {
-      if (!cta) return;
-      cta.textContent = open ? "Put your character in the story" : ctaText;
-      cta.setAttribute("href", open ? "terminal/#character" : "terminal/");
+    // Whether the live story takes readers' characters (its hello says so). While it does, the
+    // page invites readers to put one in; when it doesn't, or the story can't be reached, the
+    // page's buttons lead to watching instead (data-when in home.css). What the story said is
+    // remembered, so the next visit opens the right way round (the script in the head).
+    const setCharacters = (open, remember = true) => {
+      html.classList.toggle("no-characters", !open);
+      if (!remember) return;
+      try {
+        if (open) localStorage.removeItem("nn-characters");
+        else localStorage.setItem("nn-characters", "off");
+      } catch (_) {}
     };
     const KEEP = 8; // more than fit, so the fade at the top always has something to fade
     const cast = new Map();
@@ -231,7 +234,11 @@
     const local = ["localhost", "127.0.0.1"].includes(location.hostname);
     const FEED = local ? "http://127.0.0.1:4174/feed" : "/feed";
     let es = null, run = null, lastId = "", started = false, retry = 0;
-    const giveUp = setTimeout(() => { if (!connected && es) es.close(); }, 10000);
+    const giveUp = setTimeout(() => {
+      if (connected || !es) return;
+      es.close();
+      setCharacters(false, false);   // no live story to put a character in
+    }, 10000);
     const onMessage = (m) => {
       if (m.lastEventId) lastId = m.lastEventId;
       const ev = JSON.parse(m.data);
@@ -242,7 +249,7 @@
         setTimeout(() => (settled = true), 1500);
       }
       if (ev.type === "hello") {
-        setCta(Boolean(ev.guests));
+        setCharacters(Boolean(ev.guests));
         if (run !== null && ev.run === run && ev.resume) { for (const c of ev.cast || []) cast.set(c.id, c); return; }
         if (run !== null) { list.textContent = ""; turns.clear(); }   // a new story, or no resume: start fresh
         run = ev.run;
@@ -312,7 +319,11 @@
       es.onmessage = onMessage;
       es.onopen = () => { if (started) { pill.classList.add("is-live"); label.textContent = "Live"; } };
       es.onerror = () => {
-        if (!connected) { clearTimeout(giveUp); es.close(); return; }   // never connected: the starting lines stay
+        if (!connected) {   // never connected: the starting lines stay, and there's no story to join
+          clearTimeout(giveUp);
+          es.close();
+          return setCharacters(false, false);
+        }
         pill.classList.remove("is-live");
         label.textContent = "Reconnecting";
         if (es.readyState === EventSource.CLOSED) {   // the browser gave up: try again ourselves

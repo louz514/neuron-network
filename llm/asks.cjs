@@ -263,4 +263,4 @@ class Asks {
   }
 }
 
-module.exports = { Asks, AskError, TEXT_MIN, TEXT_MAX, blocked, cleanText, buildMessage, parseMessage, walletBytes, verifySignature };
+module.exports = { Asks, AskError, TEXT_MIN, TEXT_MAX, plain, blocked, cleanText, buildMessage, parseMessage, walletBytes, verifySignature };

@@ -38,7 +38,8 @@ const pq = require("./pq.cjs");
 const { Asks, AskError, TEXT_MAX, blocked } = require("./asks.cjs");
 const { Transcript, each } = require("./transcript.cjs");
 const { Picks, PickError } = require("./picks.cjs");
-const { Guests, GuestError } = require("./guests.cjs");
+const { Guests } = require("./guests.cjs");
+const { Profiles, ProfileError } = require("./profiles.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -156,12 +157,17 @@ const STORY_LOG = process.env.TERMINAL_STORY || (STATE_FILE ? path.join(path.dir
 const READER_PICKS = arg("picks", null) !== null || process.env.READER_PICKS === "1";
 const PICKS_LOG = process.env.TERMINAL_PICKS || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "picks.jsonl") : null);
 
-// Readers' characters (READER_CHARACTERS=1 on the server, chat models only): anyone on the
-// terminal page can put a character of their own into the story, with a name they type and
-// three picks from short lists (guests.cjs). No wallet and nothing to sign. The characters wait
+// Readers' profiles and characters (READER_CHARACTERS=1 on the server, chat models only): a
+// reader who connects a wallet has a profile (profiles.cjs) with one character of their own, a
+// name they type and three picks from short lists (guests.cjs). The wallet signs the profile,
+// and the same signature can send the character into the story. Characters that were sent wait
 // in a line, and each gets a visit of two or three turns: the narrator brings it in, it says a
-// line, and one of the friends answers.
+// line, and one of the friends welcomes it. Every signed profile and every visit is added to a
+// log beside the saved story, kept like the story's record (each entry names the hash of the
+// one before). Anyone can read it (GET /feed/profiles). Without a place for it the profiles
+// last only until the terminal stops.
 const READER_CHARACTERS = arg("characters", null) !== null || process.env.READER_CHARACTERS === "1";
+const PROFILES_LOG = process.env.TERMINAL_PROFILES || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "profiles.jsonl") : null);
 
 function loadState() {
   if (!STATE_FILE) return null;
@@ -332,27 +338,29 @@ async function takePick(req, res, pick) {
   }
 }
 
-// A reader's character (see guests.cjs): { name, trait, type, love } puts it in line and gets
-// back its id, how many are ahead of it and about how long the wait is. Nobody is asked who
-// they are, so the limits go by viewer, and every post also counts as two calls against the
-// viewer's and everyone's allowance (rpcAllowed).
-async function takeGuest(req, res, guest) {
-  if (!guest) return sendJson(res, 404, { error: "closed", message: "The story isn't taking characters right now." });
+// A reader's profile, in two steps (see profiles.cjs): { wallet, name, character, visit } gets
+// back the message to sign ({ sign }); { message, signature } saves the profile and, if it says
+// so, sends the character into the story. Limits are per wallet and per viewer; and since a
+// signature is checked for anything that looks like a profile, every post also counts as two
+// calls against the viewer's and everyone's allowance (rpcAllowed).
+async function takeProfile(req, res, profile) {
+  if (!profile) return sendJson(res, 404, { error: "closed", message: "The story isn't taking characters right now." });
   if (!rpcAllowed(clientOf(req), 2)) return sendJson(res, 429, { error: "rate", message: "That's a lot at once from one place. Try again in a few seconds." });
   const { body, status } = await postedObject(req);
-  if (!body) return sendJson(res, status, { error: status === 413 ? "size" : "body", message: "That isn't a character this page made. Send it again." });
+  if (!body) return sendJson(res, status, { error: status === 413 ? "size" : "body", message: "That isn't a profile this page made. Send it again." });
   try {
-    sendJson(res, 200, guest.add(body, clientOf(req)));
+    sendJson(res, 200, body.signature !== undefined ? profile.submit(body, clientOf(req)) : profile.prepare(body, clientOf(req)));
   } catch (e) {
-    if (!(e instanceof GuestError)) throw e;
+    if (!(e instanceof ProfileError)) throw e;
     sendJson(res, e.status, { error: e.code, message: e.message, retryIn: e.retryIn });
   }
 }
 
-// The terminal's three logs, for anyone to read and check: readers' questions (GET /feed/ask),
-// the story (GET /feed/story) and readers' picks (GET /feed/picks). `?from=<byte>` gives whole
-// lines from that offset, up to LOG_CHUNK, with where the next read starts and the log's size
-// in headers (X-Asks-Next and X-Asks-Size, or X-Story-…, X-Picks-…). A log only ever grows, so
+// The terminal's logs, for anyone to read and check: readers' questions (GET /feed/ask), the
+// story (GET /feed/story), readers' picks (GET /feed/picks) and readers' profiles (GET
+// /feed/profiles). `?from=<byte>` gives whole lines from that offset, up to LOG_CHUNK, with
+// where the next read starts and the log's size in headers (X-Asks-Next and X-Asks-Size, or
+// X-Story-…, X-Picks-…, X-Profiles-…). A log only ever grows, so
 // a copy is kept up to date by asking for what comes after the copy's own size
 // (llm/asks-backup.cjs, llm/story-backup.cjs, llm/picks-backup.cjs). Each "asked" line of the
 // questions and each sheet of picks carries the message and the wallet's signature of it; each
@@ -381,14 +389,14 @@ function serveLog(req, res, file, name, none) {
   res.end(buf.subarray(0, end));
 }
 
-function serveFeed(hello, status, rpc, ask = null, pick = null, guest = null) {
+function serveFeed(hello, status, rpc, ask = null, pick = null, profile = null) {
   const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
     .createServer((req, res) => {
       const origin = req.headers.origin;
       if (origin && allow.has(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
       const url = (req.url || "").split("?")[0];
-      if ((url === "/rpc" || url === "/feed/ask" || url === "/feed/picks" || url === "/feed/guest") && req.method === "OPTIONS") {
+      if ((url === "/rpc" || url === "/feed/ask" || url === "/feed/picks" || url === "/feed/profile") && req.method === "OPTIONS") {
         res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "600" });
         res.end();
       } else if (url === "/rpc" && req.method === "POST") {
@@ -403,13 +411,16 @@ function serveFeed(hello, status, rpc, ask = null, pick = null, guest = null) {
         serveLog(req, res, PICKS_LOG, "Picks", "No picks have been sent here.");
       } else if (url === "/feed/picks" && req.method === "POST") {
         takePick(req, res, pick).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
-      } else if (url === "/feed/guest" && req.method === "POST") {
-        takeGuest(req, res, guest).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
-      } else if (url === "/feed/guest" && req.method === "GET") {
-        // Where a reader's character is: in line, in the story now, or done, with its lines.
-        const id = new URLSearchParams((req.url || "").split("?")[1] || "").get("id") || "";
-        const found = guest && /^[A-Za-z0-9_-]{8,24}$/.test(id) && rpcAllowed(clientOf(req), 1) ? guest.status(id) : null;
-        sendJson(res, found ? 200 : 404, found || { error: guest ? "none" : "closed", message: guest ? "That character isn't in the line or the story." : "The story isn't taking characters right now." });
+      } else if (url === "/feed/profiles" && req.method === "GET") {
+        serveLog(req, res, PROFILES_LOG, "Profiles", "No profiles have been made here.");
+      } else if (url === "/feed/profile" && req.method === "POST") {
+        takeProfile(req, res, profile).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/feed/profile" && req.method === "GET") {
+        // A wallet's profile: its name, its character and where that is (in line, in the story
+        // now, or neither), and what the wallet has done here.
+        const wallet = new URLSearchParams((req.url || "").split("?")[1] || "").get("wallet") || "";
+        const found = profile && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet) && rpcAllowed(clientOf(req), 1) ? profile.get(wallet) : null;
+        sendJson(res, found ? 200 : 404, found || { error: profile ? "none" : "closed", message: profile ? "That wallet has no profile here yet." : "The story isn't taking characters right now." });
       } else if (url === "/rpc/info") {
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
         res.end(JSON.stringify(rpc.info()));
@@ -924,6 +935,7 @@ async function runChat() {
     submit: (body, client) => {
       const a = asks.submit(body, client);
       logAsk({ type: "asked", id: a.id, wallet: a.wallet, to: a.to, text: a.text, chain: asks.chain, message: a.message, signature: a.signature });
+      if (profiles) profiles.noteAsk({ type: "asked", id: a.id, wallet: a.wallet, to: a.to, text: a.text });
       emit({ type: "ask", id: a.id, to: a.to, by: a.wallet, text: a.text, waiting: asks.waiting });
       return { ok: true, id: a.id, to: a.to, ahead: asks.ahead(a.id) };
     },
@@ -963,28 +975,66 @@ async function runChat() {
       const sheet = picks.submit(body);
       if (!picksLog.add({ type: "picks", ...sheet })) throw new PickError("down", "Your picks couldn't be saved just now. Send them again in a minute.", { status: 503 });
       picks.taken(sheet);
+      if (profiles) profiles.notePicks(sheet.wallet, sheet.lines);
       return { ok: true, id: sheet.id, ...picks.info() };
     },
   };
-  // Readers' characters, where they're switched on: the line of them, and what the page asks.
-  const guests = READER_CHARACTERS ? new Guests({ cast: voices.map((v) => ({ id: v.id, name: v.name })), loves: Object.keys(CAST_FILE.topics) }) : null;
-  if (guests && saved) guests.restore(saved.guests);
+  // Readers' profiles and characters, where they're switched on: who each wallet is, the line
+  // of characters sent into the story, and the two steps the page takes.
+  let profiles = null;
+  let profilesLog = null;
+  const guests = READER_CHARACTERS
+    ? new Guests({
+        cast: voices.map((v) => ({ id: v.id, name: v.name })),
+        loves: Object.keys(CAST_FILE.topics),
+        // A visit that is over goes on its wallet's profile, and into the log.
+        onEnd: (v) => {
+          profiles.noteVisit(v);
+          if (profilesLog) profilesLog.add({ type: "visit", wallet: v.wallet, name: v.name, about: v.about, lines: v.lines, ended: v.ended, chain: chainNo });
+        },
+      })
+    : null;
+  if (guests) {
+    profiles = new Profiles({ line: guests, chain: chain.node.genesis.genesis_blockhash });
+    try {
+      if (PROFILES_LOG) {
+        profilesLog = new Transcript(PROFILES_LOG);
+        if (fs.existsSync(PROFILES_LOG)) each(PROFILES_LOG, (e) => profiles.addLogged(e));
+      } else console.error("profiles last only until this stops: there is no place to keep them (TERMINAL_STATE)");
+      // What each wallet did before: its questions and its picks, from their own logs.
+      if (ASKS_LOG && fs.existsSync(ASKS_LOG)) each(ASKS_LOG, (e) => profiles.noteAsk(e));
+      if (PICKS_LOG && fs.existsSync(PICKS_LOG)) each(PICKS_LOG, (e) => { if (e.type === "picks") profiles.notePicks(e.wallet, e.lines); });
+    } catch (e) {
+      console.error(`the profiles' log couldn't be read: ${PROFILES_LOG}: ${e.message}`);
+    }
+    if (saved) guests.restore(saved.guests);
+  }
   // How long a turn has been taking, pause included, so a reader can be told about how long
   // the wait is. Unknown until a turn has been written.
   let turnMs = 0;
   const waitFor = (turns) => (turns === null || turns === undefined || !turnMs ? null : Math.max(10, Math.ceil((turns * turnMs) / 10_000) * 10));
-  const guestsInfo = () => (guests ? { ...guests.options(), waiting: guests.waiting } : null);
-  const guestApi = guests && {
-    add: (body, client) => {
-      const g = guests.add(body, client);
-      emit({ type: "guest", waiting: guests.waiting });
-      const s = guests.status(g.id);
-      return { ok: true, id: g.id, name: g.name, about: g.about, ahead: s.ahead, wait: waitFor(s.turns) };
+  const guestsInfo = () => (guests ? { ...guests.options(), ...profiles.options(), waiting: guests.waiting } : null);
+  /** A wallet's profile for the pages: what profiles.cjs holds, and where its character is. */
+  const profileOf = (wallet) => {
+    const p = profiles.get(wallet);
+    if (!p) return null;
+    const s = p.character ? guests.status(wallet) : null;
+    return { ...p, visit: s && { state: s.state, ahead: s.ahead, wait: s.state === "waiting" ? waitFor(s.turns) : undefined, lines: s.state === "now" ? s.lines : s.last ? s.last.lines : undefined, was: s.last ? s.last.name : undefined, again: s.again } };
+  };
+  const profileApi = guests && {
+    prepare: (body, client) => ({ sign: profiles.prepare(body, client) }),
+    submit: (body, client) => {
+      // Counted only once it's in the log, where there is one: the log is what the profiles are.
+      const entry = profiles.check(body, client);
+      if (profilesLog && !profilesLog.add(entry)) throw new ProfileError("down", "Your profile couldn't be saved just now. Send it again in a minute.", { status: 503 });
+      const p = profiles.apply(entry);
+      if (entry.visit) {
+        guests.join(entry.wallet, p.character, p.name);
+        emit({ type: "guest", waiting: guests.waiting });
+      }
+      return { ok: true, id: entry.id, profile: profileOf(entry.wallet) };
     },
-    status: (id) => {
-      const s = guests.status(id);
-      return s && { ...s, turns: undefined, wait: s.state === "waiting" ? waitFor(s.turns) : undefined };
-    },
+    get: (wallet) => profileOf(wallet),
   };
   const keep = (entry) => {
     if (!transcript) return false;
@@ -1028,8 +1078,8 @@ async function runChat() {
     asks: asksInfo(),
     // Whether readers can send picks on the story's lines, and how many have been sent.
     picks: picksInfo(),
-    // Whether readers can put a character of their own into the story: the lists it is made
-    // from, and how many wait.
+    // Whether readers can make a profile and put a character of their own into the story:
+    // the lists it is made from, how long a name may be, and how many wait.
     guests: guestsInfo(),
   });
   const recentTurns = [];
@@ -1058,8 +1108,10 @@ async function runChat() {
     // Readers' picks at /feed/picks: how many lines a sheet holds, the counts so far, and the
     // log's length and the hash of its last entry.
     picks: picks ? { ...picks.info(), record: picksLog.info() } : null,
-    // Readers' characters: how many wait for their visit, and how many were taken since the start.
-    guests: guests ? { waiting: guests.waiting, added: guests.added } : null,
+    // Readers' profiles and characters: how many profiles there are, how many characters wait
+    // for their visit and how many were sent in since the start, and the profiles' log (its
+    // length and the hash of its last entry).
+    guests: guests ? { profiles: profiles.count, waiting: guests.waiting, sent: guests.sent, record: profilesLog ? profilesLog.info() : null } : null,
     turns: recentTurns,
   });
   const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, asksWaiting: asks ? asks.waiting : null, guestsWaiting: guests ? guests.waiting : null, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
@@ -1082,6 +1134,7 @@ async function runChat() {
     turnsOnChain = 0;
     if (asks) asks.chain = chain.node.genesis.genesis_blockhash;
     if (picks) picks.reset(chain.node.genesis.genesis_blockhash);
+    if (profiles) profiles.chain = chain.node.genesis.genesis_blockhash;
     for (const v of voices) v.chainLines = 0;
     recentTurns.length = 0;
     keepStart(turnNow);
@@ -1090,7 +1143,7 @@ async function runChat() {
   };
 
   if (RECORD) emit(hello());
-  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi, pickApi, guestApi);
+  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi, pickApi, profileApi);
   console.error(`${info.name} (${info.fingerprint.slice(0, 16)}…) at genesis on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` + (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") + (KEEP_CHAIN ? `; one chain, kept in ${process.env.TERMINAL_WORK || "target/terminal"}` + (SETTLEMENT ? `, checkpointed to Solana every ${SETTLEMENT.every_blocks} blocks` : "") : Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : ""));
 
   const lines = [];
@@ -1171,7 +1224,7 @@ async function runChat() {
     const starts = chapterTurn === 0 || !story;
     // A reader's character, if one is in the story or next in line (never on the turn that
     // opens a chapter): its visit takes the next turns. The narrator brings it in, it says a
-    // line, and a friend answers (guests.cjs). A turn that fails and is written again gets
+    // line, and a friend welcomes it (guests.cjs). A turn that fails and is written again gets
     // the same step of the same visit.
     const visit = guests && !starts ? guests.turn(chapter) : null;
     // The narrator opens each chapter and comes in every third turn of it.
@@ -1193,9 +1246,10 @@ async function runChat() {
         ? visit.step === "arrives" ? guestArrives(visit.guest) : visit.step === "speaks" ? guestSays(visit.guest, to, visit.again) : guestAnswered(who, visit.guest)
         : asked ? readerAsk(kind, who, asked.text) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
     const ask = asked ? { id: asked.id, by: asked.wallet, text: asked.text } : undefined;
-    // On the events and in the record of a visit's turns: whose visit, and which step of it.
+    // On the events and in the record of a visit's turns: whose visit (the character, the
+    // wallet it belongs to and the name on that wallet's profile), and which step of it.
     // `name` is the speaker's, on the character's own line (it isn't one of the cast).
-    const guest = visit ? { name: visit.guest.name, about: visit.guest.about, step: visit.step } : undefined;
+    const guest = visit ? { name: visit.guest.name, about: visit.guest.about, step: visit.step, wallet: visit.guest.wallet, by: visit.guest.by || undefined } : undefined;
     const name = guestVoice ? guestVoice.name : undefined;
     // What a turn took, pause included, kept as a moving average for the wait a reader is told.
     const timed = () => { turnMs = turnMs ? turnMs * 0.8 + (Date.now() - began) * 0.2 : Date.now() - began; };
@@ -1318,6 +1372,7 @@ async function runChat() {
     if (asked) {
       asks.answered(asked.id);
       logAsk({ type: "answered", id: asked.id, wallet: asked.wallet, n, who: who.id, line, promptTx, slots, chain: asks.chain });
+      if (profiles) profiles.noteAsk({ type: "answered", id: asked.id, wallet: asked.wallet, n, line });
     }
     if (visit) guests.wrote({ n, who: narrate ? null : who.name, line });
     emit({ type: "end", n, who: who.id, name, line, tokens: kept, stepTxs: steps, slots, ms: r.ms, session: sessionOf(), prompt: question, promptTx, ask, guest });

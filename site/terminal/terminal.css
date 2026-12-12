@@ -109,7 +109,9 @@ body { overflow: hidden; }
 }
 /* A reader's question, above the line that answers it: their wallet where a name goes. */
 .l--ask { margin-bottom: var(--space-2); }
-.l--ask .l__who { letter-spacing: 0; text-transform: none; color: var(--color-text-faint); }
+.l--ask .l__who { letter-spacing: 0; text-transform: none; color: var(--color-text-faint); overflow-wrap: anywhere; }
+.l--ask .l__who a { color: var(--color-text-secondary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 3px; }
+.l--ask .l__who a:hover { color: var(--color-text-primary); }
 .l--ask .l__body { color: var(--color-text-secondary); }
 /* Notes from the story itself: a character's likes changing, a turn that came to nothing. */
 .note { max-width: 60em; margin: 0 0 var(--space-4) calc(6.5em + var(--space-4)); font-size: 14px; color: var(--color-text-faint); }
@@ -120,61 +122,58 @@ body { overflow: hidden; }
 .chapter { display: flex; align-items: center; gap: var(--space-4); max-width: 60em; margin: var(--space-8) 0 var(--space-6); font: 500 12px/1 var(--font-mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--color-text-secondary); }
 .chapter::before, .chapter::after { content: ""; flex: 1; height: 1px; background: var(--color-border); }
 
-/* ----- A question for the cast ----- */
-/* A character of the reader's own: the form reads as the sentence it makes ("Mia is a shy cat
-   who loves the moon."), with the one filled button of the page at its end. */
-.guest { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-8) var(--space-3); border-top: 1px solid var(--color-border); background: var(--color-surface); }
-.guest[hidden], .guest__make[hidden], .guest__row[hidden] { display: none; }
-.guest__make { display: grid; gap: var(--space-2); }
-.guest__lede { font-size: 17px; font-weight: 500; color: var(--color-text-primary); }
-.guest__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); max-width: 64em; }
+/* ----- Taking part ----- */
+/* One bar under the story, one thing in it at a time: connect a wallet, make a character (the
+   form reads as the sentence it makes, "Mia is a shy cat who loves the moon."), send it into
+   the story, or ask the cast a question. Whatever shows holds the page's one filled button. */
+.bar { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-8) var(--space-3); border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.bar[hidden], .bar__row[hidden], .bar__part[hidden], .bar__foot[hidden], .bar__link[hidden] { display: none; }
+@media (max-width: 860px) { .bar { padding: var(--space-3) var(--space-4); } }
+.bar__part { display: grid; gap: var(--space-2); }
+.bar__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); max-width: 64em; }
+.bar__say { flex: 1 1 18em; display: grid; gap: 2px; }
+.bar__lede { font-size: 17px; font-weight: 500; color: var(--color-text-primary); }
+.bar__who { flex: 0 1 auto; min-width: 0; font-weight: 400; }
+.bar__send { margin-left: auto; }
+.bar__who b { font-weight: 700; }
+.bar__hint { max-width: 64em; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+.bar__note { max-width: 64em; min-height: 1.5em; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+.bar__note:empty { display: none; }
+.bar__note.is-told { color: var(--color-text-primary); }
+.bar__note a, .bar__link { color: var(--color-text-secondary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 3px; }
+.bar__note a:hover, .bar__link:hover { color: var(--color-text-primary); text-decoration-color: var(--color-primary); }
+.bar__link { display: inline-flex; align-items: center; min-height: 32px; padding: 0; border: 0; background: none; font: inherit; font-size: 14px; cursor: pointer; }
+.bar__link:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; border-radius: 2px; }
+.bar__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-5); max-width: 64em; font-size: 14px; }
+.bar__foot [data-bar-me] { color: var(--color-text-primary); }
+.bar .btn:disabled { opacity: 0.45; cursor: default; }
+.guest__go { display: inline-flex; align-items: center; gap: var(--space-4); }
 .guest__word { font-size: 15px; color: var(--color-text-secondary); white-space: nowrap; }
-.guest__name, .guest__pick { min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-background); color: var(--color-text-primary); font: inherit; font-size: 16px; }
+.guest__name, .guest__pick, .ask__to, .ask__text { min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-background); color: var(--color-text-primary); font: 16px/1.4 var(--font-sans); }
 .guest__name { flex: 0 1 9.5em; min-width: 6em; }
-.guest__name::placeholder { color: var(--color-text-faint); }
-.guest__name:focus-visible, .guest__pick:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
-.guest__who { flex: 1 1 18em; font-size: 17px; color: var(--color-text-primary); }
-.guest__who b { font-weight: 700; }
-.guest__note { max-width: 64em; min-height: 1.5em; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
-.guest__note:empty { display: none; }
-.guest__note.is-told { color: var(--color-text-primary); }
-@media (pointer: coarse) { .guest__name, .guest__pick { min-height: var(--target); } }
-/* While characters are open, theirs is the page's one filled button: the question's steps down. */
-.has-guest .ask .btn--primary { background: var(--color-background); border-color: var(--color-border); color: var(--color-text-primary); }
-.has-guest .ask .btn--primary:hover { border-color: var(--color-secondary); }
-/* A reader's character speaks in Bone, apart from the cast's own colours. */
-.c-guest .l__who { color: var(--color-text-primary); }
-.ask { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-8); border-top: 1px solid var(--color-border); background: var(--color-surface); }
-.ask[hidden], .ask__row[hidden] { display: none; }
-@media (max-width: 860px) { .ask { padding: var(--space-3) var(--space-4); } }
-.ask__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); max-width: 64em; }
-.ask__lede { flex: 1 1 18em; font-size: 15px; color: var(--color-text-secondary); }
-.ask__to, .ask__text { min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-background); color: var(--color-text-primary); font: 16px/1.4 var(--font-sans); }
 .ask__text { flex: 1 1 14em; min-width: 0; }
-.ask__text::placeholder { color: var(--color-text-faint); }
-.ask__to:focus-visible, .ask__text:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
-.ask__wallet { display: inline-flex; align-items: center; gap: var(--space-2); }
-.ask__wallet img { width: 20px; height: 20px; border-radius: 4px; }
-.ask__note { max-width: 64em; min-height: 1.5em; font-size: 13px; line-height: 1.5; color: var(--color-text-faint); }
-.ask__note:empty { display: none; }
-.ask__note.is-told { color: var(--color-text-primary); }
-.ask__note a, .ask__link { color: var(--color-text-secondary); text-decoration: underline; text-decoration-color: var(--color-border-strong); text-underline-offset: 2px; }
-.ask__note a:hover, .ask__link:hover { color: var(--color-text-primary); }
-.ask__link { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
-@media (pointer: coarse) { .ask__to, .ask__text { min-height: var(--target); } }
-/* On a phone, who it's for and the question share a row, with the button under them. */
-@media (max-width: 560px) {
-  .ask__text { flex-basis: 8em; }
-  .ask__send { flex: 1 1 100%; }
+.guest__name::placeholder, .ask__text::placeholder { color: var(--color-text-faint); }
+.guest__name:focus-visible, .guest__pick:focus-visible, .ask__to:focus-visible, .ask__text:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.bar__wallet { display: inline-flex; align-items: center; gap: var(--space-2); }
+.bar__wallet img { width: 20px; height: 20px; border-radius: 4px; }
+@media (pointer: coarse) {
+  .guest__name, .guest__pick, .ask__to, .ask__text, .bar__link { min-height: var(--target); }
+  .bar .btn--small { min-height: var(--target); }
 }
-
-@media (max-width: 860px) { .guest { padding: var(--space-3) var(--space-4); } }
-/* On a phone the sentence wraps: the name on a row of its own, the button under it all. */
+/* On a phone each sentence wraps: the name on a row of its own, the button under it all
+   (with "Cancel" beside it while a character is being changed). */
 @media (max-width: 560px) {
+  .bar__lede { font-size: 16px; }
   .guest__name { flex: 1 1 100%; }
   .guest__pick { flex: 1 1 auto; }
-  .guest__send { flex: 1 1 100%; }
+  .ask__text { flex-basis: 8em; }
+  .bar__row > .btn { flex: 1 1 100%; }
+  .bar__who { flex: 1 1 0; }
+  .guest__go { flex: 1 1 100%; }
+  .guest__go .btn { flex: 1 1 auto; }
 }
+/* A reader's character speaks in Bone, apart from the cast's own colours. */
+.c-guest .l__who { color: var(--color-text-primary); }
 
 /* ----- Status line ----- */
 .status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-6); padding: var(--space-2) var(--space-5); border-top: 1px solid var(--color-border); font: 12px/1.5 var(--font-mono); color: var(--color-text-faint); }

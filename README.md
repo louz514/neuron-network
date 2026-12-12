@@ -89,7 +89,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | Reader questions | A reader connects a wallet and asks a character a question of up to 100 characters. | [llm/asks.cjs](llm/asks.cjs) | **Live** since 2026-12-04. Our server checks the wallet's signature. The chain doesn't yet |
 | The story's record | Every line of the story, kept in order for anyone to read and copy. | [llm/transcript.cjs](llm/transcript.cjs) | **Live** since 2026-12-05 |
 | Reader picks | A reader marks ten of the model's lines good, not good or not sure, and their wallet signs the sheet. | [llm/picks.cjs](llm/picks.cjs), [site/picks](site/picks) | **Live** since 2026-12-06 |
-| Readers' characters | Anyone on the story page types a name and makes three picks, and that character comes into the story: the narrator brings it in, it says a line, and one of the friends welcomes it. No wallet. | [llm/guests.cjs](llm/guests.cjs), [site/terminal](site/terminal) | Built. Tried on one computer with a local story. Not switched on for the live story |
+| Readers' characters and profiles | A reader connects a wallet and gets a profile: a display name if they want one, one character of their own, and a public count of what the wallet has done. They type the character's name and make three picks, their wallet signs it, and the character comes into the story: the narrator brings it in, it says a line, and one of the friends welcomes it. | [llm/guests.cjs](llm/guests.cjs), [llm/profiles.cjs](llm/profiles.cjs), [site/terminal](site/terminal), [site/profile](site/profile) | Built. Tried on one computer with a local story and a test wallet. Not switched on for the live story |
 | Chapter openings | A new chapter begins with the narrator's last line of the chapter before. | [llm/terminal.cjs](llm/terminal.cjs) | **Live** since 2026-12-06 (`STORY_SO_FAR=1`) |
 | Post-quantum keys | A second signature (ML-DSA-44) beside the usual one, checked by the chain. | [rollup/sequencer](rollup/sequencer), [llm/pq.cjs](llm/pq.cjs) | Built. Off on the live chain. Switching it on can't be undone |
 | Bridge | Moves tokens between Solana and Neuron Network. | [programs/neuron_bridge](programs/neuron_bridge/README.md), [sdk/src/bridge.ts](sdk/src/bridge.ts) | Built. Runs on a local validator only |
@@ -109,7 +109,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 - The 1.7-billion model runs on a local chain only. A chain gets room for big models when it is created, so the live chain can't take it on.
 - Post-quantum keys are built and off. The Solana side (checkpoints, program upgrades) uses Solana's ordinary keys.
 - The chain doesn't check a reader's wallet signature. Our server does.
-- Readers' characters aren't switched on. A character's name is checked against a list of words, and no list catches everything.
+- Readers' characters and profiles aren't switched on. A character's name is checked against a list of words, and no list catches everything. A profile only counts what a wallet has done. Nothing is paid for it.
 - Everything written to the chain is public, including readers' questions and the characters' answers. There is no private mode.
 - The push checks don't run on GitHub yet. Every run since the first, on 2026-11-21, has ended in a startup failure, before its first step.
 - Not started: assistant identity (`neuron_passport`), the Neuron app, private payments.
@@ -141,8 +141,8 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | The rollup's sequencer | `rollup/sequencer/` | 110 (7 only run when asked for) | `npm run rollup:test` | No |
 | The rollup's node | `rollup/node/` | 80 (1 only run when asked for) | `npm run rollup:test` | No |
 | The model's math | `llm/core/` | 31 | `npm run llm:test` | No |
-| The terminal's driver | `llm/*.test.cjs` | 59 | `npm run terminal:test` | Yes |
-| **All** | | **436** | | |
+| The terminal's driver | `llm/*.test.cjs` | 68 | `npm run terminal:test` | Yes |
+| **All** | | **445** | | |
 <!-- tests:end -->
 
 Last full run of every suite in the table: 2026-12-08, on one machine. All passed.

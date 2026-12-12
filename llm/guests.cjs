@@ -1,10 +1,11 @@
-// Characters from readers of the live story.
+// Readers' characters in the live story.
 //
-// Anyone on the terminal page can put a character of their own into the story, with no wallet
-// and nothing to sign: a name they type, and three picks from short lists (what the character
-// is like, what it is, and one thing it loves). "Mia is a shy cat who loves the moon." The
-// characters wait in a line. When one's turn comes, the story gives it a visit: the narrator
-// brings it in, it says a line, and one of the friends answers. Then the next one comes in.
+// A reader with a profile (profiles.cjs) has one character of their own: a name they type, and
+// three picks from short lists (what the character is like, what it is, and one thing it
+// loves). "Mia is a shy cat who loves the moon." Their wallet signs it, and they can send it
+// into the story. The characters that were sent wait in a line. When one's turn comes, the
+// story gives it a visit: the narrator brings it in, it says a line, and one of the friends
+// welcomes it. Then the next one comes in. A character can come back later.
 //
 // What a reader may send is narrow on purpose. It goes into the model's prompt, onto a public
 // page and onto the chain for good, and the model is small enough to repeat what it's told. So
@@ -12,9 +13,9 @@
 // question does (asks.cjs). The rest is picked from lists, and the thing a character loves is
 // one of the topics the model is known to write about (cast.json).
 //
-// Nobody is asked who they are, so the limits go by where a request comes from.
+// This file is the character and the line. Who a wallet is, and the message it signs, are in
+// profiles.cjs.
 
-const crypto = require("crypto");
 const { blocked } = require("./asks.cjs");
 
 const NAME_MIN = 2;
@@ -39,7 +40,7 @@ class GuestError extends Error {
 
 /** The name as the story will write it ("mia" and "MIA" are "Mia"). Throws a GuestError when
  *  it isn't letters only, is too short or long, is taken by the cast, or is a word the story
- *  won't take. `taken`: names already in the story, lowercase. */
+ *  won't take. `taken`: the cast's names, lowercase. */
 function cleanName(raw, taken = []) {
   const ask = `Give your character a name of ${NAME_MIN} to ${NAME_MAX} letters.`;
   if (typeof raw !== "string") throw new GuestError("name", ask);
@@ -55,29 +56,32 @@ function cleanName(raw, taken = []) {
 /** "a shy cat who loves the moon" */
 const aboutOf = ({ trait, type, love }) => `a ${trait} ${type} who loves ${love}`;
 
+const waitWords = (secs) => {
+  const mins = Math.ceil(secs / 60);
+  return mins <= 1 ? "a minute" : `${mins} minutes`;
+};
+
 const DEFAULT_LIMITS = {
-  clientPer10Min: 3, // characters one address on the network may add in ten minutes
-  clientPerDay: 20, // and in a day
+  againMs: 10 * 60_000, // a character can come back this long after its last visit ended
   waitingMax: 300, // characters in line, for everyone
   busyAt: 10, // with this many waiting, a visit is two turns (it comes in, it speaks), not three
   tries: 2, // turns the narrator gets to bring a character in, and the character to say its line
-  doneKept: 300, // visits that are over and still remembered, for a reader who comes back
+  doneKept: 2000, // wallets whose last visit is remembered
 };
-const DAY = 24 * 3600_000;
 
 class Guests {
   /** `cast`: the story's own characters, [{ id, name }]. `loves`: the things a character may
-   *  love (the topics the model knows). */
-  constructor({ cast, loves, limits = {}, now = Date.now }) {
+   *  love (the topics the model knows). `onEnd(visit)`: told each visit that is over. */
+  constructor({ cast, loves, limits = {}, now = Date.now, onEnd = null }) {
     this.taken = cast.map((c) => c.name.toLowerCase());
     this.loves = loves;
     this.limits = { ...DEFAULT_LIMITS, ...limits };
     this.now = now;
-    this.pending = []; // the line, oldest first
+    this.onEnd = onEnd;
+    this.pending = []; // the line, oldest first: { wallet, by, name, trait, type, love, about, at }
     this.visit = null; // the character in the story now: { guest, step, tries, chapter, lines }
-    this.done = new Map(); // id -> a visit that is over: { ...guest, lines, ended }
-    this.byClient = new Map(); // client -> times it added a character, within a day
-    this.added = 0; // characters taken since the start
+    this.done = new Map(); // wallet -> its last visit: { wallet, name, about, lines, ended }
+    this.sent = 0; // characters sent in since the start
   }
 
   get waiting() {
@@ -86,23 +90,39 @@ class Guests {
 
   /** What the page builds its form from. */
   options() {
-    return { nameMin: NAME_MIN, nameMax: NAME_MAX, traits: TRAITS, types: TYPES, loves: this.loves };
+    return { nameMin: NAME_MIN, nameMax: NAME_MAX, traits: TRAITS, types: TYPES, loves: this.loves, againSecs: Math.round(this.limits.againMs / 1000) };
   }
 
-  /** A reader's character joins the line. Throws a GuestError if it can't. */
-  add({ name, trait, type, love } = {}, client = "?") {
+  /** A character as the story takes it: { name, trait, type, love, about }. Throws a
+   *  GuestError if the name won't do or a pick isn't from its list. */
+  character({ name, trait, type, love } = {}) {
     const clean = cleanName(name, this.taken);
     if (!TRAITS.includes(trait) || !TYPES.includes(type) || !this.loves.includes(love)) throw new GuestError("sheet", "Pick one from each list.");
-    const now = this.now();
-    const mine = (this.byClient.get(client) || []).filter((t) => now - t < DAY);
-    if (mine.filter((t) => now - t < 600_000).length >= this.limits.clientPer10Min) throw new GuestError("rate", "That's a lot of characters from one place. Try again in a few minutes.", { status: 429, retryIn: 600 });
-    if (mine.length >= this.limits.clientPerDay) throw new GuestError("rate", "That's a lot of characters from one place today. Come back tomorrow.", { status: 429 });
+    return { name: clean, trait, type, love, about: aboutOf({ trait, type, love }) };
+  }
+
+  /** Seconds until `wallet`'s character can come back (0: it can now). */
+  againIn(wallet) {
+    const last = this.done.get(wallet);
+    if (!last) return 0;
+    return Math.max(0, Math.ceil((Date.parse(last.ended) + this.limits.againMs - this.now()) / 1000));
+  }
+
+  /** Throws a GuestError if `wallet`'s character can't join the line right now. */
+  checkJoin(wallet) {
+    if (this.pending.some((g) => g.wallet === wallet) || (this.visit && this.visit.guest.wallet === wallet)) throw new GuestError("busy", "Your character is already on its way into the story.", { status: 429 });
+    const again = this.againIn(wallet);
+    if (again > 0) throw new GuestError("wait", `Your character can come back in ${waitWords(again)}.`, { status: 429, retryIn: again });
     if (this.pending.length >= this.limits.waitingMax) throw new GuestError("full", "A lot of characters are waiting. Try again in a few minutes.", { status: 429, retryIn: 300 });
-    const guest = { id: crypto.randomBytes(9).toString("base64url"), name: clean, trait, type, love, about: aboutOf({ trait, type, love }), at: new Date(now).toISOString() };
-    this.byClient.set(client, [...mine, now]);
-    if (this.byClient.size > 20_000) for (const [k, v] of this.byClient) if (!v.some((t) => now - t < DAY)) this.byClient.delete(k);
+  }
+
+  /** `wallet`'s character joins the line. `character` is what `character()` gave; `by` is the
+   *  name on the wallet's profile, if it has one. */
+  join(wallet, character, by = null) {
+    this.checkJoin(wallet);
+    const guest = { wallet, by, ...character, at: new Date(this.now()).toISOString() };
     this.pending.push(guest);
-    this.added += 1;
+    this.sent += 1;
     return guest;
   }
 
@@ -111,30 +131,30 @@ class Guests {
     return this.pending.length >= this.limits.busyAt ? 2 : 3;
   }
 
-  /** How many turns of the story come before `id`'s own first turn, or null if it isn't in line. */
-  turnsAhead(id) {
-    const i = this.pending.findIndex((g) => g.id === id);
+  /** How many turns of the story come before `wallet`'s character's first turn, or null if
+   *  it isn't in line. */
+  turnsAhead(wallet) {
+    const i = this.pending.findIndex((g) => g.wallet === wallet);
     if (i < 0) return null;
     const order = ["arrives", "speaks", "answered"];
     const left = this.visit ? Math.max(1, this.visitTurns - order.indexOf(this.visit.step)) : 0;
     return left + i * this.visitTurns;
   }
 
-  /** Where a character is: in line, in the story now, or done, with the lines of its visit.
-   *  Null for one this doesn't know (it was never here, or it was long ago). */
-  status(id) {
-    const i = this.pending.findIndex((g) => g.id === id);
-    if (i >= 0) return { state: "waiting", ahead: i + (this.visit ? 1 : 0), turns: this.turnsAhead(id), name: this.pending[i].name, about: this.pending[i].about };
-    if (this.visit && this.visit.guest.id === id) return { state: "now", name: this.visit.guest.name, about: this.visit.guest.about, lines: this.visit.lines };
-    const d = this.done.get(id);
-    return d ? { state: "done", name: d.name, about: d.about, lines: d.lines } : null;
+  /** Where `wallet`'s character is: in line, in the story now, or neither, with its last
+   *  visit and how many seconds until it can come back. */
+  status(wallet) {
+    const i = this.pending.findIndex((g) => g.wallet === wallet);
+    if (i >= 0) return { state: "waiting", ahead: i + (this.visit ? 1 : 0), turns: this.turnsAhead(wallet) };
+    if (this.visit && this.visit.guest.wallet === wallet) return { state: "now", lines: this.visit.lines };
+    return { state: "idle", last: this.done.get(wallet) || null, again: this.againIn(wallet) };
   }
 
   // ---- the story's side -----------------------------------------------------------------
 
   /** The visit the story's next turn belongs to, if any: the one under way, or the next
    *  character in line coming in. `step` is "arrives" (the narrator brings it in), "speaks"
-   *  (its own line) or "answered" (a friend answers it). `again`: a new chapter began since
+   *  (its own line) or "answered" (a friend welcomes it). `again`: a new chapter began since
    *  it came in, so the story no longer holds who it is. Asking twice gives the same answer:
    *  a visit moves on only when `wrote` or `passed` says its turn is over. */
   turn(chapter) {
@@ -174,24 +194,28 @@ class Guests {
   end() {
     const v = this.visit;
     this.visit = null;
-    this.done.set(v.guest.id, { ...v.guest, lines: v.lines, ended: new Date(this.now()).toISOString() });
+    const ended = { wallet: v.guest.wallet, name: v.guest.name, about: v.guest.about, lines: v.lines, ended: new Date(this.now()).toISOString() };
+    this.done.delete(ended.wallet);
+    this.done.set(ended.wallet, ended);
     while (this.done.size > this.limits.doneKept) this.done.delete(this.done.keys().next().value);
+    if (this.onEnd) this.onEnd(ended);
   }
 
   // ---- across a restart -----------------------------------------------------------------
 
   toJSON() {
-    return { pending: this.pending, visit: this.visit, done: [...this.done.values()].slice(-100), added: this.added };
+    return { pending: this.pending, visit: this.visit, done: [...this.done.values()].slice(-200), sent: this.sent };
   }
 
   restore(saved) {
     if (!saved) return;
-    this.pending = Array.isArray(saved.pending) ? saved.pending : [];
+    const whole = (g) => g && typeof g.wallet === "string" && typeof g.name === "string";
+    this.pending = (Array.isArray(saved.pending) ? saved.pending : []).filter(whole);
     // A visit the stop cut short starts over: its turn is written again from the top.
-    if (saved.visit && saved.visit.guest) this.pending.unshift(saved.visit.guest);
-    this.done = new Map((saved.done || []).map((d) => [d.id, d]));
-    this.added = saved.added || 0;
+    if (saved.visit && whole(saved.visit.guest)) this.pending.unshift(saved.visit.guest);
+    this.done = new Map((saved.done || []).filter((d) => d && d.wallet).map((d) => [d.wallet, d]));
+    this.sent = saved.sent || 0;
   }
 }
 
-module.exports = { Guests, GuestError, cleanName, aboutOf, TRAITS, TYPES, NAME_MIN, NAME_MAX };
+module.exports = { Guests, GuestError, cleanName, aboutOf, TRAITS, TYPES, NAME_MIN, NAME_MAX, NAME_STEMS };

@@ -473,182 +473,61 @@
     };
   }
 
-  // ---- a character of the reader's own ---------------------------------------------------------
-  // Where the live terminal takes them (its hello says so, with the lists a character is made
-  // from), a reader types a name and picks what the character is like, what it is and one
-  // thing it loves. No wallet. The character waits in line; then the narrator brings it into
-  // the story, it says a line, and one of the friends answers.
-  const guestEl = $("[data-guest]");
-  const storyEl = $(".story");
-  const gui = guestEl
+  // ---- taking part: a wallet, a character, a question ---------------------------------------
+  // Where the live terminal is open to it (its hello says so), a reader connects a Solana
+  // wallet. Signing a message there costs nothing and moves no funds. With a wallet they have
+  // a profile and one character of their own: a name they type and three picks from lists.
+  // The wallet signs the profile, and the same signature sends the character into the story,
+  // where it waits in line; then the narrator brings it in, it says a line, and one of the
+  // friends welcomes it. The same wallet can ask the cast a short question, which the
+  // character answers on its next turn. The bar under the story shows one of these at a time.
+  const bar = $("[data-bar]");
+  const B = bar
     ? {
-        make: $("[data-guest-make]", guestEl), name: $("[data-guest-name]", guestEl), trait: $("[data-guest-trait]", guestEl), type: $("[data-guest-type]", guestEl), love: $("[data-guest-love]", guestEl),
-        send: $("[data-guest-send]", guestEl), mine: $("[data-guest-mine]", guestEl), who: $("[data-guest-who]", guestEl), more: $("[data-guest-more]", guestEl), note: $("[data-guest-note]", guestEl),
+        closed: $("[data-bar-closed]", bar), lede: $("[data-bar-lede]", bar), hint: $("[data-bar-hint]", bar), connect: $("[data-connect]", bar), wallets: $("[data-bar-wallets]", bar),
+        guest: $("[data-guest]", bar), gLede: $("[data-guest-lede]", bar), name: $("[data-guest-name]", bar), trait: $("[data-guest-trait]", bar), type: $("[data-guest-type]", bar), love: $("[data-guest-love]", bar),
+        gSend: $("[data-guest-send]", bar), gCancel: $("[data-guest-cancel]", bar), gHint: $("[data-guest-hint]", bar),
+        mine: $("[data-mine]", bar), mineWho: $("[data-mine-who]", bar), mineSend: $("[data-mine-send]", bar),
+        ask: $("[data-ask]", bar), to: $("[data-ask-to]", bar), text: $("[data-ask-text]", bar), aSend: $("[data-ask-send]", bar),
+        note: $("[data-bar-note]", bar), foot: $("[data-bar-foot]", bar), meLink: $("[data-bar-me]", bar), change: $("[data-bar-change]", bar), sw: $("[data-bar-switch]", bar), leave: $("[data-bar-leave]", bar),
       }
     : null;
-  let guests = null; // { nameMax, traits, types, loves, waiting } while the feed takes characters
-  let adding = false;
-  // My character, from when it joins the line until I add another: { id, name, about, state,
-  // ahead, wait, lines }. Kept in this browser, so a reload still knows it.
-  const GUEST_KEY = "neuron.guest";
-  let myGuest = null;
-  try {
-    myGuest = JSON.parse(localStorage.getItem(GUEST_KEY) || "null");
-  } catch (_) {}
-  const keepGuest = () => {
-    try {
-      if (myGuest) localStorage.setItem(GUEST_KEY, JSON.stringify(myGuest));
-      else localStorage.removeItem(GUEST_KEY);
-    } catch (_) {}
-  };
-  function guestSay(text, told = false) {
-    gui.note.classList.toggle("is-told", told);
-    gui.note.textContent = text;
-  }
-  const waitText = (s) => (s < 60 ? `about ${s} seconds` : s < 90 ? "about a minute" : `about ${Math.round(s / 60)} minutes`);
-  /** Where my character is, in words. */
-  function guestNews(g) {
-    if (g.state === "now") return `${g.name} is in the story now.`;
-    if (g.state === "done") {
-      const own = (g.lines || []).find((l) => l.who === g.name);
-      return own ? `${g.name} was in the story and said, "${own.line}"` : `${g.name} came into the story and had nothing to say this time.`;
-    }
-    if (!g.ahead) return `${g.name} is next.`;
-    return `${g.ahead} ${g.ahead === 1 ? "character is" : "characters are"} ahead of ${g.name}${g.wait ? `, ${waitText(g.wait)}` : ""}.`;
-  }
-  function renderGuest() {
-    if (!gui) return;
-    guestEl.hidden = !guests;
-    if (storyEl) storyEl.classList.toggle("has-guest", Boolean(guests));
-    if (!guests) return;
-    if (!gui.trait.options.length) {
-      // Each list opens on a pick of its own, so the characters don't all start out the same.
-      for (const [el, list] of [[gui.trait, guests.traits], [gui.type, guests.types], [gui.love, guests.loves]]) {
-        el.replaceChildren(...list.map((t) => new Option(t, t)));
-        el.selectedIndex = Math.floor(Math.random() * list.length);
-      }
-    }
-    gui.name.maxLength = guests.nameMax;
-    gui.make.hidden = Boolean(myGuest);
-    gui.mine.hidden = !myGuest;
-    gui.send.disabled = adding;
-    if (!myGuest) return;
-    const name = document.createElement("b");
-    name.textContent = myGuest.name;
-    gui.who.replaceChildren(name, ` is ${myGuest.about}.`);
-    gui.more.hidden = myGuest.state !== "done";
-    guestSay(guestNews(myGuest), myGuest.state !== "waiting");
-  }
-  function setGuests(g) {
-    const opened = g && !guests;
-    guests = g;
-    renderGuest();
-    if (g) checkGuest();
-    // From the homepage's "Put your character in the story": straight to the name.
-    if (opened && gui && location.hash === "#character" && !myGuest) gui.name.focus();
-  }
-  /** A turn of a reader's character's visit begins. The turn that brings it in gets a line
-   *  above it saying who it is, since the story doesn't. */
-  function guestTurn(ev) {
-    if (ev.guest.step === "arrives") {
-      const p = document.createElement("p");
-      p.className = "l l--ask";
-      p.innerHTML = `<span class="l__who"></span><span class="l__body"></span>`;
-      $(".l__who", p).textContent = "A reader";
-      $(".l__body", p).textContent = `adds ${ev.guest.name}, ${ev.guest.about}`;
-      if (fresh()) p.classList.add("is-new");
-      keepScrolled(() => log.append(p));
-    }
-    checkGuest();
-  }
-  /** Asks the terminal where my character is. Two characters can share a name, so the feed
-   *  alone can't say which one is mine. */
-  let checkingGuest = false;
-  async function checkGuest() {
-    if (!gui || !guests || !myGuest || myGuest.state === "done" || checkingGuest) return;
-    checkingGuest = true;
-    try {
-      const r = await fetch(`${FEED}/guest?id=${encodeURIComponent(myGuest.id)}`, { cache: "no-store" });
-      if (r.status === 404) {
-        const { name } = myGuest;
-        myGuest = null;
-        keepGuest();
-        renderGuest();
-        guestSay(`${name} is no longer in line. You can add a character again.`, true);
-      } else if (r.ok) {
-        const s = await r.json();
-        if (myGuest) Object.assign(myGuest, { state: s.state, ahead: s.ahead, wait: s.wait, lines: s.lines });
-        keepGuest();
-        renderGuest();
-      }
-    } catch (_) {}
-    checkingGuest = false;
-  }
-  async function addGuest() {
-    const name = gui.name.value.trim();
-    if (!name) {
-      gui.name.focus();
-      return guestSay("Give your character a name first.", true);
-    }
-    adding = true;
-    renderGuest();
-    let r;
-    try {
-      r = await (await fetch(`${FEED}/guest`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, trait: gui.trait.value, type: gui.type.value, love: gui.love.value }) })).json();
-    } catch (_) {
-      r = { error: "down", message: "The story isn't taking characters right now. Try again in a minute." };
-    }
-    adding = false;
-    if (!r.ok) {
-      renderGuest();
-      return guestSay(r.message || "That didn't work. Try again in a minute.", true);
-    }
-    myGuest = { id: r.id, name: r.name, about: r.about, state: "waiting", ahead: r.ahead, wait: r.wait };
-    keepGuest();
-    gui.name.value = "";
-    renderGuest();
-  }
-  if (gui) {
-    guestEl.addEventListener("submit", (e) => {
-      e.preventDefault();
-      if (!adding && !myGuest) addGuest();
-    });
-    gui.more.addEventListener("click", () => {
-      myGuest = null;
-      keepGuest();
-      guestSay("");
-      renderGuest();
-      gui.name.focus();
-    });
-    // The wait gets shorter as the line moves.
-    setInterval(() => {
-      if (!document.hidden) checkGuest();
-    }, 10_000);
-  }
-
-  // ---- a question for the cast ---------------------------------------------------------------
-  // Where the live terminal takes questions (its hello says so), a reader connects a Solana
-  // wallet, picks who to ask and writes a short question. The wallet signs it as a message,
-  // which costs nothing and moves no funds; the terminal checks the signature, and the
-  // character answers on its next turn.
-  const askEl = $("[data-ask]");
-  const ui = askEl
-    ? { closed: $("[data-ask-closed]", askEl), wallets: $("[data-ask-wallets]", askEl), open: $("[data-ask-open]", askEl), to: $("[data-ask-to]", askEl), text: $("[data-ask-text]", askEl), send: $("[data-ask-send]", askEl), note: $("[data-ask-note]", askEl), connect: $("[data-ask-connect]", askEl) }
-    : null;
-  let asks = null; // { max, waiting } while the feed takes questions
-  let me = null; // the connected wallet: { name, address, sign(bytes) }
-  let mine = null; // the id of my question while it waits
-  let sending = false;
+  const joinLink = $("[data-join-link]");
+  const joinClosed = $("[data-join-closed]");
   // Wallets come from ../wallet.js. Without it (an old copy of this page, say) there are none
   // to pick from, and the story itself still shows.
-  const { choices: walletChoices, base64 } = window.NeuronWallet || { choices: () => [], base64: () => "" };
+  const { choices: walletChoices, resume: resumeWallet, forget: forgetWallet, base64 } = window.NeuronWallet || { choices: () => [], resume: async () => null, forget: () => {}, base64: () => "" };
 
-  /** The line under the form. Plain text, or nodes; `told` for news the reader is waiting on. */
-  function say(parts, told = false) {
-    if (!ui) return;
-    ui.note.classList.toggle("is-told", told);
-    ui.note.replaceChildren(...[].concat(parts));
+  let guests = null; // { nameMin, nameMax, traits, types, loves, waiting } while the feed takes characters
+  let asks = null; // { max, waiting } while the feed takes questions
+  let me = null; // the connected wallet: { name, address, sign(bytes) }
+  let profile = null; // my profile, as the terminal has it (null: this wallet has none yet)
+  let mode = "character"; // what the reader chose to see once connected: "character" or "ask"
+  let editing = false; // the character form is open on a character that already exists
+  let saving = false; // a profile is with the wallet, or on its way to the terminal
+  let againAt = 0; // when my character can go back into the story (ms)
+  let mine = null; // the id of my question while it waits
+  let sending = false;
+
+  // What the line under the bar says: one text for each thing the bar can show. News the
+  // reader is waiting on (`told`) is brighter.
+  const notes = { connect: { parts: [], told: false }, character: { parts: [], told: false }, ask: { parts: [], told: false } };
+  /** What the bar shows once a wallet is connected: the reader's choice where the terminal
+   *  takes both characters and questions, and otherwise whichever it takes. */
+  const modeNow = () => (guests && asks ? mode : guests ? "character" : "ask");
+  const showing = () => (me ? modeNow() : "connect");
+  function renderNote() {
+    if (!B) return;
+    const n = notes[showing()];
+    B.note.classList.toggle("is-told", n.told);
+    B.note.replaceChildren(...n.parts);
   }
+  function sayIn(which, parts, told = false) {
+    notes[which] = { parts: [].concat(parts).filter((x) => x !== ""), told };
+    renderNote();
+  }
+  /** The line under a question. Plain text, or nodes. */
+  const say = (parts, told = false) => sayIn("ask", parts, told);
   const link = (text, href) => {
     const a = document.createElement("a");
     a.href = href;
@@ -657,34 +536,209 @@
     return a;
   };
   const voiceName = (id) => (id === "narrator" ? "the narrator" : nameOf(cast.get(id), id));
-  /** What the line says when nothing is going on: who's asking, and what signing means. */
-  function idle() {
-    if (!me) return say("");
-    const leave = document.createElement("button");
-    leave.type = "button";
-    leave.className = "ask__link";
-    leave.textContent = "Disconnect";
-    leave.addEventListener("click", () => {
-      me = null;
-      renderAsk();
-    });
-    say([`Asking as ${short(me.address)}. `, leave, ". Signing is free and moves no funds. Your question and wallet address are public."]);
+  const waitText = (s) => (s < 60 ? `about ${s} seconds` : s < 90 ? "about a minute" : `about ${Math.round(s / 60)} minutes`);
+  const againIn = () => Math.max(0, Math.ceil((againAt - Date.now()) / 1000));
+  const character = () => (profile && profile.character) || null;
+  const visitOf = () => (profile && profile.visit) || { state: "idle" };
+
+  /** Where my character is, in words. An error from the last try stays until the next one. */
+  let trouble = null;
+  function guestNews() {
+    const ch = character();
+    if (!ch) return "";
+    const v = visitOf();
+    if (v.state === "now") return `${ch.name} is in the story now.`;
+    if (v.state === "waiting") return !v.ahead ? `${ch.name} is next.` : `${v.ahead} ${v.ahead === 1 ? "character is" : "characters are"} ahead of ${ch.name}${v.wait ? `, ${waitText(v.wait)}` : ""}.`;
+    const wait = againIn();
+    const back = wait > 0 ? ` ${ch.name} can go back in ${wait < 90 ? "a minute" : `${Math.ceil(wait / 60)} minutes`}.` : "";
+    if (!v.lines) return `${ch.name} hasn't been in the story yet.`;
+    const was = v.was || ch.name;
+    const own = v.lines.find((l) => l.who === was);
+    return own ? `${was} was in the story and said, "${own.line}"${back}` : `${was} came into the story and had nothing to say this time.${back}`;
   }
 
-  function renderAsk() {
-    if (!ui) return;
-    askEl.hidden = !asks;
-    if (!asks) return;
-    ui.closed.hidden = Boolean(me);
-    ui.open.hidden = !me;
-    ui.wallets.hidden = true;
-    ui.text.maxLength = asks.max;
-    const voices = [...cast.values()];
-    if (ui.to.options.length !== voices.length) {
-      ui.to.replaceChildren(...voices.map((c) => new Option(c.id === "narrator" ? "The narrator" : nameOf(c, c.id), c.id)));
+  function renderBar() {
+    if (!B) return;
+    const open = Boolean(guests || asks);
+    bar.hidden = !open;
+    if (joinLink) joinLink.hidden = !guests;
+    if (!open) return;
+    const mode = modeNow();
+    const ch = character();
+    const form = Boolean(me) && mode === "character" && (!ch || editing);
+    B.closed.hidden = Boolean(me);
+    if (me) B.wallets.hidden = true;
+    B.guest.hidden = !form;
+    B.mine.hidden = !(me && mode === "character" && ch && !editing);
+    B.ask.hidden = !(me && mode === "ask");
+    B.foot.hidden = !me;
+    if (!me) {
+      B.lede.textContent = guests ? "Put your own character in the story." : "Ask Lily, Ben, Max or the narrator a question, and they answer on their next turn.";
+      B.hint.textContent = guests ? "Connect a Solana wallet to make one. Connecting is free and moves no funds." : "Connect a Solana wallet to ask one. Connecting is free and moves no funds.";
+      return renderNote();
     }
-    ui.text.placeholder = ui.to.value === "narrator" ? "Tell the narrator what happens next" : `Ask ${voiceName(ui.to.value)} a question`;
-    ui.send.disabled = sending || Boolean(mine);
+    // Who is connected, and what else this wallet can do here.
+    B.meLink.textContent = (profile && profile.name) || short(me.address);
+    if (guests) B.meLink.setAttribute("href", "../profile/");
+    else B.meLink.removeAttribute("href");
+    B.change.hidden = !(mode === "character" && ch && !editing && visitOf().state === "idle");
+    B.sw.hidden = !(guests && asks);
+    B.sw.textContent = mode === "character" ? "Ask the cast a question" : ch ? `Back to ${ch.name}` : "Back to your character";
+    if (form) {
+      if (!B.trait.options.length) {
+        // Each list opens on a pick of its own, so the characters don't all start out the same.
+        for (const [el, list] of [[B.trait, guests.traits], [B.type, guests.types], [B.love, guests.loves]]) {
+          el.replaceChildren(...list.map((t) => new Option(t, t)));
+          el.selectedIndex = Math.floor(Math.random() * list.length);
+        }
+      }
+      B.name.maxLength = guests.nameMax;
+      // A character that can't go in yet (it was just there) is saved for its next visit.
+      const goes = !ch || (visitOf().state === "idle" && againIn() === 0);
+      B.gLede.textContent = editing ? `Change ${ch.name}.` : "Put your own character in the story.";
+      B.gSend.textContent = saving ? "Waiting for your wallet" : goes ? "Add to the story" : "Save";
+      B.gSend.disabled = saving;
+      B.gCancel.hidden = !editing;
+      const size = `A name is ${guests.nameMin} to ${guests.nameMax} letters.`;
+      B.gHint.textContent = !editing
+        ? `${size} Your wallet signs it, then the narrator brings your character in, it says a line, and one of the friends welcomes it.`
+        : goes
+          ? `${size} Your wallet signs the change, and your character goes into the story.`
+          : `${size} Your wallet signs the change, which is free.`;
+    }
+    if (!B.mine.hidden) {
+      const name = document.createElement("b");
+      name.textContent = ch.name;
+      B.mineWho.replaceChildren(name, ` is ${ch.about}.`);
+      const v = visitOf();
+      B.mineSend.textContent = saving ? "Waiting for your wallet" : v.state === "waiting" ? `${ch.name} is in line` : v.state === "now" ? `${ch.name} is in the story` : profile.visits ? `Send ${ch.name} back in` : `Send ${ch.name} into the story`;
+      B.mineSend.disabled = saving || v.state !== "idle" || againIn() > 0;
+    }
+    // While a character is being changed, only what went wrong shows under the form.
+    if (mode === "character" && !saving) sayIn("character", trouble || (form && editing ? "" : guestNews()), Boolean(trouble) || visitOf().state !== "waiting");
+    else renderNote();
+  }
+
+  /** Puts the reader where the next thing to do is. */
+  function focusBar() {
+    if (!B || bar.hidden) return;
+    if (!me) return B.connect.focus();
+    if (!B.guest.hidden) B.name.focus();
+    else if (!B.ask.hidden) B.text.focus();
+    else if (!B.mineSend.disabled) B.mineSend.focus();
+  }
+
+  /** Asks the terminal for my profile: who I am there, my character and where it is. */
+  let loading = false;
+  async function loadProfile() {
+    if (!me || !guests || loading) return;
+    loading = true;
+    const wallet = me.address;
+    try {
+      const r = await fetch(`${FEED}/profile?wallet=${encodeURIComponent(wallet)}`, { cache: "no-store" });
+      if (me && me.address === wallet && (r.ok || r.status === 404)) {
+        profile = r.ok ? await r.json() : null;
+        againAt = Date.now() + ((profile && profile.visit && profile.visit.again) || 0) * 1000;
+      }
+    } catch (_) {}
+    loading = false;
+    renderBar();
+  }
+  /** A turn of a visit began or ended: mine may have moved. */
+  function checkGuest() {
+    if (character()) loadProfile();
+  }
+  function setGuests(g) {
+    const opened = g && !guests;
+    guests = g;
+    if (!g) profile = null;
+    renderBar();
+    if (g && me) loadProfile();
+    // From "Put your character in the story" on the homepage: straight to the first step,
+    // or a word about why there isn't one (the story has them switched off, or isn't live).
+    if (opened && location.hash === "#character") focusBar();
+    if (joinClosed) joinClosed.hidden = Boolean(g) || location.hash !== "#character";
+  }
+  /** A turn of a reader's character's visit begins. The turn that brings it in gets a line
+   *  above it saying whose it is and who it is, since the story doesn't. */
+  function guestTurn(ev) {
+    if (ev.guest.step === "arrives") {
+      const p = document.createElement("p");
+      p.className = "l l--ask";
+      p.innerHTML = `<span class="l__who"></span><span class="l__body"></span>`;
+      const whose = me && ev.guest.wallet === me.address ? "You" : ev.guest.by || (ev.guest.wallet ? short(ev.guest.wallet) : "A reader");
+      if (ev.guest.wallet) $(".l__who", p).append(link(whose, `../profile/?wallet=${encodeURIComponent(ev.guest.wallet)}`));
+      else $(".l__who", p).textContent = whose;
+      $(".l__body", p).textContent = `${whose === "You" ? "send" : "sends"} in ${ev.guest.name}, ${ev.guest.about}`;
+      if (fresh()) p.classList.add("is-new");
+      keepScrolled(() => log.append(p));
+    }
+    checkGuest();
+  }
+
+  async function postProfile(body) {
+    const r = await fetch(`${FEED}/profile`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    try {
+      return await r.json();
+    } catch (_) {
+      return { error: "down", message: "The story isn't taking characters right now. Try again in a minute." };
+    }
+  }
+  /** Saves my profile with this character; `visit` also sends the character into the story.
+   *  The terminal hands back the exact message, the wallet signs it, and the terminal checks it. */
+  async function saveProfile(sheet, visit) {
+    if (!me || !guests || saving) return;
+    saving = true;
+    trouble = null;
+    sayIn("character", "");
+    renderBar();
+    try {
+      const first = await postProfile({ wallet: me.address, name: (profile && profile.name) || "", character: sheet, visit });
+      if (!first.sign) {
+        trouble = first.message || "The story isn't taking characters right now. Try again in a minute.";
+        return;
+      }
+      sayIn("character", "Approve the message in your wallet. It's free and moves no funds.", true);
+      let signature;
+      try {
+        signature = await me.sign(new TextEncoder().encode(first.sign));
+      } catch (_) {
+        trouble = "Nothing was saved, because the wallet didn't sign it.";
+        return;
+      }
+      const second = await postProfile({ message: first.sign, signature: base64(signature) });
+      if (!second.ok) {
+        trouble = second.message || "The story isn't taking characters right now. Try again in a minute.";
+        return;
+      }
+      profile = second.profile;
+      againAt = Date.now() + ((profile.visit && profile.visit.again) || 0) * 1000;
+      editing = false;
+      B.name.value = "";
+    } catch (_) {
+      trouble = "That didn't go through. Check your connection and try again.";
+    } finally {
+      saving = false;
+      renderBar();
+    }
+  }
+
+  // ---- a question for the cast ---------------------------------------------------------------
+  /** What the line says when nothing is going on: what signing means. */
+  function idle() {
+    say(me ? "Signing is free and moves no funds. Your question and wallet address are public." : "");
+  }
+  function renderAsk() {
+    if (!B) return;
+    renderBar();
+    if (!asks) return;
+    B.text.maxLength = asks.max;
+    const voices = [...cast.values()];
+    if (B.to.options.length !== voices.length) {
+      B.to.replaceChildren(...voices.map((c) => new Option(c.id === "narrator" ? "The narrator" : nameOf(c, c.id), c.id)));
+    }
+    B.text.placeholder = B.to.value === "narrator" ? "Tell the narrator what happens next" : `Ask ${voiceName(B.to.value)} a question`;
+    B.aSend.disabled = sending || Boolean(mine);
     if (!sending && !mine) idle();
   }
   function setAsks(a) {
@@ -736,60 +790,127 @@
       return { error: "down", message: "The story isn't taking questions right now. Try again in a minute." };
     }
   }
+
+  // ---- the wallet ----------------------------------------------------------------------------
   async function connectWallet(choice) {
     try {
       me = await choice.open();
     } catch (_) {
       me = null;
       renderAsk();
-      return say("The wallet didn't connect. Nothing was shared.", true);
+      return sayIn("connect", "The wallet didn't connect. Nothing was shared.", true);
     }
+    sayIn("connect", "");
+    trouble = null;
     renderAsk();
-    ui.text.focus();
+    await loadProfile();
+    focusBar();
   }
-  if (ui) {
-    ui.connect.addEventListener("click", () => {
+  if (B) {
+    B.connect.addEventListener("click", () => {
       const choices = walletChoices();
       if (choices.length === 1) return connectWallet(choices[0]);
       if (!choices.length) {
         const here = encodeURIComponent(location.href);
         const phone = window.matchMedia("(pointer: coarse)").matches;
-        return say(
+        return sayIn(
+          "connect",
           phone
-            ? ["This browser has no Solana wallet. ", link("Open this page in Phantom", `https://phantom.app/ul/browse/${here}?ref=${encodeURIComponent(location.origin)}`), ", a free one, to ask a question."]
+            ? ["This browser has no Solana wallet. ", link("Open this page in Phantom", `https://phantom.app/ul/browse/${here}?ref=${encodeURIComponent(location.origin)}`), ", a free one, to take part."]
             : ["This browser has no Solana wallet. ", link("Phantom", "https://phantom.app/download"), " is a free one. Install it, then reload this page."],
           true
         );
       }
       // More than one wallet: the reader picks.
-      ui.wallets.replaceChildren(
+      B.wallets.replaceChildren(
         ...choices.map((c) => {
           const b = document.createElement("button");
           b.type = "button";
-          b.className = "btn btn--secondary btn--small ask__wallet";
+          b.className = "btn btn--secondary btn--small bar__wallet";
           if (c.icon) b.append(Object.assign(document.createElement("img"), { src: c.icon, alt: "" }));
           b.append(c.name);
           b.addEventListener("click", () => connectWallet(c));
           return b;
         })
       );
-      ui.wallets.hidden = false;
-      say("Pick the wallet to ask with.");
+      B.wallets.hidden = false;
+      sayIn("connect", "Pick the wallet to use.");
     });
-    ui.to.addEventListener("change", renderAsk);
-    askEl.addEventListener("submit", async (e) => {
+    B.leave.addEventListener("click", () => {
+      me = null;
+      profile = null;
+      mine = null;
+      editing = false;
+      trouble = null;
+      forgetWallet();
+      renderAsk();
+      B.connect.focus();
+    });
+    B.sw.addEventListener("click", () => {
+      mode = modeNow() === "character" ? "ask" : "character";
+      renderAsk();
+      focusBar();
+    });
+
+    // My character: make it, change it, send it in.
+    B.guest.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (saving || !me) return;
+      const name = B.name.value.trim();
+      if (!name) {
+        B.name.focus();
+        trouble = "Give your character a name first.";
+        return renderBar();
+      }
+      const ch = character();
+      saveProfile({ name, trait: B.trait.value, type: B.type.value, love: B.love.value }, !ch || (visitOf().state === "idle" && againIn() === 0));
+    });
+    B.change.addEventListener("click", () => {
+      const ch = character();
+      if (!ch) return;
+      editing = true;
+      trouble = null;
+      renderBar();
+      B.name.value = ch.name;
+      B.trait.value = ch.trait;
+      B.type.value = ch.type;
+      B.love.value = ch.love;
+      B.name.focus();
+    });
+    B.gCancel.addEventListener("click", () => {
+      editing = false;
+      trouble = null;
+      B.name.value = "";
+      renderBar();
+    });
+    B.mineSend.addEventListener("click", () => {
+      const ch = character();
+      if (ch) saveProfile({ name: ch.name, trait: ch.trait, type: ch.type, love: ch.love }, true);
+    });
+    if (joinLink) joinLink.addEventListener("click", () => setTimeout(focusBar));
+    // The wait gets shorter as the line moves, and a character that was just in the story can
+    // go back in after a while.
+    setInterval(() => {
+      if (document.hidden || !me || !character()) return;
+      if (visitOf().state !== "idle") loadProfile();
+      else if (againAt && !saving) renderBar();
+    }, 10_000);
+
+    // A question.
+    B.to.addEventListener("change", renderAsk);
+    B.ask.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!me || !asks || sending || mine) return;
-      const text = ui.text.value.trim();
+      const text = B.text.value.trim();
       if (!text) {
         say("Write your question first.", true);
-        return ui.text.focus();
+        return B.text.focus();
       }
       sending = true;
       renderAsk();
       try {
         // The terminal checks the question and hands back the exact message to sign.
-        const first = await postAsk({ wallet: me.address, to: ui.to.value, text });
+        const first = await postAsk({ wallet: me.address, to: B.to.value, text });
         if (!first.sign) return say(first.message || "The story isn't taking questions right now.", true);
         say("Approve the message in your wallet. It's free and moves no funds.", true);
         let signature;
@@ -807,15 +928,23 @@
           mine = null;
           renderAsk();
         }, 6 * 60_000);
-        ui.text.value = "";
+        B.text.value = "";
         const who = cap(voiceName(second.to));
         say(second.ahead > 0 ? `Your question is in line, with ${second.ahead} ahead of it. ${who} answers on a turn of their own.` : `Your question is in line. ${who} answers on their next turn.`, true);
       } catch (_) {
         say("The question didn't go through. Check your connection and send it again.", true);
       } finally {
         sending = false;
-        ui.send.disabled = Boolean(mine);
+        B.aSend.disabled = Boolean(mine);
       }
+    });
+
+    // A wallet connected on an earlier visit, or on another page, connects again by itself.
+    resumeWallet().then((w) => {
+      if (!w || me) return;
+      me = w;
+      renderAsk();
+      loadProfile();
     });
   }
 

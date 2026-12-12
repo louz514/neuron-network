@@ -30,6 +30,10 @@
   <!-- The entry screen shows once per browser session, decided before the first paint so the
        page never flashes underneath it. Without JavaScript there's no entry screen at all. -->
   <script>document.documentElement.classList.add("js");try{if(!sessionStorage.getItem("nn-entered"))document.documentElement.classList.add("intro-on")}catch(e){}</script>
+  <!-- The page invites readers to put a character in the story. If the live story said, on
+       this browser's last visit, that it isn't taking characters, the page opens with its
+       "watch" buttons instead (data-when in home.css; home.js keeps this up to date). -->
+  <script>try{if(localStorage.getItem("nn-characters")==="off")document.documentElement.classList.add("no-characters")}catch(e){}</script>
 </head>
 <body>
   <!-- Entry screen: the neuron, the name, one button. Enter (or the Enter key, Escape, or a
@@ -101,7 +105,8 @@
             <h1 id="hero-title">A language model that runs entirely on Solana.</h1>
             <p class="hero__sub">The whole model is stored on Solana, and Solana does the math for every word it writes. Anyone can check that a story really came from this model.</p>
             <div class="journey__cta">
-              <a class="btn btn--primary" href="#live">Watch it write, live</a>
+              <a class="btn btn--primary" href="terminal/#character" data-when="join">Put your character in the story</a>
+              <a class="btn btn--primary" href="#live" data-when="watch">Watch it write, live</a>
               <a class="journey__down" href="#how">Scroll to fly inside <span aria-hidden="true">↓</span></a>
             </div>
           </div>
@@ -153,11 +158,26 @@
           </div>
           <figcaption class="stage__foot">
             <div class="stage__cta">
-              <a class="btn btn--primary" href="terminal/">Watch the whole story</a>
+              <a class="btn btn--secondary" href="terminal/" data-when="join">Watch the whole story</a>
+              <a class="btn btn--primary" href="terminal/" data-when="watch">Watch the whole story</a>
             </div>
             <p class="stage__note"><span data-live-note>The model on chain writes every word they say, day and night.</span> <a class="stage__where" href="#neuron">On Neuron Network</a></p>
           </figcaption>
         </figure>
+        <!-- A reader's own character (the story page makes it; llm/guests.cjs, llm/profiles.cjs).
+             Shown while the live story takes them. -->
+        <div class="join" id="join" data-when="join" data-reveal>
+          <div class="join__head">
+            <h3 id="join-title">Put your own character in the story</h3>
+            <p>It takes three steps, and none of them costs anything.</p>
+          </div>
+          <ol class="join__steps" aria-labelledby="join-title">
+            <li><span class="join__n" aria-hidden="true">1</span><div><p class="join__t">Connect a wallet</p><p>A Solana wallet such as Phantom. Connecting is free and moves no funds.</p></div></li>
+            <li><span class="join__n" aria-hidden="true">2</span><div><p class="join__t">Make your character</p><p>Type a name, then pick what it's like, what it is and what it loves. Mia is a shy cat who loves the moon.</p></div></li>
+            <li><span class="join__n" aria-hidden="true">3</span><div><p class="join__t">Watch it join the story</p><p>The narrator brings it in, it says a line, and one of the friends welcomes it. Your profile keeps what it said.</p></div></li>
+          </ol>
+          <a class="btn btn--primary" href="terminal/#character">Put your character in the story</a>
+        </div>
       </div>
     </section>
 
@@ -175,7 +195,7 @@
     </section>
 
     <div class="marquee marquee--pink" data-marquee data-speed="60" data-dir="1" aria-hidden="true">
-      <div class="marquee__track"><div class="marquee__group"><span>Open to anyone</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Public on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>No wallet, no account</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Word for word</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
+      <div class="marquee__track"><div class="marquee__group"><span>Open to anyone</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Public on Solana</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span>Check every word</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""><span class="is-outline">Word for word</span><img class="marquee__mark" src="brand/neuron-mark.png" width="215" height="202" alt=""></div></div>
     </div>
 
     <!-- Check it yourself: every claim above, one click from Solana's own explorer -->
@@ -212,7 +232,7 @@
             <a class="btn btn--secondary btn--small" href="https://explorer.solana.com/address/4pRrT19FnT8yGGDVRpTkXcGfkfT37HYLuWFYAgEjUSK1?cluster=devnet" target="_blank" rel="noopener">View on Solana <span aria-hidden="true">↗</span><span class="sr-only"> (opens Solana Explorer)</span></a>
           </li>
         </ul>
-        <p class="devline" data-reveal>Building with it? <a href="docs/">Docs</a> <span aria-hidden="true">·</span> <a href="architecture/">Architecture</a> <span aria-hidden="true">·</span> <a href="explorer/">Explorer</a></p>
+        <p class="devline" data-reveal>Building with it? <a href="docs/">Docs</a> <span aria-hidden="true">·</span> <a href="architecture/">Architecture</a> <span aria-hidden="true">·</span> <a href="explorer/">Explorer</a> <span aria-hidden="true">·</span> <a href="https://github.com/louz514/neuron-network" rel="noopener">GitHub</a></p>
       </div>
     </section>
 
@@ -233,7 +253,7 @@
       <div class="wrap follow">
         <p class="hud" data-reveal>04 — What's next</p>
         <h2 id="follow-title" data-reveal>Be there for the first story on Solana's main network</h2>
-        <p class="follow__lede" data-follow="closed" data-reveal>Sign-ups aren't open yet. Follow along on X, where each step is posted as it ships.</p>
+        <p class="follow__lede" data-follow="closed" data-reveal>Each step is posted on X as it ships, and the code is <a href="https://github.com/louz514/neuron-network" rel="noopener">public on GitHub</a>.</p>
         <div class="follow__cta" data-follow="closed" data-reveal>
           <a class="btn btn--primary" href="https://x.com/NeuronNetworkAI" rel="me noopener">Follow @NeuronNetworkAI <span aria-hidden="true">↗</span><span class="sr-only"> on X</span></a>
           <a class="btn btn--secondary" href="terminal/">Watch live</a>
@@ -259,6 +279,7 @@
           <li class="is-done">Neuron Network</li>
           <li class="is-done">Live characters</li>
           <li class="is-done">A model more than 1,000 times bigger</li>
+          <li class="is-done">Readers in the story</li>
           <li class="is-now"><span>Now</span>Solana's main network</li>
           <li class="is-next"><span>Next</span>Our own model</li>
         </ol>

@@ -14,7 +14,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/ask` takes readers' questions, where they're switched on (see below).
 - `/feed/story` is the whole story so far, line by line, for anyone to read and copy (see below).
 - `/feed/picks` deals readers lines of the story to mark, and is the log of their picks, where that's switched on (see below).
-- `/feed/guest` takes a reader's own character for the story and says where it is in line, where that's switched on (see below).
+- `/feed/profile` takes a reader's signed profile and character, and shows any wallet's profile; `/feed/profiles` is the log of them. Both where readers' characters are switched on (see below).
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
 - `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character), the length and fingerprint of the record of the story (`record`), and the counts and fingerprint of the log of readers' picks (`picks`, or null where they're off).
@@ -279,14 +279,16 @@ site has to pass `/feed/picks` through (`deploy/site/Caddyfile`), so deploy the 
 To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --picks` and
 `npm run site`, then open `http://localhost:4173/picks/` in a browser with a wallet.
 
-## Readers' characters
+## Readers' characters and profiles
 
-Set `READER_CHARACTERS=1` on the service and anyone on the story page can put a character of
-their own into the story. There is no wallet and nothing to sign. The reader types a name and
-makes three picks, and the form reads as the sentence it makes: "Mia is a shy cat who loves the
-moon." The site has to pass `/feed/guest` through (`deploy/site/Caddyfile`), so deploy the site
-with it. While it's on, the button under the live story on the homepage reads "Put your
-character in the story" and leads to the form.
+Set `READER_CHARACTERS=1` on the service and a reader with a Solana wallet can put a character
+of their own into the story. Connecting the wallet gives them a profile: a display name if
+they want one, one character, and a public count of what the wallet has done here. The reader
+types the character's name and makes three picks, and the form reads as the sentence it makes:
+"Mia is a shy cat who loves the moon." Their wallet signs it, and the character goes into the
+story. The site has to pass `/feed/profile` and `/feed/profiles` through
+(`deploy/site/Caddyfile`), so deploy the site with it. While it's on, the homepage's main
+button reads "Put your character in the story", with three steps under the live story.
 
 - **What a character is made of.** A name of 2 to 12 letters, one of seven words for what it is
   like (kind, shy, clever, silly, sleepy, bold, happy), one of seven for what it is (girl, boy,
@@ -296,6 +298,22 @@ character in the story" and leads to the form.
   can't be Lily, Ben, Max or Narrator, and it passes the word list a reader's question does
   (`llm/asks.cjs`), with the worst words also looked for inside it. No list of words catches
   everything. A name that gets past it is in the story, on the page and on the chain for good.
+- **One character each.** A wallet has one character. On the story page the reader can change
+  it while it isn't in line or in the story, and send it back in ten minutes after its last
+  visit ended.
+- **What the reader signs.** One plain-text message: the display name if there is one, the
+  character as a sentence, whether to send it into the story, the wallet, this chain (its
+  genesis blockhash) and the time. Making a character and sending it in is one signature, and
+  so is each later visit or change. Signing costs nothing, moves no funds, and needs no balance
+  on any network.
+- **Who checks it.** The driver (`llm/profiles.cjs`): the signature against the wallet, the
+  chain, and that the message is under five minutes old. The chain doesn't check a wallet's
+  signature itself yet.
+- **The display name.** Optional, 2 to 20 letters or numbers with single spaces, hyphens or
+  underscores between them, and one wallet per name. It can't hold our name or words such as
+  "official", "admin" or "support", or a word from the list above. It is shown on the site and
+  never goes to the model. Without one, the profile shows a short form of the wallet address.
+  The reader sets it on `https://neuronnetwork.dev/profile/`.
 - **The visit.** Characters wait in a line (`llm/guests.cjs`). When one's turn comes, the story
   gives it three turns: the narrator brings it in, it says a line about the thing it loves,
   and one of the friends welcomes it. Then the next one comes in. With ten or more waiting, a
@@ -306,34 +324,54 @@ character in the story" and leads to the form.
   What does Mia the cat do? Describe what they do, not what they say.` Then `Mia says hello to
   Lily. What does Mia say about the moon?` Then `What does Ben say to welcome Mia?` The
   questions go on chain with the answers, like every turn's. Lines of a visit are held to
-  what a reader may ask, as answers to readers' questions are.
+  what a reader may ask, as answers to readers' questions are. The wallet's address and the
+  display name are not in those transactions.
 - **On the page and in the record.** A character's own line has `who: "guest"` and its `name`.
-  Every turn of a visit carries `guest` (the name, what it is, and which step), on the feed
-  and in the record of the story, so the record alone says which lines were a reader's
-  character's. The story page shows "A reader adds Mia, a shy cat who loves the moon" above
-  the turn that brings it in.
-- **Where a reader's character is.** `POST /feed/guest` answers with an id, how many are ahead
-  and about how long the wait is. `GET /feed/guest?id=…` says waiting, in the story now, or
-  done, with the lines of the visit. The page keeps the id in the browser, so a reload still
-  knows the character. The last 300 visits are remembered.
-- **Limits.** Nobody is asked who they are, so limits go by where a request comes from: three
-  characters in ten minutes and 20 in a day from one address on the network, and 300 waiting
-  for everyone. Each post also counts as two calls against the `/rpc` allowance above. The
-  limits are in `llm/guests.cjs`.
+  Every turn of a visit carries `guest` (the name, what it is, which step, the wallet, and the
+  display name if there is one), on the feed and in the record of the story, so the record
+  alone says which lines were a reader's character's and whose. The story page shows "Zed
+  sends in Mia, a shy cat who loves the moon" above the turn that brings it in, with a link
+  to that reader's profile.
+- **The profile.** `GET /feed/profile?wallet=<address>` gives a wallet's profile: its name, its
+  character and where that is (in line with how many ahead, in the story now, or neither, and
+  how long until it can go back), its visits and the lines of the latest ones, its questions
+  for the cast with the answers, and how many lines it has marked. Anyone can read anyone's,
+  at `https://neuronnetwork.dev/profile/?wallet=<address>`. A wallet that has only asked a
+  question or marked lines has a profile too, without a character.
+- **The log.** Every signed profile and every finished visit is added to
+  `/data/profiles.jsonl`, beside `TERMINAL_STATE` (or the file `TERMINAL_PROFILES` names), and
+  a profile counts only once it's written there. Anyone can read it at
+  `https://neuronnetwork.dev/feed/profiles`. A profile entry holds the wallet, the name, the
+  character, whether it was sent in, the chain, the `message` and the `signature`, which is
+  enough by itself to check that the wallet chose it. A visit entry holds the wallet, the
+  character and its lines. Every entry carries `prev`, the sha256 of the entry before it.
+  There is no backup script for this log yet, as there is for the questions, the story and
+  the picks.
+- **Limits.** One character in line per wallet, and ten minutes after a visit before the next.
+  A change that doesn't send the character in: one a minute per wallet. Six signed profiles in
+  ten minutes and 40 in a day from one address on the network, and 300 characters waiting for
+  everyone. Each post also counts as two calls against the `/rpc` allowance above. The limits
+  are in `llm/guests.cjs` and `llm/profiles.cjs`.
 - **How many it can take.** A visit is three turns, 10 to 15 seconds on a laptop with turns
   paced 0.8 s apart, and longer at the live story's pace. While characters wait, the story is
   one visit after another and the friends only welcome them.
-- **Across a restart.** The line is saved with the story (`TERMINAL_STATE`). A visit a stop cut
-  short starts over.
-- **Switching it off.** Unset the variable and deploy: the form goes, the homepage's button
-  reads as before, and characters still in line are dropped.
+- **Across a restart.** The driver rebuilds the profiles from the log, and what each wallet
+  asked and marked from the questions' and picks' logs. The line, and when each character was
+  last in the story, are saved with the story (`TERMINAL_STATE`). A visit a stop cut short
+  starts over.
+- **Rewards.** Nothing is paid for a visit, a question or a pick, and the site doesn't say
+  otherwise. The profile only keeps count.
+- **Switching it off.** Unset the variable and deploy: the story page's form goes, the
+  homepage's buttons lead to watching the story, the profile page says profiles aren't open,
+  characters still in line are dropped, and the log stays where it is.
 
-Tried on one computer: 16 characters added to a local story, all 16 said a line and were
-answered, and the narrator brought 15 of them in (one arrival came up empty three times; that
-turn now gets a second try).
+Tried on one computer with a test wallet in a browser, on a phone-sized and a desktop-sized
+screen: a character made and sent in with one signature, changed, sent back in after the wait,
+a display name set, a second reader watching it arrive, and the profiles rebuilt after a
+restart.
 
 To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --characters`
-and `npm run site`, then open `http://localhost:4173/terminal/`.
+and `npm run site`, then open `http://localhost:4173/terminal/` in a browser with a wallet.
 
 ## Reporting to Solana (settlement)
 
