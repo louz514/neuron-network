@@ -22,7 +22,7 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">The rollup</p>
       <h1>Neuron Network</h1>
-      <p class="lead">Neuron Network is our chain built for AI. Every 150 blocks, a minute or two, it posts a checkpoint to Solana's test network. Technically, it's a single-sequencer SVM rollup built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. The checkpoints go through <code>neuron_settlement</code>.</p>
+      <p class="lead">Neuron Network is our chain built for AI. We're developing it to store and run our LLM, which is still in development. Every 150 blocks, a minute or two, it posts a checkpoint to Solana's test network. Technically, it's a single-sequencer SVM rollup built on Anza's <code>solana-svm</code>, the same execution engine as Solana mainnet. Solana programs run on it unchanged, and it adds <code>sol_infer</code> syscalls for deterministic inference. The checkpoints go through <code>neuron_settlement</code>.</p>
 
       <h2 id="kind">What kind of rollup it is</h2>
       <p>It isn't a ZK rollup. A ZK rollup attaches a mathematical proof to every checkpoint, and proving every step of a language model that way would cost far more than running it. Neuron Network works more like an optimistic rollup. Each checkpoint carries a slot, blockhash and state root, it's accepted once its challenge window passes, and a bad one can be thrown out before then.</p>
@@ -129,7 +129,7 @@ neuron-node init-settlement --config &lt;file&gt; --admin &lt;upgrade-authority 
       <ul>
         <li>Fraud proofs against posted checkpoints</li>
         <li>Deploying the bridge to devnet</li>
-        <li>Bigger models. Whole layers (<code>sol_infer_layer_i8</code>) and the classifier (<code>sol_infer_classify_i8</code>) run natively, and the 362M-parameter <a href="llm.html#smollm2">SmolLM2-360M-Instruct</a> runs from weights in 40 accounts. A model in the billions is next.</li>
+        <li>Our LLM. It's in development, and storing and running it is what this chain is for. Whole layers (<code>sol_infer_layer_i8</code>) and the classifier (<code>sol_infer_classify_i8</code>) already run natively, the 362M-parameter <a href="llm.html#smollm2">SmolLM2-360M-Instruct</a> runs from weights in 40 accounts, and SmolLM2-1.7B-Instruct, with 1.7 billion, runs on a local test chain.</li>
         <li>An owner index for account scans</li>
       </ul>
     </main>

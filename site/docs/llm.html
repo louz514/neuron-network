@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
-  <title>Neuron LLM · Neuron docs</title>
-  <meta name="description" content="The Neuron LLM: a language model whose weights live in a Solana account and whose every token is computed by a Solana program, with integer-only math.">
+  <title>The language model · Neuron docs</title>
+  <meta name="description" content="A language model whose weights live in a Solana account and whose every token is computed by a Solana program, with integer-only math. Our LLM is in development, and Neuron Network is the chain we're developing to store and run it.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -20,9 +20,10 @@
   <div class="docs__layout wrap">
     <aside class="docs__side" data-docs-nav></aside>
     <main class="docs__main prose" id="main">
-      <p class="eyebrow">The LLM</p>
-      <h1>Neuron LLM</h1>
-      <p class="lead">A language model whose weights live in a Solana account and whose every token is computed by a Solana program (<code>neuron_llm</code>). The math is integer-only, so every validator that runs it gets the same answer, bit for bit.</p>
+      <p class="eyebrow">The model</p>
+      <h1>The language model</h1>
+      <p class="lead">A language model runs on Solana. Its weights live in a Solana account and every token it writes is computed by a Solana program (<code>neuron_llm</code>). The math is integer-only, so every validator that runs it gets the same answer, bit for bit.</p>
+      <p>It's small, about 260,000 weights, and it writes short children's stories. Our LLM is still in development. A model that size needs far more math than a Solana transaction allows, so we're developing <a href="rollup.html">Neuron Network</a>, our own chain, to store and run it. The <a href="#models">bigger models</a> on this page already run there.</p>
 
       <div class="callout callout--ok"><p><strong>On Solana devnet.</strong> The model is locked in a devnet account and the program has written a first story there, identical to the off-chain run (<a href="#devnet">details</a>). Mainnet is next.</p></div>
 
@@ -65,7 +66,7 @@ node llm/run-chain.cjs --cluster devnet --greedy        # upload once, then a ve
       <p>The characters run on <a href="#smollm2">SmolLM2-360M-Instruct</a>. Every line on the feed is the model's own. An answer with no line in it, or one that repeats a recent line, is rewound and drawn again from the same place, up to three times; if it still has no line, the turn passes with nothing shown. A chapter lasts 16 turns, then the session rewinds to the end of its setup and the next chapter starts from a new opening.</p>
 
       <h2 id="models">The models</h2>
-      <p>A locked model never changes; that's what lets anyone check every word. So the model gets better by new versions, each locked with its own fingerprint and measured the same way (<a href="#scorecard">scorecard</a>).</p>
+      <p>A locked model never changes; that's what lets anyone check every word. So the model gets better by new versions, each locked with its own fingerprint and measured the same way (<a href="#scorecard">scorecard</a>). None of them is a large language model yet. v0 is the model on Solana. v1 and v2 are bigger open models that run on Neuron Network, on the way to <a href="#next">our LLM</a>.</p>
       <h3 id="model">v0: stories260K, on Solana</h3>
       <p>v0 is <a href="https://huggingface.co/karpathy/tinyllamas/tree/main/stories260K">stories260K</a> from Andrej Karpathy's llama2.c (MIT license), trained on the TinyStories dataset. It's a small model with the same architecture as Llama: RMSNorm, rotary position embeddings, grouped-query attention and a SwiGLU feed-forward.</p>
       <table>
@@ -188,7 +189,7 @@ node llm/story-check.cjs        # SmolLM2 at genesis, a scripted story checked a
       <ul>
         <li>Deploy to mainnet, then make the program immutable. (Devnet is done, with a first story verified token for token.)</li>
         <li>Train our own model for Solana's main network: our own vocabulary, fewer bits per weight, small enough for one account, and scored against these before it ships.</li>
-        <li>Then a model in the billions on Neuron Network.</li>
+        <li>Our LLM, stored and run on Neuron Network. It's still in development. The largest model a chain of ours has run so far is <a href="https://huggingface.co/HuggingFaceTB/SmolLM2-1.7B-Instruct">SmolLM2-1.7B-Instruct</a>, Hugging Face's model with 1.7 billion weights, on a local test chain.</li>
       </ul>
     </main>
     <aside class="docs__toc" data-docs-toc></aside>

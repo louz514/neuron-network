@@ -7,8 +7,8 @@
       ["Quickstart", "quickstart.html"],
       ["How it works", "concepts.html"],
     ]},
-    { group: "The LLM", items: [
-      ["Neuron LLM", "llm.html"],
+    { group: "The model", items: [
+      ["The language model", "llm.html"],
     ]},
     { group: "Build", items: [
       ["Agent plugin", "agent.html"],

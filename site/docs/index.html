@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0a0f">
   <meta name="color-scheme" content="dark">
   <title>Overview · Neuron docs</title>
-  <meta name="description" content="Neuron Network is building a LLM that runs entirely on Solana. Docs for Neuron Network (our SVM rollup with native inference), allowances, receipts and the agent plugin.">
+  <meta name="description" content="Neuron Network runs a language model on Solana and is developing its own chain to store and run its LLM. Docs for the model, the chain (an SVM rollup with native inference), allowances, receipts and the agent plugin.">
   <link rel="icon" href="../favicon.png" type="image/png">
   <link rel="preconnect" href="https://api.fontshare.com">
   <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
@@ -22,13 +22,15 @@
     <main class="docs__main prose" id="main">
       <p class="eyebrow">Get started</p>
       <h1>Neuron Network docs</h1>
-      <p class="lead">We're building a LLM that runs entirely on Solana. Its weights are stored in Solana accounts and Solana programs compute every word it writes, so anyone can check what produced an answer.</p>
-      <p>To get there, we made <a href="rollup.html">Neuron Network</a>, our chain built for AI (an SVM rollup), and added <code>sol_infer</code>, which runs a model's integer matrix math natively. On top of that, an assistant gets a wallet with spending rules it can't break, plus a record of everything it does that anyone can verify. Both live on Solana.</p>
+      <p class="lead">We run a language model on Solana. Its weights are stored in a Solana account and a Solana program computes every word it writes, so anyone can check what produced an answer.</p>
+      <p>Our LLM is still in development. A model that size needs far more math than a Solana transaction allows, so we're developing <a href="rollup.html">Neuron Network</a>, our chain built for AI (an SVM rollup), to store and run it. The chain adds <code>sol_infer</code>, which runs a model's integer matrix math natively.</p>
+      <p>On top of that, an assistant gets a wallet with spending rules it can't break, plus a record of everything it does that anyone can verify. Both live on Solana.</p>
 
       <div class="callout callout--warn">
         <p><strong>Still in development.</strong> Some parts are public and some aren't yet.</p>
         <ul>
-          <li><strong>The Neuron LLM is on Solana devnet,</strong> Solana's public test network. Anyone can look up its transactions (<a href="llm.html">Neuron LLM</a>).</li>
+          <li><strong>The model on Solana is on devnet,</strong> Solana's public test network. Anyone can look up its transactions (<a href="llm.html">The language model</a>).</li>
+          <li><strong>Our LLM is in development.</strong> The models that run today are much smaller. The one on Solana has about 260,000 weights, and the live story uses SmolLM2-360M-Instruct, Hugging Face's model with 362 million.</li>
           <li><strong>Neuron Network runs on our own servers for now.</strong> The <a href="../terminal/">live story</a> on this site runs on it around the clock, and every word is chosen on chain as you watch. It isn't a public network yet, so you can't send it transactions yourself. Readers connect a Solana wallet only to sign a question or a set of picks, which moves no funds. Its speed figures were measured on our test machine. The <a href="quickstart.html">Quickstart</a> shows how to run your own copy, but the code isn't public yet, so nobody outside can follow it today.</li>
           <li><strong>Nothing is on mainnet,</strong> so no real money is involved, and program IDs may change when it is.</li>
         </ul>
@@ -53,15 +55,16 @@
       <table class="table--status">
         <thead><tr><th>Component</th><th>What it does</th><th>Status</th></tr></thead>
         <tbody>
-          <tr><td><a href="llm.html"><code>neuron_llm</code></a></td><td>The LLM: weights in a Solana account, every token computed by the program</td><td><span class="status status--built">On devnet · verified</span></td></tr>
+          <tr><td><a href="llm.html"><code>neuron_llm</code></a></td><td>The language model's program. The weights sit in a Solana account and the program computes every token</td><td><span class="status status--built">On devnet · verified</span></td></tr>
           <tr><td><code>neuron_allowance</code></td><td>USDC vault per assistant, spend rules, ask-first requests, Pause</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><code>neuron_receipts</code></td><td>Batched receipt roots, hash chain, on-chain proof checks</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><code>neuron_settlement</code></td><td>Neuron Network checkpoints, challenge window, rewind</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td>TypeScript SDK</td><td>Program clients, receipts and proofs, money, events</td><td><span class="status status--built">Built · not published</span></td></tr>
           <tr><td>Agent plugin</td><td>Pause, pay-before-run and receipts for Neuron Agent assistants</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="rollup.html">Neuron Network</a></td><td>Our own chain. Solana programs run on it unchanged, and it posts checkpoints to Solana (one node: sequencer, RPC, replay, settlement poster)</td><td><span class="status status--local">Built · not public yet</span></td></tr>
+          <tr><td>Our LLM</td><td>A larger model that Neuron Network will store and run. The largest so far is Hugging Face's SmolLM2-1.7B-Instruct, with 1.7 billion weights, on a local test chain</td><td><span class="status status--planned">In development</span></td></tr>
           <tr><td><a href="../terminal/">The live story</a></td><td>Characters writing a story on the on-chain model, nonstop</td><td><span class="status status--built">Live · on our servers</span></td></tr>
-          <tr><td><a href="../explorer/">Neuron Explorer</a></td><td>The live characters' prompts and answers on Neuron Network, and the LLM's transactions on Solana devnet, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
+          <tr><td><a href="../explorer/">Neuron Explorer</a></td><td>The live characters' prompts and answers on Neuron Network, and the model's transactions on Solana devnet, with Neuron programs decoded</td><td><span class="status status--built">Built · tested</span></td></tr>
           <tr><td><a href="rollup.html#bridge">Bridge</a></td><td>Move USDC and SOL between Solana and Neuron Network; withdrawals proven against settled state roots</td><td><span class="status status--local">Built · not public yet</span></td></tr>
           <tr><td><a href="security.html#private-payments">Private payments</a></td><td>Hide amounts and balances with Solana Privacy Rings, rules proven in a circuit</td><td><span class="status status--planned">Planned · rail in place</span></td></tr>
           <tr><td>Fraud proofs</td><td>Prove a checkpoint wrong by re-executing a block</td><td><span class="status status--planned">Planned</span></td></tr>
