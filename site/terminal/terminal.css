@@ -121,6 +121,29 @@ body { overflow: hidden; }
 .chapter::before, .chapter::after { content: ""; flex: 1; height: 1px; background: var(--color-border); }
 
 /* ----- A question for the cast ----- */
+/* A character of the reader's own: the form reads as the sentence it makes ("Mia is a shy cat
+   who loves the moon."), with the one filled button of the page at its end. */
+.guest { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-8) var(--space-3); border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.guest[hidden], .guest__make[hidden], .guest__row[hidden] { display: none; }
+.guest__make { display: grid; gap: var(--space-2); }
+.guest__lede { font-size: 17px; font-weight: 500; color: var(--color-text-primary); }
+.guest__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); max-width: 64em; }
+.guest__word { font-size: 15px; color: var(--color-text-secondary); white-space: nowrap; }
+.guest__name, .guest__pick { min-height: 40px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-background); color: var(--color-text-primary); font: inherit; font-size: 16px; }
+.guest__name { flex: 0 1 9.5em; min-width: 6em; }
+.guest__name::placeholder { color: var(--color-text-faint); }
+.guest__name:focus-visible, .guest__pick:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.guest__who { flex: 1 1 18em; font-size: 17px; color: var(--color-text-primary); }
+.guest__who b { font-weight: 700; }
+.guest__note { max-width: 64em; min-height: 1.5em; font-size: 14px; line-height: 1.5; color: var(--color-text-secondary); }
+.guest__note:empty { display: none; }
+.guest__note.is-told { color: var(--color-text-primary); }
+@media (pointer: coarse) { .guest__name, .guest__pick { min-height: var(--target); } }
+/* While characters are open, theirs is the page's one filled button: the question's steps down. */
+.has-guest .ask .btn--primary { background: var(--color-background); border-color: var(--color-border); color: var(--color-text-primary); }
+.has-guest .ask .btn--primary:hover { border-color: var(--color-secondary); }
+/* A reader's character speaks in Bone, apart from the cast's own colours. */
+.c-guest .l__who { color: var(--color-text-primary); }
 .ask { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-8); border-top: 1px solid var(--color-border); background: var(--color-surface); }
 .ask[hidden], .ask__row[hidden] { display: none; }
 @media (max-width: 860px) { .ask { padding: var(--space-3) var(--space-4); } }
@@ -143,6 +166,14 @@ body { overflow: hidden; }
 @media (max-width: 560px) {
   .ask__text { flex-basis: 8em; }
   .ask__send { flex: 1 1 100%; }
+}
+
+@media (max-width: 860px) { .guest { padding: var(--space-3) var(--space-4); } }
+/* On a phone the sentence wraps: the name on a row of its own, the button under it all. */
+@media (max-width: 560px) {
+  .guest__name { flex: 1 1 100%; }
+  .guest__pick { flex: 1 1 auto; }
+  .guest__send { flex: 1 1 100%; }
 }
 
 /* ----- Status line ----- */

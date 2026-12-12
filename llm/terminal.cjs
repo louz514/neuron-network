@@ -32,12 +32,13 @@ const http = require("http");
 const path = require("path");
 const { Keypair, PublicKey } = require("@solana/web3.js");
 const { loadInfo, Tokenizer, startLocalNode, Llm, stream, MODELS, ROLLUP, REPO } = require("./chain.cjs");
-const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, readerAsk, chatLine, isEcho } = require("./characters.cjs");
+const { loadCast, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, readerAsk, guestArrives, guestSays, guestAnswered, chatLine, isEcho } = require("./characters.cjs");
 const { chatInfo, Encoder, ChatModel, StorySession, DONE } = require("./story.cjs");
 const pq = require("./pq.cjs");
 const { Asks, AskError, TEXT_MAX, blocked } = require("./asks.cjs");
 const { Transcript, each } = require("./transcript.cjs");
 const { Picks, PickError } = require("./picks.cjs");
+const { Guests, GuestError } = require("./guests.cjs");
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`);
@@ -154,6 +155,13 @@ const STORY_LOG = process.env.TERMINAL_STORY || (STATE_FILE ? path.join(path.dir
 // (GET /feed/picks) and keep a checked copy (llm/picks-backup.cjs).
 const READER_PICKS = arg("picks", null) !== null || process.env.READER_PICKS === "1";
 const PICKS_LOG = process.env.TERMINAL_PICKS || (STATE_FILE ? path.join(path.dirname(STATE_FILE), "picks.jsonl") : null);
+
+// Readers' characters (READER_CHARACTERS=1 on the server, chat models only): anyone on the
+// terminal page can put a character of their own into the story, with a name they type and
+// three picks from short lists (guests.cjs). No wallet and nothing to sign. The characters wait
+// in a line, and each gets a visit of two or three turns: the narrator brings it in, it says a
+// line, and one of the friends answers.
+const READER_CHARACTERS = arg("characters", null) !== null || process.env.READER_CHARACTERS === "1";
 
 function loadState() {
   if (!STATE_FILE) return null;
@@ -324,6 +332,23 @@ async function takePick(req, res, pick) {
   }
 }
 
+// A reader's character (see guests.cjs): { name, trait, type, love } puts it in line and gets
+// back its id, how many are ahead of it and about how long the wait is. Nobody is asked who
+// they are, so the limits go by viewer, and every post also counts as two calls against the
+// viewer's and everyone's allowance (rpcAllowed).
+async function takeGuest(req, res, guest) {
+  if (!guest) return sendJson(res, 404, { error: "closed", message: "The story isn't taking characters right now." });
+  if (!rpcAllowed(clientOf(req), 2)) return sendJson(res, 429, { error: "rate", message: "That's a lot at once from one place. Try again in a few seconds." });
+  const { body, status } = await postedObject(req);
+  if (!body) return sendJson(res, status, { error: status === 413 ? "size" : "body", message: "That isn't a character this page made. Send it again." });
+  try {
+    sendJson(res, 200, guest.add(body, clientOf(req)));
+  } catch (e) {
+    if (!(e instanceof GuestError)) throw e;
+    sendJson(res, e.status, { error: e.code, message: e.message, retryIn: e.retryIn });
+  }
+}
+
 // The terminal's three logs, for anyone to read and check: readers' questions (GET /feed/ask),
 // the story (GET /feed/story) and readers' picks (GET /feed/picks). `?from=<byte>` gives whole
 // lines from that offset, up to LOG_CHUNK, with where the next read starts and the log's size
@@ -356,14 +381,14 @@ function serveLog(req, res, file, name, none) {
   res.end(buf.subarray(0, end));
 }
 
-function serveFeed(hello, status, rpc, ask = null, pick = null) {
+function serveFeed(hello, status, rpc, ask = null, pick = null, guest = null) {
   const allow = new Set(["http://localhost:4173", "http://127.0.0.1:4173", ...EXTRA_ORIGINS]);
   http
     .createServer((req, res) => {
       const origin = req.headers.origin;
       if (origin && allow.has(origin)) res.setHeader("Access-Control-Allow-Origin", origin);
       const url = (req.url || "").split("?")[0];
-      if ((url === "/rpc" || url === "/feed/ask" || url === "/feed/picks") && req.method === "OPTIONS") {
+      if ((url === "/rpc" || url === "/feed/ask" || url === "/feed/picks" || url === "/feed/guest") && req.method === "OPTIONS") {
         res.writeHead(204, { "Access-Control-Allow-Methods": "POST", "Access-Control-Allow-Headers": "Content-Type", "Access-Control-Max-Age": "600" });
         res.end();
       } else if (url === "/rpc" && req.method === "POST") {
@@ -378,6 +403,13 @@ function serveFeed(hello, status, rpc, ask = null, pick = null) {
         serveLog(req, res, PICKS_LOG, "Picks", "No picks have been sent here.");
       } else if (url === "/feed/picks" && req.method === "POST") {
         takePick(req, res, pick).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/feed/guest" && req.method === "POST") {
+        takeGuest(req, res, guest).catch(() => { if (!res.headersSent) res.writeHead(500).end(); });
+      } else if (url === "/feed/guest" && req.method === "GET") {
+        // Where a reader's character is: in line, in the story now, or done, with its lines.
+        const id = new URLSearchParams((req.url || "").split("?")[1] || "").get("id") || "";
+        const found = guest && /^[A-Za-z0-9_-]{8,24}$/.test(id) && rpcAllowed(clientOf(req), 1) ? guest.status(id) : null;
+        sendJson(res, found ? 200 : 404, found || { error: guest ? "none" : "closed", message: guest ? "That character isn't in the line or the story." : "The story isn't taking characters right now." });
       } else if (url === "/rpc/info") {
         res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-cache" });
         res.end(JSON.stringify(rpc.info()));
@@ -934,6 +966,26 @@ async function runChat() {
       return { ok: true, id: sheet.id, ...picks.info() };
     },
   };
+  // Readers' characters, where they're switched on: the line of them, and what the page asks.
+  const guests = READER_CHARACTERS ? new Guests({ cast: voices.map((v) => ({ id: v.id, name: v.name })), loves: Object.keys(CAST_FILE.topics) }) : null;
+  if (guests && saved) guests.restore(saved.guests);
+  // How long a turn has been taking, pause included, so a reader can be told about how long
+  // the wait is. Unknown until a turn has been written.
+  let turnMs = 0;
+  const waitFor = (turns) => (turns === null || turns === undefined || !turnMs ? null : Math.max(10, Math.ceil((turns * turnMs) / 10_000) * 10));
+  const guestsInfo = () => (guests ? { ...guests.options(), waiting: guests.waiting } : null);
+  const guestApi = guests && {
+    add: (body, client) => {
+      const g = guests.add(body, client);
+      emit({ type: "guest", waiting: guests.waiting });
+      const s = guests.status(g.id);
+      return { ok: true, id: g.id, name: g.name, about: g.about, ahead: s.ahead, wait: waitFor(s.turns) };
+    },
+    status: (id) => {
+      const s = guests.status(id);
+      return s && { ...s, turns: undefined, wait: s.state === "waiting" ? waitFor(s.turns) : undefined };
+    },
+  };
   const keep = (entry) => {
     if (!transcript) return false;
     const whole = { chain: chainNo, ...entry };
@@ -976,6 +1028,9 @@ async function runChat() {
     asks: asksInfo(),
     // Whether readers can send picks on the story's lines, and how many have been sent.
     picks: picksInfo(),
+    // Whether readers can put a character of their own into the story: the lists it is made
+    // from, and how many wait.
+    guests: guestsInfo(),
   });
   const recentTurns = [];
   const rpcInfo = () => ({
@@ -1003,9 +1058,11 @@ async function runChat() {
     // Readers' picks at /feed/picks: how many lines a sheet holds, the counts so far, and the
     // log's length and the hash of its last entry.
     picks: picks ? { ...picks.info(), record: picksLog.info() } : null,
+    // Readers' characters: how many wait for their visit, and how many were taken since the start.
+    guests: guests ? { waiting: guests.waiting, added: guests.added } : null,
     turns: recentTurns,
   });
-  const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, asksWaiting: asks ? asks.waiting : null, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
+  const status = () => ({ status: "ok", run: feed.run, turn: turnNow, chain: chainNo, turnsOnChain, kept: KEEP_CHAIN, clients: feed.clients.size, asksWaiting: asks ? asks.waiting : null, guestsWaiting: guests ? guests.waiting : null, uptimeSeconds: Math.round((Date.now() - feed.started) / 1000) });
   const rotate = async (reason) => {
     chain.node.stop();
     await chain.node.done;
@@ -1033,7 +1090,7 @@ async function runChat() {
   };
 
   if (RECORD) emit(hello());
-  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi, pickApi);
+  else serveFeed(hello, status, { url: () => chain.node.url, info: rpcInfo }, askApi, pickApi, guestApi);
   console.error(`${info.name} (${info.fingerprint.slice(0, 16)}…) at genesis on ${chain.node.url}; feed ${RECORD ? "recording to " + RECORD : `http://${FEED_HOST}:${FEED_PORT}/feed`}` + (PAUSE_MS ? `; ${PAUSE_MS} ms between turns` : "") + (KEEP_CHAIN ? `; one chain, kept in ${process.env.TERMINAL_WORK || "target/terminal"}` + (SETTLEMENT ? `, checkpointed to Solana every ${SETTLEMENT.every_blocks} blocks` : "") : Number.isFinite(SEASON_TURNS) ? `; fresh chain every ${SEASON_TURNS} turns` : ""));
 
   const lines = [];
@@ -1088,6 +1145,7 @@ async function runChat() {
     lines: lines.slice(-200),
     asks: asks ? asks.toJSON() : undefined,
     picks: picks ? picks.toJSON() : undefined,
+    guests: guests ? guests.toJSON() : undefined,
   });
   keepStart(saved ? saved.n : next);
   if (saved) {
@@ -1109,19 +1167,38 @@ async function runChat() {
   }
   for (let n = next; n <= TURNS; n++) {
     turnNow = n;
+    const began = Date.now();
     const starts = chapterTurn === 0 || !story;
+    // A reader's character, if one is in the story or next in line (never on the turn that
+    // opens a chapter): its visit takes the next turns. The narrator brings it in, it says a
+    // line, and a friend answers (guests.cjs). A turn that fails and is written again gets
+    // the same step of the same visit.
+    const visit = guests && !starts ? guests.turn(chapter) : null;
     // The narrator opens each chapter and comes in every third turn of it.
-    const narrate = starts || chapterTurn % 3 === 0;
+    const narrate = starts || (visit ? visit.step === "arrives" : chapterTurn % 3 === 0);
     const pool = cast.filter((c) => c !== last).sort((a, b) => (a.spokeAt ?? -1) - (b.spokeAt ?? -1) || ((n + SEED_RUN) % 2 ? 1 : -1));
     // A reader's question comes first, if one waits for someone who may speak now (the
     // narrator on a narrator's turn; never the turn that opens a chapter). It stays in line
     // until its turn ends, so a turn that fails and is written again asks it again.
-    const asked = asks && !starts ? asks.pick(narrate ? [NARRATOR.id] : pool.map((c) => c.id)) : null;
-    const who = narrate ? voices[voices.length - 1] : asked ? pool.find((c) => c.id === asked.to) : pool[0];
-    const to = last && last !== who ? last : cast.find((c) => c !== who);
+    const asked = asks && !starts && !visit ? asks.pick(narrate ? [NARRATOR.id] : pool.map((c) => c.id)) : null;
+    // The reader's character speaks for itself on its own turn: a voice for that one line.
+    const guestVoice = visit && visit.step === "speaks" ? { id: "guest", name: visit.guest.name, handle: visit.guest.name.toLowerCase(), color: "guest", likes: [], lines: [], tokens: 0 } : null;
+    const who = narrate ? voices[voices.length - 1] : guestVoice || (asked ? pool.find((c) => c.id === asked.to) : pool[0]);
+    // A reader's character speaks to one of the friends, and the friend who answers speaks to it.
+    const to = visit && visit.step === "answered" ? { name: visit.guest.name } : last && last !== who && (!guestVoice || cast.includes(last)) ? last : cast.find((c) => c !== who);
     const kind = narrate ? "narration" : "speech";
-    const question = starts ? chapterAsk(cast, opening, SO_FAR ? sofar : null) : asked ? readerAsk(kind, who, asked.text) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
+    const question = starts
+      ? chapterAsk(cast, opening, SO_FAR ? sofar : null)
+      : visit
+        ? visit.step === "arrives" ? guestArrives(visit.guest) : visit.step === "speaks" ? guestSays(visit.guest, to, visit.again) : guestAnswered(who, visit.guest)
+        : asked ? readerAsk(kind, who, asked.text) : turnAsk(kind, who, to, CAST_FILE.narration, narrations++);
     const ask = asked ? { id: asked.id, by: asked.wallet, text: asked.text } : undefined;
+    // On the events and in the record of a visit's turns: whose visit, and which step of it.
+    // `name` is the speaker's, on the character's own line (it isn't one of the cast).
+    const guest = visit ? { name: visit.guest.name, about: visit.guest.about, step: visit.step } : undefined;
+    const name = guestVoice ? guestVoice.name : undefined;
+    // What a turn took, pause included, kept as a moving average for the wait a reader is told.
+    const timed = () => { turnMs = turnMs ? turnMs * 0.8 + (Date.now() - began) * 0.2 : Date.now() - began; };
     const seed = (SEED_RUN * 1000003 + n * 7919) >>> 0;
 
     let r;
@@ -1140,7 +1217,7 @@ async function runChat() {
       const firstSlot = (await chain.node.connection.getSlot("processed")) + 1;
       now = { n, who: who.id, kind };
       const prompt = await askIds(question);
-      emit({ type: "turn", n, chapter, who: who.id, kind, seed, promptTokens: prompt.length, question, ask });
+      emit({ type: "turn", n, chapter, who: who.id, name, kind, seed, promptTokens: prompt.length, question, ask, guest });
       if (!story) {
         story = await StorySession.create(chain.llm, chain.model, { prompt: [...systemIds, ...prompt], maxNew: CHAT_MAX_NEW, sampling: { ...CHAT_SAMPLING, seed }, cosigners: signersOf(who) });
         promptTx = story.lastTx;
@@ -1184,7 +1261,7 @@ async function runChat() {
         steps += r.sent;
         const res = chatLine(story.text(r.tokens), kind, who.name, r.done === DONE.ended);
         // An answer to a reader is held to what a reader may ask (the model repeats what it's told).
-        const why = !res.line ? "empty" : isEcho(res.line, recent) ? "echo" : asked && blocked(res.line) ? "blocked" : null;
+        const why = !res.line ? "empty" : isEcho(res.line, recent) ? "echo" : (asked || visit) && blocked(res.line) ? "blocked" : null;
         line = why ? "" : res.line;
         kept = tokensFor(story, r.tokens, res.keep);
         if (line) break;
@@ -1217,13 +1294,15 @@ async function runChat() {
       // The reader's question gets one more turn, then it's let go.
       const again = asked ? asks.passed(asked.id) : false;
       if (asked && !again) logAsk({ type: "unanswered", id: asked.id, wallet: asked.wallet, n });
-      emit({ type: "pass", n, who: who.id, stepTxs: steps, slots, session: sessionOf(), promptTx, ask: ask && { ...ask, again } });
-      keep({ type: "pass", n, chapter, opens: starts || undefined, who: who.id, kind, question, seed, dropped, stepTxs: steps, slots, promptTx, session: sessionOf(), ask: ask && { ...ask, again } });
+      if (visit) guests.passed();
+      emit({ type: "pass", n, who: who.id, name, stepTxs: steps, slots, session: sessionOf(), promptTx, ask: ask && { ...ask, again }, guest });
+      keep({ type: "pass", n, chapter, opens: starts || undefined, who: who.id, name, kind, question, seed, dropped, stepTxs: steps, slots, promptTx, session: sessionOf(), ask: ask && { ...ask, again }, guest });
       console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} (no line after 3 tries)`);
       growLikes(n);
       next = n + 1;
       saveState(snapshot());
       if (PAUSE_MS) await sleep(PAUSE_MS);
+      timed();
       continue;
     }
     turnsOnChain += 1;
@@ -1240,8 +1319,9 @@ async function runChat() {
       asks.answered(asked.id);
       logAsk({ type: "answered", id: asked.id, wallet: asked.wallet, n, who: who.id, line, promptTx, slots, chain: asks.chain });
     }
-    emit({ type: "end", n, who: who.id, line, tokens: kept, stepTxs: steps, slots, ms: r.ms, session: sessionOf(), prompt: question, promptTx, ask });
-    keep({ type: "line", n, chapter, opens: starts || undefined, who: who.id, kind, question, line, raw: story.text(r.tokens.slice(0, kept)), seed, dropped: dropped.length ? dropped : undefined, tokens: kept, stepTxs: steps, slots, promptTx, session: sessionOf(), ms: r.ms, ask });
+    if (visit) guests.wrote({ n, who: narrate ? null : who.name, line });
+    emit({ type: "end", n, who: who.id, name, line, tokens: kept, stepTxs: steps, slots, ms: r.ms, session: sessionOf(), prompt: question, promptTx, ask, guest });
+    keep({ type: "line", n, chapter, opens: starts || undefined, who: who.id, name, kind, question, line, raw: story.text(r.tokens.slice(0, kept)), seed, dropped: dropped.length ? dropped : undefined, tokens: kept, stepTxs: steps, slots, promptTx, session: sessionOf(), ms: r.ms, ask, guest });
     recentTurns.unshift({ n, who: who.id, name: who.name, line, tokens: kept, stepTxs: steps, slots, session: sessionOf(), promptTx, ask });
     if (recentTurns.length > 12) recentTurns.pop();
     console.error(`${String(n).padStart(4)} ${who.handle.padEnd(6)} ${narrate ? line : `"${line}"`}   (${steps} Steps, ${(r.ms / 1000).toFixed(1)} s)`);
@@ -1257,6 +1337,7 @@ async function runChat() {
     next = n + 1;
     saveState(snapshot());
     if (PAUSE_MS) await sleep(PAUSE_MS);
+    timed();
   }
   if (RECORD) {
     const out = path.resolve(REPO, RECORD);

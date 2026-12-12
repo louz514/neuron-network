@@ -55,7 +55,7 @@ COPY LICENSES LICENSES
 # The LLM program's rollup build (sol_infer). Built with `npm run llm:build-programs`;
 # see deploy/terminal/README.md for its sha256 and how to refresh it.
 COPY deploy/terminal/neuron_llm_rollup.so rollup/target/deploy/neuron_llm_rollup.so
-COPY llm/chain.cjs llm/pq.cjs llm/story.cjs llm/terminal.cjs llm/characters.cjs llm/asks.cjs llm/transcript.cjs llm/picks.cjs llm/cast.json llm/
+COPY llm/chain.cjs llm/pq.cjs llm/story.cjs llm/terminal.cjs llm/characters.cjs llm/asks.cjs llm/transcript.cjs llm/picks.cjs llm/guests.cjs llm/cast.json llm/
 # The model the characters run on: SmolLM2-360M-Instruct, placed in the chain's first block.
 # What carries on between deploys, on a Railway volume mounted at /data: the chain itself
 # (TERMINAL_WORK: its keys, genesis, snapshots and block archives) and where the story is.

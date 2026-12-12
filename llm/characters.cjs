@@ -153,6 +153,24 @@ function readerAsk(kind, who, text) {
     ? `A reader of the story says: "${said}" What happens next? Describe what they do, not what they say.`
     : `A reader of the story asks ${who.name}: "${said}" What does ${who.name} say?`;
 }
+/** A reader's character comes into the story (guests.cjs): the narrator's question for the
+ *  turn that brings it in. `g.about` is "a shy cat who loves the moon". */
+function guestArrives(g) {
+  return `A new friend comes to play: ${g.name}, ${g.about}. What does ${g.name} the ${g.type} do? Describe what they do, not what they say.`;
+}
+
+/** The question for a reader's character's own line. It asks about the thing the character
+ *  loves, so the line is the character's and not anyone's. With `again` (a new chapter began
+ *  since it came in, so the story no longer holds who it is) it says who it is first. */
+function guestSays(g, to, again = false) {
+  return `${again ? `${g.name}, ${g.about}, is playing with the friends. ` : ""}${g.name} says hello to ${to.name}. What does ${g.name} say about ${g.love}?`;
+}
+
+/** The question for the friend who answers a reader's character: a welcome, so a visit ends
+ *  kindly whatever the story was doing. */
+function guestAnswered(who, g) {
+  return `What does ${who.name} say to welcome ${g.name}?`;
+}
 function sentenceEnd(t, max) {
   let n = 0;
   let end = -1;
@@ -241,4 +259,4 @@ function isEcho(line, recent) {
   });
 }
 
-module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, readerAsk, chatLine, isEcho };
+module.exports = { loadCast, topicsIn, updateLikes, storyPersona, storyIntro, chapterOpening, chatSystem, chapterAsk, turnAsk, readerAsk, guestArrives, guestSays, guestAnswered, chatLine, isEcho };

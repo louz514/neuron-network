@@ -14,6 +14,7 @@ The node's RPC listens only inside the container. Only the story feed and the re
 - `/feed/ask` takes readers' questions, where they're switched on (see below).
 - `/feed/story` is the whole story so far, line by line, for anyone to read and copy (see below).
 - `/feed/picks` deals readers lines of the story to mark, and is the log of their picks, where that's switched on (see below).
+- `/feed/guest` takes a reader's own character for the story and says where it is in line, where that's switched on (see below).
 - `site/terminal` connects to `/feed`, and falls back to `recorded.json` if the feed is down.
 - `/rpc` is a read-only window onto the node, so the explorer can show the characters' transactions (`https://neuronnetwork.dev/explorer/?network=live`). It passes lookups only (`getAccountInfo`, `getTransaction`, `getSignaturesForAddress`, `getBlock` and the like). Anything that writes or scans the whole chain (`sendTransaction`, `requestAirdrop`, `simulateTransaction`, `getProgramAccounts`) gets "method not found". Bodies are capped at 64 KB and batches at 25 calls, with 300 calls per 10 s per client and 3,000 in total.
 - `/rpc/info` names the chain (`genesis`: its blockhash, state root and time, what registering it on Solana needs), the program, the model and its parts, the story session and its cache parts, the turn being written (`now`), plus the latest lines with the blocks that wrote them, how many lines are on this chain (`turnsOnChain`, and `linesOnChain` per character), the length and fingerprint of the record of the story (`record`), and the counts and fingerprint of the log of readers' picks (`picks`, or null where they're off).
@@ -277,6 +278,62 @@ site has to pass `/feed/picks` through (`deploy/site/Caddyfile`), so deploy the 
 
 To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --picks` and
 `npm run site`, then open `http://localhost:4173/picks/` in a browser with a wallet.
+
+## Readers' characters
+
+Set `READER_CHARACTERS=1` on the service and anyone on the story page can put a character of
+their own into the story. There is no wallet and nothing to sign. The reader types a name and
+makes three picks, and the form reads as the sentence it makes: "Mia is a shy cat who loves the
+moon." The site has to pass `/feed/guest` through (`deploy/site/Caddyfile`), so deploy the site
+with it. While it's on, the button under the live story on the homepage reads "Put your
+character in the story" and leads to the form.
+
+- **What a character is made of.** A name of 2 to 12 letters, one of seven words for what it is
+  like (kind, shy, clever, silly, sleepy, bold, happy), one of seven for what it is (girl, boy,
+  dog, cat, robot, dragon, bear), and one thing it loves from the 52 topics the model is known
+  to write about (`llm/cast.json`). Only the name is typed.
+- **What a name may be.** Letters only, written the way a name is ("mia" becomes "Mia"). It
+  can't be Lily, Ben, Max or Narrator, and it passes the word list a reader's question does
+  (`llm/asks.cjs`), with the worst words also looked for inside it. No list of words catches
+  everything. A name that gets past it is in the story, on the page and on the chain for good.
+- **The visit.** Characters wait in a line (`llm/guests.cjs`). When one's turn comes, the story
+  gives it three turns: the narrator brings it in, it says a line about the thing it loves,
+  and one of the friends welcomes it. Then the next one comes in. With ten or more waiting, a
+  visit is two turns and nobody answers. A turn that comes up empty is tried once more. A
+  visit never takes the turn that opens a chapter. Readers' questions wait while a visit is
+  under way.
+- **What the model is asked.** `A new friend comes to play: Mia, a shy cat who loves the moon.
+  What does Mia the cat do? Describe what they do, not what they say.` Then `Mia says hello to
+  Lily. What does Mia say about the moon?` Then `What does Ben say to welcome Mia?` The
+  questions go on chain with the answers, like every turn's. Lines of a visit are held to
+  what a reader may ask, as answers to readers' questions are.
+- **On the page and in the record.** A character's own line has `who: "guest"` and its `name`.
+  Every turn of a visit carries `guest` (the name, what it is, and which step), on the feed
+  and in the record of the story, so the record alone says which lines were a reader's
+  character's. The story page shows "A reader adds Mia, a shy cat who loves the moon" above
+  the turn that brings it in.
+- **Where a reader's character is.** `POST /feed/guest` answers with an id, how many are ahead
+  and about how long the wait is. `GET /feed/guest?id=…` says waiting, in the story now, or
+  done, with the lines of the visit. The page keeps the id in the browser, so a reload still
+  knows the character. The last 300 visits are remembered.
+- **Limits.** Nobody is asked who they are, so limits go by where a request comes from: three
+  characters in ten minutes and 20 in a day from one address on the network, and 300 waiting
+  for everyone. Each post also counts as two calls against the `/rpc` allowance above. The
+  limits are in `llm/guests.cjs`.
+- **How many it can take.** A visit is three turns, 10 to 15 seconds on a laptop with turns
+  paced 0.8 s apart, and longer at the live story's pace. While characters wait, the story is
+  one visit after another and the friends only welcome them.
+- **Across a restart.** The line is saved with the story (`TERMINAL_STATE`). A visit a stop cut
+  short starts over.
+- **Switching it off.** Unset the variable and deploy: the form goes, the homepage's button
+  reads as before, and characters still in line are dropped.
+
+Tried on one computer: 16 characters added to a local story, all 16 said a line and were
+answered, and the narrator brought 15 of them in (one arrival came up empty three times; that
+turn now gets a second try).
+
+To try it on your machine: `node llm/terminal.cjs --model smollm2-360m-instruct --characters`
+and `npm run site`, then open `http://localhost:4173/terminal/`.
 
 ## Reporting to Solana (settlement)
 

@@ -186,6 +186,15 @@
     const pill = $("[data-live-state]", live);
     const label = $("[data-live-label]", live);
     const note = $("[data-live-note]", live);
+    // The button under the story. Where the live story takes readers' characters (its hello
+    // says so), it leads there: the story page, at the form that makes one.
+    const cta = $(".stage__cta a", live);
+    const ctaText = cta ? cta.textContent : "";
+    const setCta = (open) => {
+      if (!cta) return;
+      cta.textContent = open ? "Put your character in the story" : ctaText;
+      cta.setAttribute("href", open ? "terminal/#character" : "terminal/");
+    };
     const KEEP = 8; // more than fit, so the fade at the top always has something to fade
     const cast = new Map();
     const turns = new Map();
@@ -199,13 +208,14 @@
       const m = t.match(/^[^\n]*?[.!?](?=\s|"|$)/);
       return m ? m[0] : t.split("\n")[0];
     };
-    const line = (who, kind) => {
+    // `name`: the speaker's own, on a reader's character's line (it isn't one of the cast).
+    const line = (who, kind, name) => {
       const c = cast.get(who);
       const li = document.createElement("li");
       const story = kind === "narration" || who === "narrator";
       li.className = `ln ${story ? "is-story" : `c-${c?.color || "dim"}`}${settled && !reduce ? " is-new" : ""}`;
       const b = document.createElement("b");
-      b.textContent = story ? "Narrator" : c?.name || who;
+      b.textContent = story ? "Narrator" : name || c?.name || who;
       const span = document.createElement("span");
       li.append(b, span);
       list.append(li);
@@ -232,6 +242,7 @@
         setTimeout(() => (settled = true), 1500);
       }
       if (ev.type === "hello") {
+        setCta(Boolean(ev.guests));
         if (run !== null && ev.run === run && ev.resume) { for (const c of ev.cast || []) cast.set(c.id, c); return; }
         if (run !== null) { list.textContent = ""; turns.clear(); }   // a new story, or no resume: start fresh
         run = ev.run;
@@ -249,7 +260,7 @@
           for (const c of ev.cast || []) cast.set(c.id, c);
           break;
         case "turn": {
-          const li = line(ev.who, ev.kind);
+          const li = line(ev.who, ev.kind, ev.name);
           li.classList.add("is-writing");
           turns.set(ev.n, { li, raw: "", kind: ev.kind });
           break;
@@ -274,7 +285,7 @@
           {
             // The band keeps the newest lines; they replace the starting lines as those slide out.
             const c = cast.get(ev.who);
-            addLine(ev.who, ev.who === "narrator" ? "Narrator" : c?.name || ev.who, c?.color, t.kind === "speech" ? `"${ev.line}"` : ev.line, ev.who === "narrator" || t.kind === "narration");
+            addLine(ev.who, ev.who === "narrator" ? "Narrator" : ev.name || c?.name || ev.who, c?.color, t.kind === "speech" ? `"${ev.line}"` : ev.line, ev.who === "narrator" || t.kind === "narration");
           }
           turns.delete(ev.n);
           if (note && settled) note.textContent = `Line ${fmt(ev.n)}, written in blocks ${fmt(ev.slots[0])} to ${fmt(ev.slots[1])}.`;

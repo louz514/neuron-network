@@ -112,7 +112,7 @@ class Picks {
   /** A line the story just wrote: `entry` as the record holds it, `id` its hash there. */
   addLine(entry, id) {
     if (!entry || entry.type !== "line" || !id || this.byId.has(id)) return;
-    const line = { id, seq: this.first + this.lines.length, n: entry.n, chapter: entry.chapter, who: entry.who, kind: entry.kind, question: entry.question, line: entry.line, raw: entry.raw, by: new Map() };
+    const line = { id, seq: this.first + this.lines.length, n: entry.n, chapter: entry.chapter, who: entry.who, name: entry.name, kind: entry.kind, question: entry.question, line: entry.line, raw: entry.raw, by: new Map() };
     this.lines.push(line);
     this.byId.set(id, line);
     while (this.lines.length > this.limits.window) {
@@ -172,9 +172,9 @@ class Picks {
         for (let i = l.seq - this.first - 1; i >= 0 && before.length < this.limits.context; i--) {
           const b = this.lines[i];
           if (b.chapter !== l.chapter) break;
-          before.unshift({ who: b.who, name: this.nameOf(b.who), kind: b.kind, line: b.line });
+          before.unshift({ who: b.who, name: b.name || this.nameOf(b.who), kind: b.kind, line: b.line });
         }
-        return { n: l.n, chapter: l.chapter, who: l.who, name: this.nameOf(l.who), kind: l.kind, question: l.question, line: l.line, exact: bare(l.raw) !== bare(l.line) ? l.raw : undefined, before };
+        return { n: l.n, chapter: l.chapter, who: l.who, name: l.name || this.nameOf(l.who), kind: l.kind, question: l.question, line: l.line, exact: bare(l.raw) !== bare(l.line) ? l.raw : undefined, before };
       }),
     };
   }

@@ -145,6 +145,7 @@
         showModel(ev.model, ev.chain);
         setAsks(ev.asks || null);
         setPicks(Boolean(ev.picks));
+        setGuests(ev.guests || null);
         sys(`Model ${ev.model.name ? `${ev.model.name} ` : ""}${ev.model.sha256.slice(0, 16)}… locked on chain (${fmt(ev.model.bytes)} bytes${ev.model.parts?.length ? ` in ${ev.model.parts.length + 1} accounts` : ""})`, "note note--tech");
         sys(ev.model.shared ? `${ev.cast.length - 1} characters online, sharing one story session; every word is chosen on chain` : `${ev.cast.length - 1} characters online, each a session account; every word is chosen on chain`, "note note--tech");
         break;
@@ -153,14 +154,20 @@
         // A reader's question joined the line.
         if (asks) asks.waiting = ev.waiting;
         break;
+      case "guest":
+        // A reader's character joined the line.
+        if (guests) guests.waiting = ev.waiting;
+        break;
       case "turn": {
         const c = cast.get(ev.who);
         if (ev.ask) readerLine(ev, c);
+        if (ev.guest) guestTurn(ev);
         const p = document.createElement("p");
         const story = ev.kind === "narration";
-        p.className = `l${story ? " l--story c-dim" : ` c-${c ? c.color : "dim"}`}`;
+        p.className = `l${story ? " l--story c-dim" : ` c-${c ? c.color : ev.who === "guest" ? "guest" : "dim"}`}`;
         p.innerHTML = `<span class="l__who"></span><span class="l__body thinking"></span>`;
-        $(".l__who", p).textContent = story ? "Narrator" : nameOf(c, ev.who);
+        // A reader's character isn't one of the cast: its line carries its name.
+        $(".l__who", p).textContent = story ? "Narrator" : ev.name || nameOf(c, ev.who);
         if (fresh()) p.classList.add("is-new");
         keepScrolled(() => log.append(p));
         turns.set(ev.n, { el: p, raw: "", kind: ev.kind, who: ev.who });
@@ -206,6 +213,7 @@
           turns.delete(ev.n);
         }
         if (ev.ask) askDone(ev, false);
+        if (ev.guest) checkGuest();
         const c = cast.get(ev.who);
         if (c) {
           c.speaking = false;
@@ -246,6 +254,7 @@
           c.tokens += ev.tokens;
           renderCast();
         }
+        if (ev.guest) checkGuest();
         totals.lines += 1;
         totals.tokens += ev.tokens;
         for (let s = ev.slots[0]; s <= ev.slots[1]; s++) totals.slots.add(s);
@@ -380,6 +389,7 @@
     replaying = true;
     setAsks(null);
     setPicks(false);
+    setGuests(null);
     watchForLive();
     let data;
     try {
@@ -461,6 +471,159 @@
         if (es.readyState === EventSource.CLOSED) setTimeout(connect, 3000);
       }
     };
+  }
+
+  // ---- a character of the reader's own ---------------------------------------------------------
+  // Where the live terminal takes them (its hello says so, with the lists a character is made
+  // from), a reader types a name and picks what the character is like, what it is and one
+  // thing it loves. No wallet. The character waits in line; then the narrator brings it into
+  // the story, it says a line, and one of the friends answers.
+  const guestEl = $("[data-guest]");
+  const storyEl = $(".story");
+  const gui = guestEl
+    ? {
+        make: $("[data-guest-make]", guestEl), name: $("[data-guest-name]", guestEl), trait: $("[data-guest-trait]", guestEl), type: $("[data-guest-type]", guestEl), love: $("[data-guest-love]", guestEl),
+        send: $("[data-guest-send]", guestEl), mine: $("[data-guest-mine]", guestEl), who: $("[data-guest-who]", guestEl), more: $("[data-guest-more]", guestEl), note: $("[data-guest-note]", guestEl),
+      }
+    : null;
+  let guests = null; // { nameMax, traits, types, loves, waiting } while the feed takes characters
+  let adding = false;
+  // My character, from when it joins the line until I add another: { id, name, about, state,
+  // ahead, wait, lines }. Kept in this browser, so a reload still knows it.
+  const GUEST_KEY = "neuron.guest";
+  let myGuest = null;
+  try {
+    myGuest = JSON.parse(localStorage.getItem(GUEST_KEY) || "null");
+  } catch (_) {}
+  const keepGuest = () => {
+    try {
+      if (myGuest) localStorage.setItem(GUEST_KEY, JSON.stringify(myGuest));
+      else localStorage.removeItem(GUEST_KEY);
+    } catch (_) {}
+  };
+  function guestSay(text, told = false) {
+    gui.note.classList.toggle("is-told", told);
+    gui.note.textContent = text;
+  }
+  const waitText = (s) => (s < 60 ? `about ${s} seconds` : s < 90 ? "about a minute" : `about ${Math.round(s / 60)} minutes`);
+  /** Where my character is, in words. */
+  function guestNews(g) {
+    if (g.state === "now") return `${g.name} is in the story now.`;
+    if (g.state === "done") {
+      const own = (g.lines || []).find((l) => l.who === g.name);
+      return own ? `${g.name} was in the story and said, "${own.line}"` : `${g.name} came into the story and had nothing to say this time.`;
+    }
+    if (!g.ahead) return `${g.name} is next.`;
+    return `${g.ahead} ${g.ahead === 1 ? "character is" : "characters are"} ahead of ${g.name}${g.wait ? `, ${waitText(g.wait)}` : ""}.`;
+  }
+  function renderGuest() {
+    if (!gui) return;
+    guestEl.hidden = !guests;
+    if (storyEl) storyEl.classList.toggle("has-guest", Boolean(guests));
+    if (!guests) return;
+    if (!gui.trait.options.length) {
+      // Each list opens on a pick of its own, so the characters don't all start out the same.
+      for (const [el, list] of [[gui.trait, guests.traits], [gui.type, guests.types], [gui.love, guests.loves]]) {
+        el.replaceChildren(...list.map((t) => new Option(t, t)));
+        el.selectedIndex = Math.floor(Math.random() * list.length);
+      }
+    }
+    gui.name.maxLength = guests.nameMax;
+    gui.make.hidden = Boolean(myGuest);
+    gui.mine.hidden = !myGuest;
+    gui.send.disabled = adding;
+    if (!myGuest) return;
+    const name = document.createElement("b");
+    name.textContent = myGuest.name;
+    gui.who.replaceChildren(name, ` is ${myGuest.about}.`);
+    gui.more.hidden = myGuest.state !== "done";
+    guestSay(guestNews(myGuest), myGuest.state !== "waiting");
+  }
+  function setGuests(g) {
+    const opened = g && !guests;
+    guests = g;
+    renderGuest();
+    if (g) checkGuest();
+    // From the homepage's "Put your character in the story": straight to the name.
+    if (opened && gui && location.hash === "#character" && !myGuest) gui.name.focus();
+  }
+  /** A turn of a reader's character's visit begins. The turn that brings it in gets a line
+   *  above it saying who it is, since the story doesn't. */
+  function guestTurn(ev) {
+    if (ev.guest.step === "arrives") {
+      const p = document.createElement("p");
+      p.className = "l l--ask";
+      p.innerHTML = `<span class="l__who"></span><span class="l__body"></span>`;
+      $(".l__who", p).textContent = "A reader";
+      $(".l__body", p).textContent = `adds ${ev.guest.name}, ${ev.guest.about}`;
+      if (fresh()) p.classList.add("is-new");
+      keepScrolled(() => log.append(p));
+    }
+    checkGuest();
+  }
+  /** Asks the terminal where my character is. Two characters can share a name, so the feed
+   *  alone can't say which one is mine. */
+  let checkingGuest = false;
+  async function checkGuest() {
+    if (!gui || !guests || !myGuest || myGuest.state === "done" || checkingGuest) return;
+    checkingGuest = true;
+    try {
+      const r = await fetch(`${FEED}/guest?id=${encodeURIComponent(myGuest.id)}`, { cache: "no-store" });
+      if (r.status === 404) {
+        const { name } = myGuest;
+        myGuest = null;
+        keepGuest();
+        renderGuest();
+        guestSay(`${name} is no longer in line. You can add a character again.`, true);
+      } else if (r.ok) {
+        const s = await r.json();
+        if (myGuest) Object.assign(myGuest, { state: s.state, ahead: s.ahead, wait: s.wait, lines: s.lines });
+        keepGuest();
+        renderGuest();
+      }
+    } catch (_) {}
+    checkingGuest = false;
+  }
+  async function addGuest() {
+    const name = gui.name.value.trim();
+    if (!name) {
+      gui.name.focus();
+      return guestSay("Give your character a name first.", true);
+    }
+    adding = true;
+    renderGuest();
+    let r;
+    try {
+      r = await (await fetch(`${FEED}/guest`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, trait: gui.trait.value, type: gui.type.value, love: gui.love.value }) })).json();
+    } catch (_) {
+      r = { error: "down", message: "The story isn't taking characters right now. Try again in a minute." };
+    }
+    adding = false;
+    if (!r.ok) {
+      renderGuest();
+      return guestSay(r.message || "That didn't work. Try again in a minute.", true);
+    }
+    myGuest = { id: r.id, name: r.name, about: r.about, state: "waiting", ahead: r.ahead, wait: r.wait };
+    keepGuest();
+    gui.name.value = "";
+    renderGuest();
+  }
+  if (gui) {
+    guestEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!adding && !myGuest) addGuest();
+    });
+    gui.more.addEventListener("click", () => {
+      myGuest = null;
+      keepGuest();
+      guestSay("");
+      renderGuest();
+      gui.name.focus();
+    });
+    // The wait gets shorter as the line moves.
+    setInterval(() => {
+      if (!document.hidden) checkGuest();
+    }, 10_000);
   }
 
   // ---- a question for the cast ---------------------------------------------------------------

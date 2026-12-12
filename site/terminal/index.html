@@ -47,6 +47,33 @@
           </div>
         </div>
         <div class="log" role="log" aria-label="Story" data-log></div>
+        <!-- A character of the reader's own, where the live terminal takes them (terminal.js):
+             a name and three picks, with no wallet. It waits in line, then the narrator brings
+             it into the story, it says a line, and one of the friends answers. The form reads
+             as the sentence it makes: "Mia is a shy cat who loves the moon." -->
+        <form class="guest" data-guest hidden novalidate>
+          <div class="guest__make" data-guest-make>
+            <p class="guest__lede">Put your own character in the story.</p>
+            <div class="guest__row">
+              <label class="sr-only" for="guest-name">Your character's name</label>
+              <input class="guest__name" id="guest-name" data-guest-name type="text" maxlength="12" placeholder="Name" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="done">
+              <span class="guest__word">is a</span>
+              <label class="sr-only" for="guest-trait">What your character is like</label>
+              <select class="guest__pick" id="guest-trait" data-guest-trait></select>
+              <label class="sr-only" for="guest-type">What your character is</label>
+              <select class="guest__pick" id="guest-type" data-guest-type></select>
+              <span class="guest__word">who loves</span>
+              <label class="sr-only" for="guest-love">What your character loves</label>
+              <select class="guest__pick" id="guest-love" data-guest-love></select>
+              <button type="submit" class="btn btn--primary btn--small guest__send" data-guest-send>Add to the story</button>
+            </div>
+          </div>
+          <div class="guest__row" data-guest-mine hidden>
+            <p class="guest__who" data-guest-who></p>
+            <button type="button" class="btn btn--secondary btn--small" data-guest-more hidden>Add another character</button>
+          </div>
+          <p class="guest__note" role="status" aria-live="polite" data-guest-note></p>
+        </form>
         <!-- A question for the cast, where the live terminal takes them (terminal.js): the
              reader's wallet signs it as a message, and the character answers on its next turn. -->
         <form class="ask" data-ask hidden novalidate>
