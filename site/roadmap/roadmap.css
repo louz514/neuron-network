@@ -1,0 +1,57 @@
+/* The roadmap, in the site's own style (tokens.css, site.css): one reading column, rows laid
+   out like a spec sheet, JetBrains Mono for the small labels. Three states and one marker for
+   each, the same as the homepage's strip (home.css .progress): a green check for done, orange
+   for the one step being built now (the only orange on the page), a hollow ring for what's
+   next. One filled pink button, at the end. */
+
+.rm { max-width: 880px; margin: 0 auto; padding: var(--space-12) max(var(--space-4), env(safe-area-inset-left, 0px)) var(--space-16) max(var(--space-4), env(safe-area-inset-right, 0px)); }
+@media (min-width: 720px) { .rm { padding-top: var(--space-16); padding-bottom: var(--space-24); } }
+
+.hud { font: 500 12px/1.4 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--color-text-secondary); }
+
+.rm__head { display: grid; gap: var(--space-4); }
+.rm__head h1 { font-size: clamp(34px, 5.4vw, 56px); }
+.rm__head .lead { max-width: 36em; }
+
+/* ----- A stage: Done, Now, Next ----- */
+.rm__stage { margin-top: var(--space-12); }
+@media (min-width: 720px) { .rm__stage { margin-top: var(--space-16); } }
+.rm__stagehead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); padding-bottom: var(--space-4); border-bottom: 1px solid var(--color-border); }
+.rm__stagehead h2 { font-size: 28px; letter-spacing: -0.015em; }
+.rm__stagehead .hud { color: var(--color-text-faint); white-space: nowrap; }
+
+/* Next has two lines of work, each in its own order. */
+.rm__track { padding: var(--space-6) 0 var(--space-1); color: var(--color-text-faint); }
+
+/* ----- A step: its marker, what it is, and when (done steps only) ----- */
+.rm__list { margin: 0; padding: 0; list-style: none; }
+.rm__item { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: var(--space-4); row-gap: var(--space-2); padding: var(--space-5) 0; border-bottom: 1px solid var(--color-border); }
+.rm__body { grid-column: 2; display: grid; gap: var(--space-2); }
+.rm__item h3 { font-size: 20px; font-weight: 500; line-height: 1.3; letter-spacing: -0.01em; }
+.rm__item p { max-width: 38em; font-size: 16px; line-height: 1.55; color: var(--color-text-secondary); }
+.rm__item .rm__when { grid-column: 2; max-width: none; font-size: 12px; line-height: 1.4; color: var(--color-text-faint); }
+.rm__more a { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 32px; font-size: 15px; font-weight: 500; text-decoration: none; }
+.rm__more a:hover { color: var(--color-primary-hover); }
+@media (pointer: coarse) { .rm__more a { min-height: var(--target); } }
+@media (min-width: 720px) {
+  .rm__item { grid-template-columns: 16px minmax(0, 1fr) auto; column-gap: var(--space-5); padding: var(--space-6) 0; }
+  .rm__when { grid-column: 3; grid-row: 1; padding-top: 5px; text-align: right; }
+}
+
+/* The marker sits on the title's first line. */
+.rm__item::before { content: ""; grid-column: 1; grid-row: 1; width: 16px; height: 16px; margin-top: 5px; border-radius: 50%; border: 1px solid var(--color-border-strong); }
+.rm__item.is-done::before { background: var(--color-accent-soft); border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.rm__item.is-done::after { content: ""; position: absolute; left: 3px; top: calc(var(--space-5) + 8px); width: 10px; height: 10px; background: var(--color-accent);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / contain no-repeat; }
+@media (min-width: 720px) { .rm__item.is-done::after { top: calc(var(--space-6) + 8px); } }
+.rm__item.is-now::before { background: radial-gradient(circle, var(--color-action) 0 4px, transparent 4.5px); border-color: var(--color-action); }
+.rm__item.is-now h3 { color: var(--color-text-primary); }
+
+/* ----- Where it ends up, and the one action ----- */
+.rm__end { display: grid; justify-items: start; gap: var(--space-4); margin-top: var(--space-16); }
+.rm__end h2 { font-size: clamp(28px, 4vw, 40px); }
+.rm__end p { max-width: 36em; color: var(--color-text-secondary); }
+.rm__end .hud { color: var(--color-text-faint); }
+.rm__end .rm__note { font-size: 15px; color: var(--color-text-faint); }
+.rm__cta { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-2); }

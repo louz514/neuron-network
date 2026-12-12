@@ -101,7 +101,7 @@ Derived neutrals (card surface `#121016`, border `#2A2230`, secondary text `#ABA
 - No page ends on an error. Until sign-ups are connected, the follow card says so up front and offers the live terminal instead of a form.
 
 ### 9. Serial position effect: first and last are remembered best
-- Nav order is Live story, Explorer, How it works, Docs, with the Connect button last.
+- Nav order is Live story, Explorer, How it works, Roadmap, Docs, with the Connect button last.
 - Sections open with the claim and close with the action.
 - The FAQ opens with "What is Solana?", the question a newcomer needs answered first. The landing page ends on proof ("Check it yourself": the model, the program, the first story), then the follow card.
 

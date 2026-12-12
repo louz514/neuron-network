@@ -124,7 +124,7 @@ Checked on 2026-12-06. **Live** means it is running where the row says. **Built*
 | [programs/](programs) | Anchor programs for Solana: [allowance](programs/neuron_allowance/README.md), [check](programs/neuron_check/README.md), [receipts](programs/neuron_receipts/README.md), [settlement](programs/neuron_settlement/README.md), [bridge](programs/neuron_bridge/README.md) |
 | [sdk/](sdk/README.md) | TypeScript clients for those programs |
 | [plugins/agent](plugins/agent/README.md) | The plugin that connects an assistant running on Neuron Agent to the allowance and receipts programs |
-| [site/](site/README.md) | neuronnetwork.dev: the landing page, terminal, explorer, docs and reader picks. Static files, no build step |
+| [site/](site/README.md) | neuronnetwork.dev: the landing page, roadmap, terminal, explorer, docs and reader picks. Static files, no build step |
 | [deploy/](deploy/README.md) | The two services on Railway: `site` and `terminal` |
 | [tests/](tests/README.md) | Tests for the Solana programs and the plugin, run on a local validator |
 | [docs/](docs/README.md) | Planning notes from November 2026 and the brand board |

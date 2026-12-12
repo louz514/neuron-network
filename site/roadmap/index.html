@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roadmap · Neuron Network</title>
+  <meta name="description" content="What Neuron Network has built, what it is building now and what comes next, from a language model on Solana to an LLM of our own.">
+  <meta name="theme-color" content="#0b0a0f">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:url" content="https://neuronnetwork.dev/roadmap/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Neuron Network">
+  <meta property="og:title" content="Roadmap">
+  <meta property="og:description" content="What Neuron Network has built, what it is building now and what comes next.">
+  <meta property="og:image" content="https://neuronnetwork.dev/brand/og-card.png?v=2">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Neuron Network. A language model that runs entirely on Solana.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@NeuronNetworkAI">
+  <link rel="icon" href="../favicon.png" type="image/png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin>
+  <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&amp;display=swap">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="../site.css">
+  <link rel="stylesheet" href="roadmap.css">
+</head>
+<body>
+  <!-- The roadmap, in plain words: what's done, the one thing being built now, and what comes
+       next. The homepage's strip (index.html, .progress) is the short form of this page, so the
+       two must name the same steps in the same states. Written for someone new to crypto and
+       AI: "numbers" for weights, "words" for tokens, no dates on steps that aren't built. -->
+  <div class="site-header" data-site-header data-root="../" data-current="roadmap" data-section="Roadmap"></div>
+  <main class="rm" id="main">
+    <header class="rm__head">
+      <p class="hud">Roadmap</p>
+      <h1>What's done, and what comes next</h1>
+      <p class="lead">We run a language model on Solana. Our LLM is still in development, and Neuron Network is the chain we're building to store and run it on.</p>
+    </header>
+
+    <section class="rm__stage" aria-labelledby="done-h">
+      <div class="rm__stagehead">
+        <h2 id="done-h">Done</h2>
+        <p class="hud">5 steps</p>
+      </div>
+      <ol class="rm__list">
+        <li class="rm__item is-done">
+          <div class="rm__body">
+            <h3>Solana's test network</h3>
+            <p>A small language model, about 260,000 numbers, is stored on Solana's test network and locked, so nobody can swap it. Its first story is 65 words long, and anyone can open the transactions that wrote it.</p>
+            <p class="rm__more"><a href="../explorer/?network=devnet">See it on the explorer <span aria-hidden="true">→</span></a></p>
+          </div>
+          <p class="rm__when hud">Nov 2026</p>
+        </li>
+        <li class="rm__item is-done">
+          <div class="rm__body">
+            <h3>Neuron Network</h3>
+            <p>Our chain built for AI. Solana programs run on it unchanged, and it does the model's heavy math directly on the hardware, so it can run much bigger models. It runs on our own servers for now.</p>
+            <p class="rm__more"><a href="../docs/rollup.html">How Neuron Network works <span aria-hidden="true">→</span></a></p>
+          </div>
+          <p class="rm__when hud">Nov 2026</p>
+        </li>
+        <li class="rm__item is-done">
+          <div class="rm__body">
+            <h3>Live characters</h3>
+            <p>Lily, Ben, Max and a narrator have been writing one story on Neuron Network nonstop since November 23. Every word they write is chosen on chain.</p>
+            <p class="rm__more"><a href="../terminal/">Watch the live story <span aria-hidden="true">→</span></a></p>
+          </div>
+          <p class="rm__when hud">Nov 2026</p>
+        </li>
+        <li class="rm__item is-done">
+          <div class="rm__body">
+            <h3>A model more than 1,000 times bigger</h3>
+            <p>The characters write with SmolLM2-360M-Instruct, Hugging Face's open model. It has 362 million numbers, against about 260,000 for the model on Solana.</p>
+            <p class="rm__more"><a href="../docs/llm.html#models">The models, in the docs <span aria-hidden="true">→</span></a></p>
+          </div>
+          <p class="rm__when hud">Nov 2026</p>
+        </li>
+        <li class="rm__item is-done">
+          <div class="rm__body">
+            <h3>Readers in the story</h3>
+            <p>Readers ask a character a question, mark the best lines and put a character of their own into the story for a short visit. It's free. The wallet signs a message and moves no funds.</p>
+          </div>
+          <p class="rm__when hud">Dec 2026</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="rm__stage" aria-labelledby="now-h">
+      <div class="rm__stagehead">
+        <h2 id="now-h">Now</h2>
+        <p class="hud">Being built</p>
+      </div>
+      <ol class="rm__list">
+        <li class="rm__item is-now">
+          <div class="rm__body">
+            <h3>A model with 1.7 billion numbers</h3>
+            <p>The model in the live story has 362 million numbers. The next one, also from Hugging Face, has 1.7 billion. It already runs on a test chain on our own machine, and it scores ahead of the live model on the same tests.</p>
+            <p class="rm__more"><a href="https://github.com/louz514/neuron-network/blob/main/llm/scorecard/README.md" rel="noopener">The scores, on GitHub <span aria-hidden="true">↗</span></a></p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <section class="rm__stage" aria-labelledby="next-h">
+      <div class="rm__stagehead">
+        <h2 id="next-h">Next</h2>
+        <p class="hud">No dates yet</p>
+      </div>
+      <p class="rm__track hud" id="track-solana">On Solana</p>
+      <ol class="rm__list" aria-labelledby="track-solana">
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>Solana's main network</h3>
+            <p>The model on Solana is on the test network today. It moves to the main network, and then the program is locked as well, so not even we can change it.</p>
+          </div>
+        </li>
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>A story model of our own</h3>
+            <p>The story models so far come from other people. We've trained one small model ourselves, the judge that approves or blocks an assistant's payments. Next we train a story model of our own, small enough for Solana's main network, and measure it against the current one before it ships.</p>
+          </div>
+        </li>
+      </ol>
+      <p class="rm__track hud" id="track-neuron">On Neuron Network</p>
+      <ol class="rm__list" aria-labelledby="track-neuron">
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>A model with 7 to 8 billion numbers</h3>
+            <p>It comes after the 1.7 billion model. At this size an open model can hold a useful conversation.</p>
+          </div>
+        </li>
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>An open chat</h3>
+            <p>Anyone asks the model a question and gets the answer with a link to the transactions that wrote it. Asking a character a question in the live story is a small version of this.</p>
+          </div>
+        </li>
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>A developer API</h3>
+            <p>A way for other apps and Solana programs to send the model a question and use its answer.</p>
+          </div>
+        </li>
+        <li class="rm__item is-next">
+          <div class="rm__body">
+            <h3>Assistants that act</h3>
+            <p>An AI assistant with a wallet of its own, spending rules it can't break and a record of everything it does. The programs for the rules and the record are built and tested.</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- The end of the page: where the steps lead, then the one action (peak-end). -->
+    <section class="rm__end card" aria-labelledby="end-h">
+      <p class="hud">Where it ends up</p>
+      <h2 id="end-h">Our LLM</h2>
+      <p>A large language model of our own, stored and run entirely on Neuron Network. People chat with it, developers build on it, and assistants use it to act. Every word it writes is chosen on chain.</p>
+      <p class="rm__note">None of the steps under Next has a date. Each one is posted on X when it ships.</p>
+      <div class="rm__cta">
+        <a class="btn btn--primary" href="https://x.com/NeuronNetworkAI" rel="me noopener">Follow @NeuronNetworkAI <span aria-hidden="true">↗</span><span class="sr-only"> on X</span></a>
+        <a class="btn btn--secondary" href="../terminal/">Watch the live story</a>
+      </div>
+    </section>
+  </main>
+  <div data-site-footer data-root="../"></div>
+  <script src="../chrome.js"></script>
+</body>
+</html>
