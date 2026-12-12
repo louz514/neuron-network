@@ -327,6 +327,9 @@ void main() {
     function placeCallouts(R) {
       if (!labels) return;
       const w = canvas.clientWidth, h = canvas.clientHeight, a = w / h;
+      // A canvas with no size (the entry screen as it's taken away) has nowhere to put a label,
+      // and the sums below would come out as "not a number".
+      if (!w || !h) return;
       const vx = a > 1 ? a : 1, vy = a > 1 ? 1 : 1 / a;
       const proj = (q) => {
         const x = R[0] * q[0] + R[3] * q[1] + R[6] * q[2], y = R[1] * q[0] + R[4] * q[1] + R[7] * q[2], z = R[2] * q[0] + R[5] * q[1] + R[8] * q[2];
