@@ -55,15 +55,17 @@ pub struct ChallengePeriodChanged {
     pub challenge_period: i64,
 }
 
-/// A recent checkpoint was marked unusable (e.g. a bad state root).
+/// A recent checkpoint was marked unusable (e.g. a bad state root), and with it every
+/// recent checkpoint after that slot.
 #[event]
 pub struct CheckpointInvalidated {
     pub rollup: Pubkey,
     pub slot: u64,
 }
 
-/// Settlement was rewound to a known-good checkpoint; later ones were invalidated.
-/// Replays fold this in with `rewind_chain`.
+/// Settlement was rewound to a known-good checkpoint (`rewind` or `rewind_to`), and the
+/// checkpoints that don't lead to it were invalidated. Replays fold this in with
+/// `rewind_chain`.
 #[event]
 pub struct Rewound {
     pub rollup: Pubkey,

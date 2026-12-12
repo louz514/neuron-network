@@ -202,14 +202,17 @@ describe("neuron_settlement", () => {
     await expectError(verify(r.rollup, 1, b1.stateRoot), "Paused");
     await program.methods.setPaused(false).accountsPartial(adminOnly).rpc();
 
-    await program.methods.invalidateCheckpoint(new BN(2)).accountsPartial(adminOnly).rpc();
-    await expectError(verify(r.rollup, 2, b2.stateRoot), "UnknownCheckpoint");
-
     await program.methods.setChallengePeriod(new BN(3600)).accountsPartial(adminOnly).rpc();
     const b3 = block(3, b2.blockhash);
     await post(r.rollup, r.sequencer, b3);
     await expectError(verify(r.rollup, 3, b3.stateRoot), "ChallengeWindowOpen");
     await expectError(program.methods.setChallengePeriod(new BN(-1)).accountsPartial(adminOnly).rpc(), "InvalidChallengePeriod");
+    await program.methods.setChallengePeriod(new BN(0)).accountsPartial(adminOnly).rpc();
+    await verify(r.rollup, 3, b3.stateRoot);
+
+    await program.methods.invalidateCheckpoint(new BN(3)).accountsPartial(adminOnly).rpc();
+    await expectError(verify(r.rollup, 3, b3.stateRoot), "UnknownCheckpoint");
+    await verify(r.rollup, 2, b2.stateRoot);
   });
 
   it("one bogus checkpoint can't brick settlement", async () => {
@@ -249,5 +252,116 @@ describe("neuron_settlement", () => {
     const s = await program.account.rollupState.fetch(r.rollup);
     expect(Buffer.from(s.chain).equals(replaySettlementChain(history))).to.equal(true);
     expect(Buffer.from(s.chain).equals(replaySettlementChain(history.filter((x) => !x.rewind)))).to.equal(false);
+
+    // Slot 3 is in the recent list twice now, the bad one and the good one. Invalidating
+    // slot 3 has to reach the good one, not be spent on the one that is already invalid.
+    await program.methods.invalidateCheckpoint(new BN(3)).accountsPartial(adminOnly).rpc();
+    await expectError(verify(r.rollup, 3, good.stateRoot), "UnknownCheckpoint");
+    await expectError(program.methods.invalidateCheckpoint(new BN(3)).accountsPartial(adminOnly).rpc(), "UnknownCheckpoint");
+  });
+
+  it("an invalidated checkpoint takes the later ones with it, and nothing is posted on top of it", async () => {
+    const r = await newRollup();
+    const adminOnly = { admin: admin.publicKey, rollup: r.rollup };
+    const b1 = block(1, r.genesis.blockhash);
+    const b2 = block(2, b1.blockhash);
+    const b3 = block(3, b2.blockhash);
+    for (const b of [b1, b2, b3]) await post(r.rollup, r.sequencer, b);
+
+    // Block 3 was built on block 2, so it goes too.
+    await program.methods.invalidateCheckpoint(new BN(2)).accountsPartial(adminOnly).rpc();
+    await verify(r.rollup, 1, b1.stateRoot);
+    await expectError(verify(r.rollup, 2, b2.stateRoot), "UnknownCheckpoint");
+    await expectError(verify(r.rollup, 3, b3.stateRoot), "UnknownCheckpoint");
+
+    // The latest checkpoint is invalid now: the sequencer can't carry on from it.
+    const b4 = block(4, b3.blockhash);
+    await expectError(post(r.rollup, r.sequencer, b4), "LatestInvalidated");
+    // An invalidated checkpoint can't be rewound to, in either way.
+    await program.methods.setPaused(true).accountsPartial(adminOnly).rpc();
+    await expectError(program.methods.rewind(new BN(2)).accountsPartial(adminOnly).rpc(), "UnknownCheckpoint");
+    await expectError(
+      program.methods.rewindTo(new BN(2), Array.from(b2.blockhash), Array.from(b2.stateRoot)).accountsPartial(adminOnly).rpc(),
+      "InvalidatedCheckpoint"
+    );
+
+    // Back to block 1, and the same blocks are posted again and verify.
+    await program.methods.rewind(new BN(1)).accountsPartial(adminOnly).rpc();
+    await program.methods.setPaused(false).accountsPartial(adminOnly).rpc();
+    for (const b of [b2, b3, b4]) await post(r.rollup, r.sequencer, b);
+    await verify(r.rollup, 2, b2.stateRoot);
+    await verify(r.rollup, 4, b4.stateRoot);
+  });
+
+  it("the admin can rewind to a checkpoint that has left the recent list", async () => {
+    const r = await newRollup();
+    const adminOnly = { admin: admin.publicKey, rollup: r.rollup };
+    const history: SettlementRecord[] = [];
+    const b1 = block(1, r.genesis.blockhash);
+    await post(r.rollup, r.sequencer, b1);
+    history.push(b1);
+
+    // Someone with the sequencer's key posts eight linked checkpoints for blocks the
+    // rollup never made. The last good checkpoint is pushed out of the recent list.
+    const forged: ReturnType<typeof block>[] = [];
+    let prev = b1.blockhash;
+    for (let slot = 2; slot <= 9; slot++) {
+      const b = { ...block(slot, prev), stateRoot: h(`forged root ${slot}`) };
+      await post(r.rollup, r.sequencer, b);
+      forged.push(b);
+      history.push(b);
+      prev = b.blockhash;
+    }
+
+    const rewindTo = (b: CheckpointHeader, signer = admin) =>
+      program.methods
+        .rewindTo(new BN(b.slot.toString()), Array.from(b.blockhash), Array.from(b.stateRoot))
+        .accountsPartial({ admin: signer.publicKey, rollup: r.rollup })
+        .signers(signer === admin ? [] : [signer])
+        .rpc();
+
+    // The admin stops it and replaces the key, but the old rewind can't reach block 1.
+    const sequencer = Keypair.generate();
+    await expectError(rewindTo(b1), "MustBePaused");
+    await program.methods.setPaused(true).accountsPartial(adminOnly).rpc();
+    await program.methods.setSequencer(sequencer.publicKey).accountsPartial(adminOnly).rpc();
+    await expectError(program.methods.rewind(new BN(1)).accountsPartial(adminOnly).rpc(), "UnknownCheckpoint");
+
+    await expectError(rewindTo(b1, stranger), "ConstraintHasOne");
+    await rewindTo(b1);
+    history.push({ ...b1, rewind: true });
+    await program.methods.setPaused(false).accountsPartial(adminOnly).rpc();
+
+    let s = await program.account.rollupState.fetch(r.rollup);
+    expect(s.latestSlot.toNumber()).to.equal(1);
+    expect(Buffer.from(s.latestBlockhash).equals(b1.blockhash)).to.equal(true);
+    expect(Buffer.from(s.latestStateRoot).equals(b1.stateRoot)).to.equal(true);
+    // None of the forged checkpoints verify any more.
+    for (const b of forged) await expectError(verify(r.rollup, Number(b.slot), b.stateRoot), "UnknownCheckpoint");
+
+    // The rollup's real block 2 goes on top of block 1.
+    const b2 = block(2, b1.blockhash);
+    await expectError(post(r.rollup, r.sequencer, b2), "ConstraintHasOne");
+    await post(r.rollup, sequencer, b2);
+    history.push(b2);
+    await verify(r.rollup, 2, b2.stateRoot);
+
+    // Rewinding to a checkpoint that is in the list keeps that one, and only that one.
+    const b3 = block(3, b2.blockhash);
+    await post(r.rollup, sequencer, b3);
+    history.push(b3);
+    await program.methods.setPaused(true).accountsPartial(adminOnly).rpc();
+    await rewindTo(b3);
+    history.push({ ...b3, rewind: true });
+    await program.methods.setPaused(false).accountsPartial(adminOnly).rpc();
+    await verify(r.rollup, 3, b3.stateRoot);
+    await expectError(verify(r.rollup, 2, b2.stateRoot), "UnknownCheckpoint");
+    const b4 = block(4, b3.blockhash);
+    await post(r.rollup, sequencer, b4);
+    history.push(b4);
+
+    // Both rewinds are in the hash chain.
+    s = await program.account.rollupState.fetch(r.rollup);
+    expect(Buffer.from(s.chain).equals(replaySettlementChain(history))).to.equal(true);
   });
 });

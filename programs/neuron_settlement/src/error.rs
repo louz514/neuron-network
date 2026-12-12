@@ -24,4 +24,8 @@ pub enum SettlementError {
     InvalidChallengePeriod,
     #[msg("Rewinding requires checkpoints to be paused first")]
     MustBePaused,
+    #[msg("The latest checkpoint was invalidated: rewind before posting on top of it")]
+    LatestInvalidated,
+    #[msg("That checkpoint was invalidated: rewind to the one before it and post it again")]
+    InvalidatedCheckpoint,
 }

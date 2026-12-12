@@ -444,9 +444,15 @@ describe("neuron_bridge", () => {
     await setPaused(true);
     await expectError(finalize(stranger, w.record, good), "Paused");
     await setPaused(false);
-    // Invalidated by the admin: refused; a later checkpoint with the same record works.
-    await settlement.methods.invalidateCheckpoint(new BN(20)).accountsPartial({ admin: admin.publicKey, rollup }).rpc();
+    // Invalidated by the admin: refused. Settlement goes back to the checkpoint before it,
+    // and a later checkpoint with the same record works.
+    const settlementAdmin = { admin: admin.publicKey, rollup };
+    await settlement.methods.invalidateCheckpoint(new BN(20)).accountsPartial(settlementAdmin).rpc();
     await expectFailure(finalize(stranger, w.record, good), "UnknownCheckpoint");
+    await settlement.methods.setPaused(true).accountsPartial(settlementAdmin).rpc();
+    await settlement.methods.rewind(new BN(15)).accountsPartial(settlementAdmin).rpc();
+    await settlement.methods.setPaused(false).accountsPartial(settlementAdmin).rpc();
+    prevBlockhash = h("block-15");
     const later = treeWith(leaf, 6, 8);
     await postCheckpoint(30, later.root);
     const before = await tokenAmount(bobUsdc());

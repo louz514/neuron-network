@@ -40,6 +40,7 @@ pub const ERR_SLOT_NOT_INCREASING: u32 = 6001;
 pub const ERR_WRONG_PARENT: u32 = 6002;
 pub const ERR_UNKNOWN_CHECKPOINT: u32 = 6003;
 pub const ERR_SLOT_GAP_TOO_LARGE: u32 = 6004;
+pub const ERR_LATEST_INVALIDATED: u32 = 6010;
 /// A checkpoint may be at most this many slots past the latest one.
 pub const MAX_SLOT_GAP: u64 = 1_000_000;
 
@@ -404,6 +405,9 @@ pub async fn run_poster(config: SettlementConfig, sequencer: Keypair, mut tips: 
                     }
                     Some(ERR_PAUSED) => warn!("settlement: paused by the admin"),
                     Some(ERR_SLOT_GAP_TOO_LARGE) => warn!("settlement: checkpoint slot {} is too far ahead; resyncing", tip.slot),
+                    Some(ERR_LATEST_INVALIDATED) => {
+                        warn!("settlement: the admin invalidated the latest checkpoint; nothing is posted until the admin rewinds")
+                    }
                     _ => warn!("settlement: posting slot {} failed: {message}; retrying in {backoff:?}", tip.slot),
                 }
                 // The send may have landed despite the error: always resync. Back off

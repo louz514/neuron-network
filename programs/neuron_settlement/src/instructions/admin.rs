@@ -6,7 +6,7 @@ use crate::{
         AdminChanged, AdminProposed, ChallengePeriodChanged, CheckpointInvalidated, PauseChanged, Rewound,
         SequencerChanged,
     },
-    state::{rewind_chain, RollupState},
+    state::RollupState,
 };
 
 #[derive(Accounts)]
@@ -55,16 +55,16 @@ pub fn set_challenge_period_handler(ctx: Context<AdminOnly>, seconds: i64) -> Re
     Ok(())
 }
 
-/// Mark one recent checkpoint unverifiable (a bad state root).
+/// Mark a recent checkpoint unverifiable (a bad state root), and every recent one after
+/// it, since each of those was built on it. If that takes in the latest checkpoint,
+/// `post_checkpoint` refuses to build on it until a rewind.
 pub fn invalidate_checkpoint_handler(ctx: Context<AdminOnly>, slot: u64) -> Result<()> {
-    let rollup_key = ctx.accounts.rollup.key();
-    let checkpoint = ctx
-        .accounts
-        .rollup
-        .recent_by_slot_mut(slot)
-        .ok_or(SettlementError::UnknownCheckpoint)?;
-    checkpoint.invalidated = true;
-    emit!(CheckpointInvalidated { rollup: rollup_key, slot });
+    let rollup = &mut ctx.accounts.rollup;
+    require!(rollup.invalidate_from(slot), SettlementError::UnknownCheckpoint);
+    emit!(CheckpointInvalidated {
+        rollup: rollup.key(),
+        slot
+    });
     Ok(())
 }
 
@@ -72,7 +72,6 @@ pub fn invalidate_checkpoint_handler(ctx: Context<AdminOnly>, slot: u64) -> Resu
 /// everything after it, and record the rewind in the hash chain. The sequencer then
 /// re-posts from that block.
 pub fn rewind_handler(ctx: Context<AdminOnly>, to_slot: u64) -> Result<()> {
-    let rollup_key = ctx.accounts.rollup.key();
     let rollup = &mut ctx.accounts.rollup;
     require!(rollup.paused, SettlementError::MustBePaused);
 
@@ -86,16 +85,47 @@ pub fn rewind_handler(ctx: Context<AdminOnly>, to_slot: u64) -> Result<()> {
             c.invalidated = true;
         }
     }
-    rollup.latest_slot = target.slot;
-    rollup.latest_blockhash = target.blockhash;
-    rollup.latest_state_root = target.state_root;
-    rollup.chain = rewind_chain(&rollup.chain, target.slot, &target.blockhash, &target.state_root);
+    rollup.rewind_latest(target.slot, target.blockhash, target.state_root);
 
     emit!(Rewound {
-        rollup: rollup_key,
+        rollup: rollup.key(),
         to_slot,
         blockhash: target.blockhash,
         state_root: target.state_root,
+        chain: rollup.chain,
+    });
+    Ok(())
+}
+
+/// While paused: reset the latest checkpoint to one the admin gives in full. `rewind`
+/// only reaches the recent checkpoints, and a run of bad ones (a stolen sequencer key
+/// can post them in seconds) pushes every good one out. Without this, nothing could be
+/// posted on that rollup again.
+///
+/// The program can't tell which recent checkpoints lead to the one given, so all of
+/// them stop verifying, except that checkpoint itself if it is among them. One that
+/// was invalidated can't be made the latest again: rewind to the one before it and
+/// let the sequencer post it again. The rewind is recorded in the hash chain.
+pub fn rewind_to_handler(ctx: Context<AdminOnly>, slot: u64, blockhash: [u8; 32], state_root: [u8; 32]) -> Result<()> {
+    let rollup = &mut ctx.accounts.rollup;
+    require!(rollup.paused, SettlementError::MustBePaused);
+    require!(
+        !rollup.only_invalidated(slot, &blockhash, &state_root),
+        SettlementError::InvalidatedCheckpoint
+    );
+
+    for c in rollup.recent.iter_mut() {
+        if c.posted_at != 0 && !(c.slot == slot && c.blockhash == blockhash && c.state_root == state_root) {
+            c.invalidated = true;
+        }
+    }
+    rollup.rewind_latest(slot, blockhash, state_root);
+
+    emit!(Rewound {
+        rollup: rollup.key(),
+        to_slot: slot,
+        blockhash,
+        state_root,
         chain: rollup.chain,
     });
     Ok(())

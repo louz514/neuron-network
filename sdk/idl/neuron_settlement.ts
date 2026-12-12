@@ -278,6 +278,59 @@ export type NeuronSettlement = {
       ]
     },
     {
+      "name": "rewindTo",
+      "docs": [
+        "The same, to a checkpoint that has left the recent list: the admin gives it in full."
+      ],
+      "discriminator": [
+        245,
+        65,
+        54,
+        41,
+        251,
+        22,
+        160,
+        64
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "rollup"
+          ]
+        },
+        {
+          "name": "rollup",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "slot",
+          "type": "u64"
+        },
+        {
+          "name": "blockhash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "stateRoot",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "setChallengePeriod",
       "discriminator": [
         143,
@@ -591,6 +644,16 @@ export type NeuronSettlement = {
       "code": 6009,
       "name": "mustBePaused",
       "msg": "Rewinding requires checkpoints to be paused first"
+    },
+    {
+      "code": 6010,
+      "name": "latestInvalidated",
+      "msg": "The latest checkpoint was invalidated: rewind before posting on top of it"
+    },
+    {
+      "code": 6011,
+      "name": "invalidatedCheckpoint",
+      "msg": "That checkpoint was invalidated: rewind to the one before it and post it again"
     }
   ],
   "types": [
@@ -690,7 +753,8 @@ export type NeuronSettlement = {
     {
       "name": "checkpointInvalidated",
       "docs": [
-        "A recent checkpoint was marked unusable (e.g. a bad state root)."
+        "A recent checkpoint was marked unusable (e.g. a bad state root), and with it every",
+        "recent checkpoint after that slot."
       ],
       "type": {
         "kind": "struct",
@@ -788,8 +852,9 @@ export type NeuronSettlement = {
     {
       "name": "rewound",
       "docs": [
-        "Settlement was rewound to a known-good checkpoint; later ones were invalidated.",
-        "Replays fold this in with `rewind_chain`."
+        "Settlement was rewound to a known-good checkpoint (`rewind` or `rewind_to`), and the",
+        "checkpoints that don't lead to it were invalidated. Replays fold this in with",
+        "`rewind_chain`."
       ],
       "type": {
         "kind": "struct",

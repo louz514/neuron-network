@@ -65,6 +65,11 @@ pub mod neuron_settlement {
         admin::rewind_handler(ctx, to_slot)
     }
 
+    /// The same, to a checkpoint that has left the recent list: the admin gives it in full.
+    pub fn rewind_to(ctx: Context<AdminOnly>, slot: u64, blockhash: [u8; 32], state_root: [u8; 32]) -> Result<()> {
+        admin::rewind_to_handler(ctx, slot, blockhash, state_root)
+    }
+
     pub fn propose_admin(ctx: Context<AdminOnly>, new_admin: Pubkey) -> Result<()> {
         admin::propose_admin_handler(ctx, new_admin)
     }
